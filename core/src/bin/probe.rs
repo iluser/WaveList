@@ -108,5 +108,56 @@ fn main() {
         eprintln!("VERIFIKASI RELATED GAGAL (kurang/duplikat/ada lagu pemicu)");
         std::process::exit(5);
     }
+    // Tahap 3: bukti jalur unduhan offline persis seperti aplikasi —
+    // GET penuh tanpa Range, User-Agent dari StreamInfo, tulis .part,
+    // verifikasi ukuran vs Content-Length, rename jadi file final.
+    println!("== download: {} ({})", first.video_id, first.title);
+    let dl_client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .expect("download client");
+    let mut dl_resp = dl_client
+        .get(&info.url)
+        .header("User-Agent", &info.user_agent)
+        .send()
+        .expect("request download");
+    let dl_status = dl_resp.status();
+    let content_length = dl_resp.content_length();
+    let ext = if info.mime_type.contains("webm") { "webm" }
+        else if info.mime_type.contains("mp4") { "m4a" } else { "audio" };
+    let dir = std::env::temp_dir().join("wavelist-probe-download");
+    std::fs::create_dir_all(&dir).expect("mkdir probe download");
+    let part_path = dir.join(format!("{}.{}.part", first.video_id, ext));
+    let final_path = dir.join(format!("{}.{}", first.video_id, ext));
+    let mut written: u64 = 0;
+    {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&part_path).expect("create .part");
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = dl_resp.read(&mut buf).expect("read download");
+            if n == 0 { break; }
+            out.write_all(&buf[..n]).expect("write .part");
+            written += n as u64;
+        }
+    }
+    if let Some(total) = content_length {
+        if written != total {
+            eprintln!("VERIFIKASI DOWNLOAD GAGAL: {written} dari {total} byte");
+            std::process::exit(6);
+        }
+    }
+    std::fs::rename(&part_path, &final_path).expect("rename .part -> final");
+    let head = std::fs::read(&final_path).expect("read final");
+    let header_ok = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) // EBML (webm)
+        || (head.len() > 8 && &head[4..8] == b"ftyp"); // m4a/mp4
+    println!(
+        "download: status={dl_status} client={} mime={} content-length={:?} byte_tertulis={written} header_valid={header_ok} file={}",
+        info.client_name, info.mime_type, content_length, final_path.display()
+    );
+    if !(dl_status.is_success() && written > 1_048_576 && header_ok) {
+        eprintln!("VERIFIKASI DOWNLOAD GAGAL");
+        std::process::exit(6);
+    }
     println!("PROBE OK");
 }

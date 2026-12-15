@@ -5,10 +5,11 @@ A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
 WaveList searches and streams music, builds an endless queue of related songs
 while you listen, and keeps your playlists on-device — no account required.
 The interface follows familiar streaming-app patterns (search, playlists,
-liked songs, queue, shuffle, repeat), while the networking and parsing work
+liked songs, queue, shuffle, repeat, offline downloads), while the
+networking and parsing work
 lives in a native Rust library so the UI stays responsive.
 
-> **Status:** early development (`0.3.0`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.4.0`). Android only, `arm64-v8a` only.
 > Debug builds; no signed release yet.
 
 ## Table of contents
@@ -53,10 +54,38 @@ lives in a native Rust library so the UI stays responsive.
   JSON with atomic writes and a backup copy — no account, no server, and a
   corrupted file cannot crash the app.
 
+**Offline downloads**
+
+- Download any song from search results, a playlist, or the player, or
+  download a whole playlist at once. Downloads run one at a time so they
+  never compete with the track that is playing, with per-song progress,
+  queued/failed states, and one-tap retry.
+- Downloaded songs play from local files — no resolving, no data usage,
+  and they keep playing in airplane mode. A dedicated **Downloads** tab
+  lists them with total size, play-all/shuffle, and delete (single or all).
+- Files are written to a `.part` file first, verified against
+  `Content-Length` when available, and only then renamed into place, so a
+  half-finished download is never mistaken for a complete one. An HTTP 403
+  mid-download retries once through the fallback InnerTube client, exactly
+  like playback. Download metadata is persistent JSON with atomic writes
+  and a backup copy, same as playlists.
+- Note: downloads keep the source format (usually WebM/Opus). WaveList
+  plays them natively; some external players may not.
+
+**Smart cache**
+
+- Search results and related-song lists are cached on disk as small JSON
+  (bounded entry counts, 1-day / 7-day expiry). Repeat searches render
+  instantly from cache and refresh in the background; offline, the cached
+  result still shows. This is metadata only — audio is cached solely via
+  explicit downloads.
+- Artwork uses an explicit Coil cache: 25% of heap in memory, 64 MB on
+  disk, at exact display sizes.
+
 **Interface**
 
 - Dark Material 3 UI (Jetpack Compose), bottom navigation
-  (**Search | Playlists**), mini-player, and a full player screen with
+  (**Search | Playlists | Downloads**), mini-player, and a full player screen with
   artwork, progress, queue, shuffle/repeat, like, and add-to-playlist.
 - Thumbnails are requested at exactly their display size to save bandwidth
   and memory.
@@ -69,10 +98,10 @@ core**, connected with [UniFFI](https://mozilla.github.io/uniffi-rs/):
 ```mermaid
 flowchart LR
     subgraph Android["Android app (Kotlin)"]
-        UI["Compose UI<br/>Search · Playlists · Player · Queue"]
+        UI["Compose UI<br/>Search · Playlists · Downloads · Player · Queue"]
         MC["MediaController"]
         SVC["PlaybackService<br/>MediaSessionService + ExoPlayer"]
-        STORE["PlaylistStore<br/>local JSON"]
+        STORE["PlaylistStore · DownloadStore<br/>local JSON + audio files"]
         UI --> MC --> SVC
         UI --> STORE
     end
@@ -115,6 +144,8 @@ flowchart LR
 │       │   ├── MainActivity.kt     UI, queue logic, MediaController
 │       │   ├── PlaybackService.kt  MediaSessionService owning ExoPlayer
 │       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
+│       │   ├── DownloadStore.kt    Offline downloads (files + JSON metadata)
+│       │   ├── MetadataCache.kt    Bounded search/related metadata cache
 │       │   └── core/               UniFFI-generated Kotlin bindings
 │       │                           (generated at build time, not in Git)
 │       └── jniLibs/arm64-v8a/      libwavelist_core.so
@@ -267,9 +298,11 @@ cargo test --manifest-path core/Cargo.toml
 ```
 
 **Run the live probe** — an end-to-end smoke test against the real
-service: search → resolve → download the full stream the way ExoPlayer
-would (open-ended `Range` request, read to EOF, must exceed 1 MiB) →
-fetch related songs.
+service: search → resolve → read the full stream the way ExoPlayer would
+(open-ended `Range` request, read to EOF, must exceed 1 MiB) → fetch
+related songs → download the track exactly like the app does (full GET
+with the resolved User-Agent, `.part` file, size verified against
+`Content-Length`, valid WebM/M4A header).
 
 ```bash
 cd core
@@ -336,7 +369,7 @@ playback survives poor networks.
 - [x] Search → play (Rust core + Media3 player)
 - [x] Playlists + Liked Songs (local, persistent)
 - [x] Related-songs queue / endless radio, shuffle, repeat, prefetch
-- [ ] Offline downloads and a smarter stream cache
+- [x] Offline downloads and a smarter metadata/artwork cache
 - [ ] Synced lyrics, home/recommendations, listening history
 - [ ] Widget, equalizer, sleep timer, Android Auto, data-saver mode
 - [ ] Signed release build (R8, Baseline Profile)

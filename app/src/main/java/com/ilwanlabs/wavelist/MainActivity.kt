@@ -81,7 +81,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.google.common.util.concurrent.MoreExecutors
 import androidx.media3.datasource.HttpDataSource
 import com.ilwanlabs.wavelist.core.Song
@@ -97,6 +101,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.random.Random
 
 private val WaveListColors = darkColorScheme(
@@ -123,6 +128,23 @@ class MainActivity : ComponentActivity() {
                 this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1,
             )
         }
+        // Cache thumbnail eksplisit + terbatas: memori 25% heap aplikasi,
+        // disk 64 MB di cacheDir. Sampul lagu yang pernah tampil tidak
+        // diunduh ulang (hemat kuota, buka playlist terasa instan).
+        Coil.setImageLoader(
+            ImageLoader.Builder(this)
+                .memoryCache {
+                    MemoryCache.Builder(this).maxSizePercent(0.25).build()
+                }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(File(cacheDir, "image_cache"))
+                        .maxSizeBytes(64L * 1024 * 1024)
+                        .build()
+                }
+                .respectCacheHeaders(false)
+                .build()
+        )
         setContent {
             MaterialTheme(colorScheme = WaveListColors) {
                 Surface(modifier = Modifier.fillMaxSize()) { WaveListApp() }
@@ -137,7 +159,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Glyph {
     Play, Pause, Next, Prev, Search, Close, Back, Note,
-    Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List,
+    Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check,
 }
 
 @Composable
@@ -249,6 +271,18 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     lineTo(w * 0.42f, h * 0.74f); close()
                 }, tint)
             }
+            Glyph.Download -> {
+                val sw = w * 0.12f
+                drawLine(tint, Offset(w * 0.5f, h * 0.14f), Offset(w * 0.5f, h * 0.62f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.28f, h * 0.44f), Offset(w * 0.5f, h * 0.66f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.72f, h * 0.44f), Offset(w * 0.5f, h * 0.66f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.2f, h * 0.84f), Offset(w * 0.8f, h * 0.84f), sw, StrokeCap.Round)
+            }
+            Glyph.Check -> {
+                val sw = w * 0.13f
+                drawLine(tint, Offset(w * 0.18f, h * 0.54f), Offset(w * 0.42f, h * 0.78f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.84f, h * 0.24f), sw, StrokeCap.Round)
+            }
             Glyph.List -> {
                 val sw = w * 0.11f
                 for (y in listOf(0.28f, 0.5f, 0.72f)) {
@@ -279,7 +313,31 @@ fun fmtTime(seconds: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-suspend fun mediaItemFor(song: Song, excludeClient: String? = null): Pair<MediaItem, StreamInfo> {
+/**
+ * MediaItem untuk satu lagu. Bila [localFile] ada (sudah terunduh),
+ * putar dari file lokal — tanpa resolve, tanpa kuota, jalan offline —
+ * dan StreamInfo null. Selain itu resolve stream seperti biasa.
+ */
+suspend fun mediaItemFor(
+    song: Song,
+    excludeClient: String? = null,
+    localFile: File? = null,
+): Pair<MediaItem, StreamInfo?> {
+    if (localFile != null && localFile.exists() && localFile.length() > 0) {
+        val item = MediaItem.Builder()
+            .setMediaId(song.videoId)
+            .setUri(android.net.Uri.fromFile(localFile))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle(song.album)
+                    .setArtworkUri(song.thumbnailUrl?.let { android.net.Uri.parse(thumbAt(it, 544)) })
+                    .build()
+            )
+            .build()
+        return item to null
+    }
     val stream = withContext(Dispatchers.IO) {
         if (excludeClient == null) resolveStream(song.videoId)
         else resolveStreamExcluding(song.videoId, excludeClient)
@@ -325,9 +383,11 @@ fun WaveListApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { PlaylistStore(context) }
+    val downloadStore = remember { DownloadStore(context) }
+    val metadataCache = remember { MetadataCache(context) }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    var tab by remember { mutableIntStateOf(0) } // 0 Cari, 1 Playlist
+    var tab by remember { mutableIntStateOf(0) } // 0 Cari, 1 Playlist, 2 Unduhan
     var query by remember { mutableStateOf("") }
     var lastQuery by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -343,6 +403,13 @@ fun WaveListApp() {
     var renameTarget by remember { mutableStateOf<Playlist?>(null) }
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+
+    // Unduhan offline: record terunduh utuh + keadaan antrean/proses/gagal.
+    var downloads by remember { mutableStateOf(downloadStore.load()) }
+    val downloadStates = remember { mutableStateMapOf<String, DownloadState>() }
+    val downloadQueue = remember { mutableStateListOf<Song>() }
+    var downloadWorkerRunning by remember { mutableStateOf(false) }
+    var deleteAllDownloadsTarget by remember { mutableStateOf(false) }
 
     // Antrean ala Spotify: konteks putar (hasil cari/playlist) + ekor
     // lagu terkait yang diambil otomatis dan diisi ulang (radio).
@@ -426,6 +493,102 @@ fun WaveListApp() {
         else "Playlist \"$clean\" dibuat"
     }
 
+    // --- Unduhan offline ----------------------------------------------------
+    fun localFileFor(song: Song): File? =
+        downloads[song.videoId]?.let { downloadStore.fileFor(it) }
+            ?.takeIf { it.exists() && it.length() > 0 }
+
+    fun downloadStateFor(song: Song): DownloadState? = downloadStates[song.videoId]
+
+    fun persistDownloads(new: Map<String, DownloadRecord>) {
+        downloads = new
+        scope.launch(Dispatchers.IO) { downloadStore.save(new) }
+    }
+
+    fun runDownloadWorker() {
+        if (downloadWorkerRunning) return
+        downloadWorkerRunning = true
+        scope.launch {
+            try {
+                // Satu per satu: sopan ke jaringan, tidak berebut dengan
+                // lagu yang sedang bunyi.
+                while (downloadQueue.isNotEmpty()) {
+                    val song = downloadQueue.first()
+                    if (downloads.containsKey(song.videoId)) {
+                        downloadQueue.removeAt(0)
+                        downloadStates.remove(song.videoId)
+                        continue
+                    }
+                    downloadStates[song.videoId] = DownloadState.Downloading(null)
+                    try {
+                        val record = downloadSong(song, downloadStore.downloadsDir) { pct ->
+                            scope.launch {
+                                if (downloadStates[song.videoId] is DownloadState.Downloading) {
+                                    downloadStates[song.videoId] =
+                                        DownloadState.Downloading(pct)
+                                }
+                            }
+                        }
+                        persistDownloads(downloads + (song.videoId to record))
+                        downloadStates.remove(song.videoId)
+                        toast = "\"${song.title}\" terunduh (${fmtBytes(record.sizeBytes)})"
+                    } catch (e: Exception) {
+                        downloadStates[song.videoId] = DownloadState.Failed(
+                            e.message ?: e.javaClass.simpleName
+                        )
+                        toast = "Unduhan \"${song.title}\" gagal — ketuk lagi untuk coba ulang"
+                    }
+                    downloadQueue.remove(song)
+                    delay(400) // jeda sopan antar-unduhan
+                }
+            } finally {
+                downloadWorkerRunning = false
+            }
+        }
+    }
+
+    fun enqueueDownloads(songs: List<Song>) {
+        var added = 0
+        for (song in songs.distinctBy { it.videoId }) {
+            if (downloads.containsKey(song.videoId)) continue
+            if (downloadQueue.any { it.videoId == song.videoId }) continue
+            downloadQueue.add(song)
+            downloadStates[song.videoId] = DownloadState.Queued
+            added++
+        }
+        if (added > 0) {
+            toast = if (added == 1) "Mengunduh 1 lagu…"
+            else "Mengunduh $added lagu (antre satu per satu)…"
+            runDownloadWorker()
+        } else if (songs.isNotEmpty()) {
+            toast = "Semua lagu ini sudah terunduh"
+        }
+    }
+
+    fun deleteDownload(song: Song) {
+        val record = downloads[song.videoId] ?: return
+        if (currentSong?.videoId == song.videoId && isPlaying) {
+            toast = "Lagu ini sedang diputar — jeda dulu sebelum menghapus unduhannya"
+            return
+        }
+        scope.launch(Dispatchers.IO) { downloadStore.fileFor(record).delete() }
+        persistDownloads(downloads - song.videoId)
+        downloadStates.remove(song.videoId)
+        toast = "Unduhan \"${song.title}\" dihapus"
+    }
+
+    fun deleteAllDownloads() {
+        val keepId = currentSong?.videoId?.takeIf { isPlaying }
+        val toDelete = downloads.values.filter { it.song.videoId != keepId }
+        scope.launch(Dispatchers.IO) {
+            toDelete.forEach { downloadStore.fileFor(it).delete() }
+        }
+        persistDownloads(downloads.filterKeys { it == keepId })
+        toast = if (keepId != null && downloads.containsKey(keepId))
+            "Unduhan dihapus (lagu yang sedang diputar dipertahankan)"
+        else "Semua unduhan dihapus"
+    }
+
     // --- Antrean ------------------------------------------------------------
     fun computePlannedNext(): Int? {
         if (currentIndex < 0 || queue.isEmpty()) return null
@@ -468,8 +631,8 @@ fun WaveListApp() {
             runCatching {
                 if (needPrev && wantPrev != null) {
                     val song = queue.getOrNull(wantPrev)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song)
-                    streamClientByVideo[song.videoId] = info.clientName
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                    if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && wantPrev !in windowIndices) {
                         c.addMediaItem(0, item)
                         windowIndices.add(0, wantPrev)
@@ -477,8 +640,8 @@ fun WaveListApp() {
                 }
                 if (needNext && wantNext != null) {
                     val song = queue.getOrNull(wantNext)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song)
-                    streamClientByVideo[song.videoId] = info.clientName
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                    if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && plannedNext == wantNext &&
                         wantNext !in windowIndices
                     ) {
@@ -492,7 +655,8 @@ fun WaveListApp() {
             delay(3_000)
             val after = plannedNext?.let { if (shuffleOn) null else it + 1 }
             val afterSong = after?.let { queue.getOrNull(it)?.song }
-            if (gen == generation && afterSong != null) {
+            // Lagu terunduh tidak perlu dipanaskan resolve-nya (hemat kuota).
+            if (gen == generation && afterSong != null && localFileFor(afterSong) == null) {
                 runCatching { withContext(Dispatchers.IO) { resolveStream(afterSong.videoId) } }
             }
         }
@@ -502,7 +666,12 @@ fun WaveListApp() {
         relatedLoading = true
         scope.launch {
             try {
-                val related = withContext(Dispatchers.IO) { relatedSongs(seed.videoId) }
+                val related = withContext(Dispatchers.IO) {
+                    metadataCache.related(seed.videoId)
+                        ?: relatedSongs(seed.videoId).also {
+                            metadataCache.putRelated(seed.videoId, it)
+                        }
+                }
                 if (gen != queueGen) return@launch
                 val known = queue.map { it.song.videoId }.toSet()
                 val fresh = related
@@ -551,8 +720,9 @@ fun WaveListApp() {
         playerError = null
         scope.launch {
             try {
-                val (item, info) = mediaItemFor(song)
-                streamClientByVideo[song.videoId] = info.clientName
+                val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                if (info != null) streamClientByVideo[song.videoId] = info.clientName
+                else streamClientByVideo.remove(song.videoId)
                 if (gen != generation) return@launch
                 c.repeatMode = if (repeatMode == 2) Player.REPEAT_MODE_ONE
                 else Player.REPEAT_MODE_OFF
@@ -720,7 +890,9 @@ fun WaveListApp() {
                             withContext(Dispatchers.IO) { invalidateStream(song.videoId) }
                             val (item, info) = mediaItemFor(song, excludeClient = failedClient)
                             if (gen != generation) return@launch
-                            streamClientByVideo[song.videoId] = info.clientName
+                            if (info != null) {
+                                streamClientByVideo[song.videoId] = info.clientName
+                            }
                             c.replaceMediaItem(windowIndex, item)
                             c.prepare()
                             if (pos > 0) c.seekTo(pos)
@@ -764,15 +936,30 @@ fun WaveListApp() {
         searching = true
         searchError = null
         scope.launch {
+            // Cache pintar: tampilkan hasil cache seketika, lalu segarkan
+            // dari jaringan. Offline pun hasil cache tetap tampil.
+            val cached = withContext(Dispatchers.IO) { metadataCache.search(trimmed) }
+            if (cached != null && lastQuery == trimmed) {
+                results = cached
+                searchedOnce = true
+            }
             try {
-                results = withContext(Dispatchers.IO) { searchSongs(trimmed) }
-                searchedOnce = true
+                val fresh = withContext(Dispatchers.IO) { searchSongs(trimmed) }
+                withContext(Dispatchers.IO) { metadataCache.putSearch(trimmed, fresh) }
+                if (lastQuery == trimmed) {
+                    results = fresh
+                    searchedOnce = true
+                }
             } catch (e: Exception) {
-                searchError = e.message ?: e.javaClass.simpleName
-                results = emptyList()
-                searchedOnce = true
+                if (lastQuery == trimmed) {
+                    if (cached == null) {
+                        searchError = e.message ?: e.javaClass.simpleName
+                        results = emptyList()
+                    }
+                    searchedOnce = true
+                }
             } finally {
-                searching = false
+                if (lastQuery == trimmed) searching = false
             }
         }
     }
@@ -797,7 +984,7 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }} · Tahap 2",
+                            "inti Rust v${remember { coreVersion() }} · Tahap 3",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -843,6 +1030,12 @@ fun WaveListApp() {
                         onClick = { tab = 1 },
                         icon = { GlyphIcon(Glyph.List, Modifier.size(24.dp)) },
                         label = { Text("Playlist") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        icon = { GlyphIcon(Glyph.Download, Modifier.size(24.dp)) },
+                        label = { Text("Unduhan") },
                     )
                 }
             }
@@ -917,12 +1110,35 @@ fun WaveListApp() {
                                     liked = isLiked(song),
                                     onToggleLike = { toggleLike(song) },
                                     onAddToPlaylist = { addToPlaylistSong = song },
+                                    downloaded = downloads.containsKey(song.videoId),
+                                    downloadState = downloadStateFor(song),
+                                    onDownload = { enqueueDownloads(listOf(song)) },
                                     onClick = { playContext(results, index, "Hasil pencarian") },
                                 )
                             }
                         }
                     }
                 }
+            } else if (tab == 2) {
+                DownloadsScreen(
+                    records = downloads.values.sortedByDescending { it.downloadedAt },
+                    downloadStates = downloadStates,
+                    queuedSongs = downloadQueue.toList(),
+                    currentVideoId = currentSong?.videoId,
+                    isPlaying = isPlaying,
+                    resolvingVideoId = resolvingVideoId,
+                    isLiked = { isLiked(it) },
+                    onPlay = { index, songs -> playContext(songs, index, "Unduhan") },
+                    onShufflePlay = { songs ->
+                        playContext(songs.shuffled(Random), 0, "Unduhan (acak)")
+                    },
+                    onToggleLike = { toggleLike(it) },
+                    onAddToPlaylist = { addToPlaylistSong = it },
+                    onRetryDownload = { enqueueDownloads(listOf(it)) },
+                    onDelete = { deleteDownload(it) },
+                    onDeleteAll = { deleteAllDownloadsTarget = true },
+                    onGoSearch = { tab = 0 },
+                )
             } else {
                 val detail = selectedPlaylist
                 if (detail == null) {
@@ -959,6 +1175,10 @@ fun WaveListApp() {
                         },
                         onRename = { renameTarget = detail },
                         onDelete = { deleteTarget = detail },
+                        downloadedIds = downloads.keys,
+                        downloadState = { downloadStateFor(it) },
+                        onDownloadSong = { enqueueDownloads(listOf(it)) },
+                        onDownloadAll = { enqueueDownloads(detail.songs) },
                     )
                 }
             }
@@ -991,6 +1211,9 @@ fun WaveListApp() {
                     onAddToPlaylist = { addToPlaylistSong = currentSong },
                     onAddSongToPlaylist = { addToPlaylistSong = it },
                     onJump = { index -> if (index != currentIndex) playAt(index) },
+                    downloadedIds = downloads.keys,
+                    downloadState = { downloadStateFor(it) },
+                    onDownloadSong = { enqueueDownloads(listOf(it)) },
                 )
             }
         }
@@ -1108,6 +1331,29 @@ fun WaveListApp() {
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    if (deleteAllDownloadsTarget) {
+        val total = downloads.values.sumOf { it.sizeBytes }
+        AlertDialog(
+            onDismissRequest = { deleteAllDownloadsTarget = false },
+            title = { Text("Hapus semua unduhan?") },
+            text = {
+                Text(
+                    "${downloads.size} lagu (${fmtBytes(total)}) akan dihapus dari HP ini. " +
+                        "Playlist dan Lagu Disukai tidak ikut hilang; lagu bisa diunduh lagi kapan pun."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteAllDownloads()
+                    deleteAllDownloadsTarget = false
+                }) { Text("Hapus semua", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteAllDownloadsTarget = false }) { Text("Batal") }
             },
         )
     }
@@ -1268,6 +1514,10 @@ fun PlaylistDetailScreen(
     onRemove: (Song) -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    downloadedIds: Set<String> = emptySet(),
+    downloadState: (Song) -> DownloadState? = { null },
+    onDownloadSong: (Song) -> Unit = {},
+    onDownloadAll: () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1318,6 +1568,21 @@ fun PlaylistDetailScreen(
                     Text("Acak")
                 }
             }
+            val downloadedCount = playlist.songs.count { it.videoId in downloadedIds }
+            OutlinedButton(
+                onClick = onDownloadAll,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+            ) {
+                GlyphIcon(Glyph.Download, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (downloadedCount == playlist.songs.size)
+                        "Semua lagu sudah terunduh"
+                    else
+                        "Unduh playlist ini ($downloadedCount/${playlist.songs.size} terunduh)"
+                )
+            }
         }
         if (playlist.songs.isEmpty()) {
             EmptyState(
@@ -1339,6 +1604,9 @@ fun PlaylistDetailScreen(
                         onToggleLike = { onToggleLike(song) },
                         onAddToPlaylist = { onAddToPlaylist(song) },
                         onRemove = { onRemove(song) },
+                        downloaded = song.videoId in downloadedIds,
+                        downloadState = downloadState(song),
+                        onDownload = { onDownloadSong(song) },
                         onClick = { onPlay(index) },
                     )
                 }
@@ -1384,6 +1652,9 @@ fun SongRow(
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRemove: (() -> Unit)? = null,
+    downloaded: Boolean = false,
+    downloadState: DownloadState? = null,
+    onDownload: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1431,9 +1702,11 @@ fun SongRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                fmtTime(song.durationSeconds.toLong()),
+                fmtTime(song.durationSeconds.toLong()) +
+                    if (downloaded) " · terunduh, bisa offline" else "",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (downloaded) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = onToggleLike, modifier = Modifier.size(40.dp)) {
@@ -1447,6 +1720,13 @@ fun SongRow(
         IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(40.dp)) {
             GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (onDownload != null) {
+            DownloadButton(
+                downloaded = downloaded,
+                state = downloadState,
+                onDownload = onDownload,
+            )
         }
         if (onRemove != null) {
             IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
@@ -1533,6 +1813,9 @@ fun PlayerScreen(
     onAddToPlaylist: () -> Unit,
     onAddSongToPlaylist: (Song) -> Unit,
     onJump: (Int) -> Unit,
+    downloadedIds: Set<String> = emptySet(),
+    downloadState: (Song) -> DownloadState? = { null },
+    onDownloadSong: (Song) -> Unit = {},
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
@@ -1603,6 +1886,13 @@ fun PlayerScreen(
                         IconButton(onClick = onAddToPlaylist) {
                             GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
                         }
+                        DownloadButton(
+                            downloaded = song.videoId in downloadedIds,
+                            state = downloadState(song),
+                            onDownload = { onDownloadSong(song) },
+                            size = 48.dp,
+                            iconSize = 26.dp,
+                        )
                     }
                     Spacer(Modifier.height(12.dp))
                     Slider(
@@ -1737,10 +2027,212 @@ fun PlayerScreen(
                     liked = isLiked(entry.song),
                     onToggleLike = { onToggleLikeSong(entry.song) },
                     onAddToPlaylist = { onAddSongToPlaylist(entry.song) },
+                    downloaded = entry.song.videoId in downloadedIds,
+                    downloadState = downloadState(entry.song),
+                    onDownload = { onDownloadSong(entry.song) },
                     onClick = { onJump(index) },
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Unduhan offline
+// ---------------------------------------------------------------------------
+
+/** Tombol unduh per lagu: panah / antre / persen / gagal-coba-lagi / centang. */
+@Composable
+fun DownloadButton(
+    downloaded: Boolean,
+    state: DownloadState?,
+    onDownload: () -> Unit,
+    size: androidx.compose.ui.unit.Dp = 40.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 21.dp,
+) {
+    when {
+        downloaded -> Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlyphIcon(
+                Glyph.Check, Modifier.size(iconSize),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+        state is DownloadState.Downloading -> Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            state.percent?.let { pct ->
+                Text(
+                    "$pct",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        state is DownloadState.Queued -> Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlyphIcon(
+                Glyph.Download, Modifier.size(iconSize),
+                tint = MaterialTheme.colorScheme.secondary,
+            )
+        }
+        state is DownloadState.Failed -> IconButton(
+            onClick = onDownload, modifier = Modifier.size(size),
+        ) {
+            Text(
+                "!",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        else -> IconButton(onClick = onDownload, modifier = Modifier.size(size)) {
+            GlyphIcon(
+                Glyph.Download, Modifier.size(iconSize),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+fun DownloadsScreen(
+    records: List<DownloadRecord>,
+    downloadStates: Map<String, DownloadState>,
+    queuedSongs: List<Song>,
+    currentVideoId: String?,
+    isPlaying: Boolean,
+    resolvingVideoId: String?,
+    isLiked: (Song) -> Boolean,
+    onPlay: (Int, List<Song>) -> Unit,
+    onShufflePlay: (List<Song>) -> Unit,
+    onToggleLike: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onRetryDownload: (Song) -> Unit,
+    onDelete: (Song) -> Unit,
+    onDeleteAll: () -> Unit,
+    onGoSearch: () -> Unit,
+) {
+    val songs = records.map { it.song }
+    val totalBytes = records.sumOf { it.sizeBytes }
+    val active = queuedSongs.filter { it.videoId !in records.map { r -> r.song.videoId }.toSet() }
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text(
+                "Unduhan",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                if (records.isEmpty()) "Belum ada lagu terunduh"
+                else "${records.size} lagu · ${fmtBytes(totalBytes)} · bisa diputar offline, tanpa kuota",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (records.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(onClick = { onPlay(0, songs) }, modifier = Modifier.weight(1f)) {
+                    GlyphIcon(Glyph.Play, Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Putar semua")
+                }
+                OutlinedButton(onClick = { onShufflePlay(songs) }, modifier = Modifier.weight(1f)) {
+                    GlyphIcon(Glyph.Shuffle, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Acak")
+                }
+            }
+            OutlinedButton(
+                onClick = onDeleteAll,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+            ) {
+                GlyphIcon(Glyph.Trash, Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.width(6.dp))
+                Text("Hapus semua unduhan", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        if (records.isEmpty() && active.isEmpty()) {
+            EmptyState(
+                title = "Dengarkan tanpa internet",
+                body = "Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist " +
+                    "sekaligus. Lagu terunduh diputar dari file di HP ini — " +
+                    "mode pesawat pun tetap bunyi.",
+                actionLabel = "Cari lagu",
+                onAction = onGoSearch,
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                if (active.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Sedang diunduh / antre",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(
+                                start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp,
+                            ),
+                        )
+                    }
+                    items(active, key = { "dl-" + it.videoId }) { song ->
+                        SongRow(
+                            song = song,
+                            isCurrent = currentVideoId == song.videoId,
+                            isPlaying = isPlaying,
+                            resolving = resolvingVideoId == song.videoId,
+                            liked = isLiked(song),
+                            onToggleLike = { onToggleLike(song) },
+                            onAddToPlaylist = { onAddToPlaylist(song) },
+                            downloaded = false,
+                            downloadState = downloadStates[song.videoId],
+                            onDownload = { onRetryDownload(song) },
+                            onClick = { },
+                        )
+                    }
+                }
+                itemsIndexed(records, key = { _, r -> r.song.videoId }) { index, record ->
+                    SongRow(
+                        song = record.song,
+                        isCurrent = currentVideoId == record.song.videoId,
+                        isPlaying = isPlaying,
+                        resolving = resolvingVideoId == record.song.videoId,
+                        liked = isLiked(record.song),
+                        onToggleLike = { onToggleLike(record.song) },
+                        onAddToPlaylist = { onAddToPlaylist(record.song) },
+                        onRemove = { onDelete(record.song) },
+                        downloaded = true,
+                        downloadState = null,
+                        onDownload = null,
+                        onClick = { onPlay(index, songs) },
+                    )
+                }
+                item {
+                    Text(
+                        "Lagu terunduh diputar dari file lokal, jadi tidak memakai kuota " +
+                            "dan tetap jalan saat offline. Lagu terkait sesudahnya " +
+                            "butuh internet; tanpa internet antrean unduhan tetap lanjut.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
         }
     }
 }
