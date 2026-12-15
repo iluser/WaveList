@@ -159,5 +159,37 @@ fn main() {
         eprintln!("VERIFIKASI DOWNLOAD GAGAL");
         std::process::exit(6);
     }
+    // Tahap 4: lirik lagu pemicu yang sama (sinkron LRCLIB diutamakan,
+    // polos YouTube Music cadangan). Laporkan sumber + contoh baris.
+    println!("== lyrics: {} — {}", first.title, first.artist);
+    let lyr = match wavelist_core::lyrics(
+        first.video_id.clone(),
+        first.title.clone(),
+        first.artist.clone(),
+        first.duration_seconds,
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("LYRICS GAGAL: {e}");
+            std::process::exit(7);
+        }
+    };
+    println!(
+        "lyrics: source={} synced={} baris={}",
+        lyr.source,
+        lyr.synced,
+        lyr.lines.len()
+    );
+    for line in lyr.lines.iter().take(3) {
+        println!("  [{} ms] {}", line.start_ms, line.text);
+    }
+    if lyr.lines.len() < 5
+        || (lyr.synced
+            && (lyr.lines[0].start_ms < 0
+                || lyr.lines.windows(2).any(|w| w[1].start_ms < w[0].start_ms)))
+    {
+        eprintln!("VERIFIKASI LYRICS GAGAL");
+        std::process::exit(7);
+    }
     println!("PROBE OK");
 }

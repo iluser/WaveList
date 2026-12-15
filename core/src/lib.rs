@@ -49,6 +49,21 @@ pub struct StreamInfo {
     pub user_agent: String,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LyricLine {
+    /// Milidetik dari awal lagu; -1 untuk lirik polos tanpa timestamp.
+    pub start_ms: i64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Lyrics {
+    pub lines: Vec<LyricLine>,
+    pub synced: bool,
+    /// Sumber apa adanya, mis. "LRCLIB" atau "YouTube Music (Musixmatch)".
+    pub source: String,
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
     #[error("jaringan: {0}")]
@@ -73,6 +88,7 @@ type CoreResult<T> = Result<T, CoreError>;
 const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const NEXT_URL: &str = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
+const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
 // Filter "Lagu" pada pencarian YouTube Music (parameter publik InnerTube).
 const SONGS_PARAMS: &str = "EgWKAQIIAWoKEAoQAxAEEAkQBQ==";
 
@@ -494,6 +510,336 @@ fn related_impl(video_id: &str) -> CoreResult<Vec<Song>> {
 }
 
 // ---------------------------------------------------------------------------
+// Lirik (Tahap 4)
+// ---------------------------------------------------------------------------
+//
+// Temuan eksperimen 16 Des 2026 (wkmserver, Evaluasi — Hindia): tab Lirik
+// InnerTube (next -> browse MPLYt...) tersedia anonim, tetapi isinya lirik
+// POLOS dari Musixmatch, tanpa timestamp. Lirik sinkron karena itu diambil
+// dari LRCLIB (API publik, syncedLyrics format LRC, dicocokkan
+// judul/artis/durasi); InnerTube menjadi cadangan lirik polos, lalu lirik
+// polos LRCLIB. Tidak ada lirik yang dikarang: kosong = error yang jelas.
+
+/// "[01:23.45] teks" / "[01:23] teks" (boleh banyak tag) -> baris sinkron.
+/// Baris metadata ([ar:...], [ti:...]) dan baris tanpa teks dilewati.
+fn parse_lrc(text: &str) -> Vec<LyricLine> {
+    let mut out: Vec<LyricLine> = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        let mut stamps: Vec<i64> = Vec::new();
+        while rest.starts_with('[') {
+            let Some(close) = rest.find(']') else { break };
+            let tag = &rest[1..close];
+            let mut parts = tag.splitn(2, ':');
+            let (Some(min), Some(sec)) = (parts.next(), parts.next()) else { break };
+            let Ok(min): Result<i64, _> = min.trim().parse() else { break };
+            let Ok(sec): Result<f64, _> = sec.trim().parse() else { break };
+            if !(0.0..60.0).contains(&sec) {
+                break;
+            }
+            stamps.push(min * 60_000 + (sec * 1000.0).round() as i64);
+            rest = rest[close + 1..].trim_start();
+        }
+        if stamps.is_empty() || rest.is_empty() {
+            continue;
+        }
+        for start_ms in stamps {
+            out.push(LyricLine { start_ms, text: rest.to_string() });
+        }
+    }
+    out.sort_by_key(|l| l.start_ms);
+    out.dedup_by(|a, b| a.start_ms == b.start_ms && a.text == b.text);
+    out
+}
+
+fn plain_lines(text: &str) -> Vec<LyricLine> {
+    text.lines()
+        .map(|l| l.trim_end())
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| LyricLine { start_ms: -1, text: l.to_string() })
+        .collect()
+}
+
+fn normalize(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn lrclib_get(path_and_query: &str) -> CoreResult<Option<Value>> {
+    let url = format!("https://lrclib.net/api/{path_and_query}");
+    let resp = http()
+        .get(&url)
+        .header(
+            "User-Agent",
+            "WaveList/0.5.0 (https://github.com/iluser/WaveList)",
+        )
+        .send()
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(CoreError::Http(format!("LRCLIB status {}", resp.status())));
+    }
+    let value: Value = resp
+        .json()
+        .map_err(|e| CoreError::Parse(format!("LRCLIB: {e}")))?;
+    Ok(Some(value))
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Kandidat LRCLIB terbaik: sinkron diutamakan, lalu durasi terdekat
+/// (toleransi 5 detik bila durasi lagu diketahui), judul/artis cocok.
+fn pick_lrclib(candidates: &[Value], title: &str, artist: &str, duration: u32) -> Option<Value> {
+    let want_title = normalize(title);
+    let want_artist = normalize(artist);
+    let mut best: Option<(i64, &Value)> = None;
+    for c in candidates {
+        if c.get("instrumental").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let synced = c
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let plain = c
+            .get("plainLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !synced && !plain {
+            continue;
+        }
+        let cand_title = normalize(c.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
+        let cand_artist = normalize(c.get("artistName").and_then(|v| v.as_str()).unwrap_or(""));
+        if cand_title != want_title
+            && !cand_title.contains(&want_title)
+            && !want_title.contains(&cand_title)
+        {
+            continue;
+        }
+        if !want_artist.is_empty()
+            && cand_artist != want_artist
+            && !cand_artist.contains(&want_artist)
+            && !want_artist.contains(&cand_artist)
+        {
+            continue;
+        }
+        let cand_dur = c.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let diff = if duration > 0 && cand_dur > 0.0 {
+            (cand_dur - duration as f64).abs()
+        } else {
+            30.0
+        };
+        if duration > 0 && cand_dur > 0.0 && diff > 5.0 {
+            continue;
+        }
+        // Skor rendah = lebih baik: sinkron jauh lebih penting dari durasi.
+        let score = (if synced { 0 } else { 10_000 }) + (diff * 10.0) as i64;
+        if best.map(|(s, _)| score < s).unwrap_or(true) {
+            best = Some((score, c));
+        }
+    }
+    best.map(|(_, c)| c.clone())
+}
+
+fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> CoreResult<Option<Lyrics>> {
+    if title.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut candidates: Vec<Value> = Vec::new();
+    // /api/get dengan durasi adalah pencocokan paling presisi.
+    let mut q = format!(
+        "get?artist_name={}&track_name={}",
+        urlencode(artist),
+        urlencode(title)
+    );
+    if duration > 0 {
+        q.push_str(&format!("&duration={duration}"));
+    }
+    if let Some(one) = lrclib_get(&q)? {
+        candidates.push(one);
+    }
+    let picked = pick_lrclib(&candidates, title, artist, duration);
+    let picked = match picked {
+        Some(p)
+            if p.get("syncedLyrics")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false) =>
+        {
+            Some(p)
+        }
+        _ => {
+            // Belum sinkron / belum ketemu: cari kandidat lain.
+            let q = format!(
+                "search?artist_name={}&track_name={}",
+                urlencode(artist),
+                urlencode(title)
+            );
+            if let Some(Value::Array(arr)) = lrclib_get(&q)? {
+                candidates.extend(arr);
+            }
+            pick_lrclib(&candidates, title, artist, duration).or(picked)
+        }
+    };
+    let Some(picked) = picked else { return Ok(None) };
+    if let Some(synced) = picked.get("syncedLyrics").and_then(|v| v.as_str()) {
+        let lines = parse_lrc(synced);
+        if lines.len() >= 2 {
+            return Ok(Some(Lyrics {
+                lines,
+                synced: true,
+                source: "LRCLIB".to_string(),
+            }));
+        }
+    }
+    if let Some(plain) = picked.get("plainLyrics").and_then(|v| v.as_str()) {
+        let lines = plain_lines(plain);
+        if !lines.is_empty() {
+            return Ok(Some(Lyrics {
+                lines,
+                synced: false,
+                source: "LRCLIB".to_string(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+fn find_lyrics_browse_id(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(tab) = map.get("tabRenderer") {
+                let title = tab.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                if title.eq_ignore_ascii_case("lirik") || title.eq_ignore_ascii_case("lyrics") {
+                    if let Some(id) = tab
+                        .pointer("/endpoint/browseEndpoint/browseId")
+                        .and_then(|v| v.as_str())
+                    {
+                        return Some(id.to_string());
+                    }
+                }
+            }
+            map.values().find_map(find_lyrics_browse_id)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_lyrics_browse_id),
+        _ => None,
+    }
+}
+
+fn find_description_shelf(value: &Value) -> Option<(String, Option<String>)> {
+    match value {
+        Value::Object(map) => {
+            if let Some(shelf) = map.get("musicDescriptionShelfRenderer") {
+                let text = shelf
+                    .get("description")
+                    .map(runs_of)
+                    .unwrap_or_default();
+                if !text.trim().is_empty() {
+                    let footer = shelf.get("footer").map(runs_of);
+                    return Some((text, footer));
+                }
+            }
+            map.values().find_map(find_description_shelf)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_description_shelf),
+        _ => None,
+    }
+}
+
+/// Lirik polos YouTube Music: next -> tab Lirik -> browse (anonim).
+fn innertube_lyrics(video_id: &str) -> CoreResult<Option<Lyrics>> {
+    ensure_visitor()?;
+    let next = post_innertube(
+        NEXT_URL,
+        &WEB_REMIX,
+        json!({ "videoId": video_id, "isAudioOnly": true }),
+    )?;
+    let Some(browse_id) = find_lyrics_browse_id(&next) else {
+        return Ok(None);
+    };
+    let resp = post_innertube(BROWSE_URL, &WEB_REMIX, json!({ "browseId": browse_id }))?;
+    let Some((text, footer)) = find_description_shelf(&resp) else {
+        return Ok(None);
+    };
+    let lines = plain_lines(&text);
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let source = match footer {
+        Some(f) if !f.trim().is_empty() => format!("YouTube Music ({})", f.trim()),
+        _ => "YouTube Music".to_string(),
+    };
+    Ok(Some(Lyrics { lines, synced: false, source }))
+}
+
+fn lyrics_impl(
+    video_id: &str,
+    title: &str,
+    artist: &str,
+    duration_seconds: u32,
+) -> CoreResult<Lyrics> {
+    // Sinkron dulu (LRCLIB): InnerTube anonim hanya memberi lirik polos.
+    let mut errors: Vec<String> = Vec::new();
+    match lrclib_lyrics(title, artist, duration_seconds) {
+        Ok(Some(l)) if l.synced => return Ok(l),
+        Ok(plain) => {
+            // Simpan lirik polos LRCLIB sebagai cadangan terakhir,
+            // utamakan polos resmi YouTube Music bila ada.
+            match innertube_lyrics(video_id) {
+                Ok(Some(l)) => return Ok(l),
+                Ok(None) => {
+                    if let Some(l) = plain {
+                        return Ok(l);
+                    }
+                }
+                Err(e) => {
+                    errors.push(e.to_string());
+                    if let Some(l) = plain {
+                        return Ok(l);
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            errors.push(e.to_string());
+            match innertube_lyrics(video_id) {
+                Ok(Some(l)) => return Ok(l),
+                Ok(None) => {}
+                Err(e2) => errors.push(e2.to_string()),
+            }
+        }
+    }
+    Err(CoreError::Parse(format!(
+        "lirik tidak tersedia untuk lagu ini{}",
+        if errors.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", errors.join("; "))
+        }
+    )))
+}
+
+// ---------------------------------------------------------------------------
 // Resolve stream
 // ---------------------------------------------------------------------------
 
@@ -657,6 +1003,24 @@ pub fn related_songs(video_id: String) -> CoreResult<Vec<Song>> {
     related_impl(video_id.trim())
 }
 
+/// Lirik lagu: sinkron (LRCLIB, dicocokkan judul/artis/durasi) bila ada,
+/// selain itu lirik polos YouTube Music (InnerTube anonim). Error bila
+/// memang tidak tersedia — lirik tidak pernah dikarang. Blocking — IO.
+#[uniffi::export]
+pub fn lyrics(
+    video_id: String,
+    title: String,
+    artist: String,
+    duration_seconds: u32,
+) -> CoreResult<Lyrics> {
+    lyrics_impl(
+        video_id.trim(),
+        title.trim(),
+        artist.trim(),
+        duration_seconds,
+    )
+}
+
 /// Resolve URL stream audio terbaik untuk videoId. Blocking — thread IO.
 /// Hasil di-cache di memori sampai mendekati expiry.
 #[uniffi::export]
@@ -764,6 +1128,42 @@ mod tests {
         collect_panel_songs(&resp, "SEED", &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].video_id, "Db4cJuoltKA");
+    }
+
+    #[test]
+    fn parse_lrc_synced_lines() {
+        let lines = parse_lrc(
+            "[ar:Hindia]\n[ti:Evaluasi]\n[00:02.29] Yang tak bisa terobati\n\
+             [00:10.61][00:15.22] Biarlah mengering\n[01:02] Biasa saja\n\
+             baris tanpa timestamp\n[00:10.61][00:15.22] Biarlah mengering\n",
+        );
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0].start_ms, 2290);
+        assert_eq!(lines[0].text, "Yang tak bisa terobati");
+        assert_eq!(lines[1].start_ms, 10610);
+        assert_eq!(lines[3].start_ms, 62000);
+        assert!(parse_lrc("tanpa timestamp sama sekali").is_empty());
+        let plain = plain_lines("baris satu\n\nbaris dua\n");
+        assert_eq!(plain.len(), 2);
+        assert_eq!(plain[0].start_ms, -1);
+    }
+
+    #[test]
+    fn pick_lrclib_prefers_synced_and_close_duration() {
+        let cands = vec![
+            json!({"trackName":"Evaluasi","artistName":"Hindia","duration":210.0,
+                   "syncedLyrics":"[00:01.00] jauh"}),
+            json!({"trackName":"Evaluasi","artistName":"Hindia","duration":197.0,
+                   "plainLyrics":"polos saja"}),
+            json!({"trackName":"Evaluasi","artistName":"Hindia","duration":198.0,
+                   "syncedLyrics":"[00:02.29] Yang tak bisa terobati"}),
+            json!({"trackName":"Lagu Lain","artistName":"Hindia","duration":197.0,
+                   "syncedLyrics":"[00:01.00] salah lagu"}),
+        ];
+        let picked = pick_lrclib(&cands, "Evaluasi", "Hindia", 197).expect("ada kandidat");
+        assert_eq!(picked["duration"], json!(198.0));
+        // Durasi meleset jauh semua -> tidak ada yang dipilih.
+        assert!(pick_lrclib(&cands[..1], "Evaluasi", "Hindia", 197).is_none());
     }
 
     #[test]

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" width="112" height="112" alt="WaveList logo">
+</p>
+
 # WaveList
 
 A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
@@ -5,11 +9,16 @@ A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
 WaveList searches and streams music, builds an endless queue of related songs
 while you listen, and keeps your playlists on-device — no account required.
 The interface follows familiar streaming-app patterns (search, playlists,
-liked songs, queue, shuffle, repeat, offline downloads), while the
-networking and parsing work
-lives in a native Rust library so the UI stays responsive.
+liked songs, queue, shuffle, repeat, offline downloads, synced lyrics,
+and a home screen with listening history), while the networking and
+parsing work lives in a native Rust library so the UI stays responsive.
 
-> **Status:** early development (`0.4.0`). Android only, `arm64-v8a` only.
+The logo — three waveform bars flowing into a play triangle on a deep
+indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
+as the Android adaptive icon (with a monochrome layer for themed icons)
+and inside the app.
+
+> **Status:** early development (`0.5.0`). Android only, `arm64-v8a` only.
 > Debug builds; no signed release yet.
 
 ## Table of contents
@@ -82,11 +91,34 @@ lives in a native Rust library so the UI stays responsive.
 - Artwork uses an explicit Coil cache: 25% of heap in memory, 64 MB on
   disk, at exact display sizes.
 
+**Lyrics**
+
+- Synced lyrics in the player: the active line is highlighted and
+  auto-scrolls with playback, and tapping a line seeks to it. Synced
+  lyrics come from the public [LRCLIB](https://lrclib.net) API, matched by
+  title/artist/duration; plain lyrics from YouTube Music (anonymous
+  InnerTube) are the fallback, then plain LRCLIB lyrics. Lyrics are never
+  invented — unavailable means an honest "not available" state.
+- Lyrics are cached on disk per song (bounded, LRU), so downloaded songs
+  keep their lyrics offline. A lyrics failure never interrupts playback.
+
+**Home and history**
+
+- A **Home** tab with a greeting, **Recently played**, **Most played**
+  (with play counts), personal **recommendations** seeded from the last
+  played/liked song, your playlists, and a downloads summary. A first-run
+  empty state points at search with example queries instead of a blank
+  screen.
+- Listening history is persistent local JSON (atomic writes + backup,
+  max 200 entries, consecutive duplicates merged) and can be cleared from
+  Home. Only tracks that actually started playing are recorded.
+
 **Interface**
 
 - Dark Material 3 UI (Jetpack Compose), bottom navigation
-  (**Search | Playlists | Downloads**), mini-player, and a full player screen with
-  artwork, progress, queue, shuffle/repeat, like, and add-to-playlist.
+  (**Home | Search | Playlists | Downloads**), mini-player, and a full
+  player screen with artwork, progress, queue/lyrics tabs,
+  shuffle/repeat, like, and add-to-playlist.
 - Thumbnails are requested at exactly their display size to save bandwidth
   and memory.
 
@@ -98,10 +130,10 @@ core**, connected with [UniFFI](https://mozilla.github.io/uniffi-rs/):
 ```mermaid
 flowchart LR
     subgraph Android["Android app (Kotlin)"]
-        UI["Compose UI<br/>Search · Playlists · Downloads · Player · Queue"]
+        UI["Compose UI<br/>Home · Search · Playlists · Downloads · Player · Lyrics"]
         MC["MediaController"]
         SVC["PlaybackService<br/>MediaSessionService + ExoPlayer"]
-        STORE["PlaylistStore · DownloadStore<br/>local JSON + audio files"]
+        STORE["Playlist/Download/History stores<br/>local JSON + audio files"]
         UI --> MC --> SVC
         UI --> STORE
     end
@@ -110,14 +142,18 @@ flowchart LR
         SEARCH["search_songs"]
         RELATED["related_songs"]
         RESOLVE["resolve_stream<br/>+ cache + client fallback"]
+        LYRICS["lyrics<br/>LRCLIB synced · InnerTube plain"]
     end
 
     UI -- "UniFFI (JNA)" --> SEARCH
     UI -- "UniFFI (JNA)" --> RELATED
     UI -- "UniFFI (JNA)" --> RESOLVE
+    UI -- "UniFFI (JNA)" --> LYRICS
     SEARCH --> YTM["YouTube Music<br/>InnerTube API (anonymous)"]
     RELATED --> YTM
     RESOLVE --> YTM
+    LYRICS --> YTM
+    LYRICS --> LRCLIB["LRCLIB API<br/>synced lyrics"]
     SVC --> CDN["Audio stream CDN"]
 ```
 
@@ -141,9 +177,14 @@ flowchart LR
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── java/com/ilwanlabs/wavelist/
-│       │   ├── MainActivity.kt     UI, queue logic, MediaController
+│       │   ├── MainActivity.kt     UI (Home/Search/Playlists/Downloads/
+│       │   │                       Player/Lyrics), queue logic, MediaController
 │       │   ├── PlaybackService.kt  MediaSessionService owning ExoPlayer
 │       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
+│       │   ├── HistoryStore.kt     Persistent listening history (JSON)
+│       │   ├── LyricsCache.kt      On-disk lyrics cache (JSON, LRU)
+│       │   ├── DownloadStore.kt    Offline downloads + metadata
+│       │   ├── MetadataCache.kt    Search/related metadata cache
 │       │   ├── DownloadStore.kt    Offline downloads (files + JSON metadata)
 │       │   ├── MetadataCache.kt    Bounded search/related metadata cache
 │       │   └── core/               UniFFI-generated Kotlin bindings
@@ -158,6 +199,7 @@ flowchart LR
 │       └── bin/
 │           ├── probe.rs        Live smoke test (search → stream → related)
 │           └── uniffi-bindgen.rs
+├── assets/logo.svg             Logo (same geometry as the adaptive icon)
 ├── gradle/libs.versions.toml   Pinned dependency versions
 └── scripts/
     ├── build-rust.sh           Test → bindgen → cross-compile .so
@@ -173,6 +215,7 @@ block** and must be made from an IO dispatcher/thread.
 | --- | --- |
 | `searchSongs(query)` | Search YouTube Music (anonymous session). Returns up to ~20 songs. |
 | `relatedSongs(videoId)` | Related/radio songs for a track (automix panel, deduplicated, max 50). |
+| `lyrics(videoId, title, artist, durationSeconds)` | Synced lyrics from LRCLIB (matched by title/artist/duration), else plain lyrics from YouTube Music, else plain LRCLIB. Errors when unavailable. |
 | `resolveStream(videoId)` | Resolve the best direct audio stream URL. Cached in memory until shortly before expiry. |
 | `resolveStreamExcluding(videoId, client)` | Like `resolveStream`, but skips one InnerTube client — used to retry after an HTTP 403 from the player. |
 | `invalidateStream(videoId)` | Drop a cached stream URL so a bad one is never reused. |
@@ -201,6 +244,11 @@ data class StreamInfo(
 )
 ```
 
+```kotlin
+data class LyricLine(val startMs: Long, val text: String) // startMs = -1 when plain
+data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String)
+```
+
 Errors are returned as a typed `CoreException` (`Network`, `Http`, `Parse`,
 `Rejected`, …) so the UI can show a precise message instead of a generic
 failure.
@@ -223,7 +271,12 @@ failure.
    403), the UI shows the exact status code and client, invalidates the
    cached URL, re-resolves excluding that client, and resumes from the
    last position.
-5. **Queue management** lives in the UI layer: a window of
+5. **Lyrics** are fetched per track and cached on disk. Anonymous
+   InnerTube only exposes *plain* lyrics (next → lyrics tab → browse,
+   sourced from Musixmatch — verified experimentally), so synced lines
+   come from LRCLIB's public API with duration-aware matching; the
+   InnerTube plain text is the fallback.
+6. **Queue management** lives in the UI layer: a window of
    previous/current/next media items is materialized in the player and
    expanded as tracks change, while the full logical queue (context +
    related tail) is kept as data. The next track is prefetched and the
@@ -370,7 +423,7 @@ playback survives poor networks.
 - [x] Playlists + Liked Songs (local, persistent)
 - [x] Related-songs queue / endless radio, shuffle, repeat, prefetch
 - [x] Offline downloads and a smarter metadata/artwork cache
-- [ ] Synced lyrics, home/recommendations, listening history
+- [x] Synced lyrics, home/recommendations, listening history, app logo
 - [ ] Widget, equalizer, sleep timer, Android Auto, data-saver mode
 - [ ] Signed release build (R8, Baseline Profile)
 

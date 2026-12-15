@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,10 +90,12 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.google.common.util.concurrent.MoreExecutors
 import androidx.media3.datasource.HttpDataSource
+import com.ilwanlabs.wavelist.core.Lyrics
 import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.StreamInfo
 import com.ilwanlabs.wavelist.core.coreVersion
 import com.ilwanlabs.wavelist.core.invalidateStream
+import com.ilwanlabs.wavelist.core.lyrics as fetchLyrics
 import com.ilwanlabs.wavelist.core.relatedSongs
 import com.ilwanlabs.wavelist.core.resolveStream
 import com.ilwanlabs.wavelist.core.resolveStreamExcluding
@@ -159,7 +163,7 @@ class MainActivity : ComponentActivity() {
 
 enum class Glyph {
     Play, Pause, Next, Prev, Search, Close, Back, Note,
-    Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check,
+    Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
 }
 
 @Composable
@@ -283,6 +287,25 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                 drawLine(tint, Offset(w * 0.18f, h * 0.54f), Offset(w * 0.42f, h * 0.78f), sw, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.42f, h * 0.78f), Offset(w * 0.84f, h * 0.24f), sw, StrokeCap.Round)
             }
+            Glyph.Home -> {
+                val sw = w * 0.11f
+                drawPath(Path().apply {
+                    moveTo(w * 0.14f, h * 0.46f); lineTo(w * 0.5f, h * 0.16f)
+                    lineTo(w * 0.86f, h * 0.46f)
+                }, tint, style = Stroke(width = sw))
+                drawPath(Path().apply {
+                    moveTo(w * 0.26f, h * 0.4f); lineTo(w * 0.26f, h * 0.84f)
+                    lineTo(w * 0.74f, h * 0.84f); lineTo(w * 0.74f, h * 0.4f)
+                }, tint, style = Stroke(width = sw))
+            }
+            Glyph.Lyrics -> {
+                val sw = w * 0.11f
+                drawCircle(tint, radius = w * 0.14f, center = Offset(w * 0.3f, h * 0.78f))
+                drawRect(tint, Offset(w * 0.41f, h * 0.2f), androidx.compose.ui.geometry.Size(w * 0.08f, h * 0.58f))
+                drawLine(tint, Offset(w * 0.58f, h * 0.3f), Offset(w * 0.88f, h * 0.3f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.58f, h * 0.52f), Offset(w * 0.88f, h * 0.52f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.58f, h * 0.74f), Offset(w * 0.78f, h * 0.74f), sw, StrokeCap.Round)
+            }
             Glyph.List -> {
                 val sw = w * 0.11f
                 for (y in listOf(0.28f, 0.5f, 0.72f)) {
@@ -291,6 +314,49 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                 }
             }
         }
+    }
+}
+
+/**
+ * Logo WaveList di dalam aplikasi: geometri sama dengan ikon launcher
+ * (assets/logo.svg) — tiga batang waveform + segitiga play di atas
+ * latar indigo-teal membulat.
+ */
+@Composable
+fun WaveListLogo(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.clip(RoundedCornerShape(22))) {
+        val u = size.minDimension / 108f
+        // Latar gradasi diagonal indigo -> teal gelap.
+        drawRect(
+            brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                colors = listOf(Color(0xFF101834), Color(0xFF0A2430), Color(0xFF06302C)),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
+            )
+        )
+        fun bar(x: Float, y: Float, h: Float, color: Color) {
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x * u, y * u),
+                size = androidx.compose.ui.geometry.Size(6.5f * u, h * u),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.25f * u),
+            )
+        }
+        bar(24.75f, 41f, 26f, Color(0xFF22D3EE))
+        bar(34.75f, 34f, 40f, Color(0xFF2DD4BF))
+        bar(44.75f, 27f, 54f, Color(0xFF5EEAD4))
+        drawPath(
+            Path().apply {
+                moveTo(61f * u, 38.5f * u)
+                quadraticTo(61f * u, 35f * u, 64.2f * u, 36.8f * u)
+                lineTo(82.8f * u, 50.4f * u)
+                quadraticTo(85.6f * u, 52.4f * u, 82.8f * u, 54.4f * u)
+                lineTo(64.2f * u, 68f * u)
+                quadraticTo(61f * u, 69.8f * u, 61f * u, 66.3f * u)
+                close()
+            },
+            Color(0xFF9BE15D),
+        )
     }
 }
 
@@ -385,9 +451,11 @@ fun WaveListApp() {
     val store = remember { PlaylistStore(context) }
     val downloadStore = remember { DownloadStore(context) }
     val metadataCache = remember { MetadataCache(context) }
+    val historyStore = remember { HistoryStore(context) }
+    val lyricsCache = remember { LyricsCache(context) }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    var tab by remember { mutableIntStateOf(0) } // 0 Cari, 1 Playlist, 2 Unduhan
+    var tab by remember { mutableIntStateOf(0) } // 0 Beranda, 1 Cari, 2 Playlist, 3 Unduhan
     var query by remember { mutableStateOf("") }
     var lastQuery by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -410,6 +478,18 @@ fun WaveListApp() {
     val downloadQueue = remember { mutableStateListOf<Song>() }
     var downloadWorkerRunning by remember { mutableStateOf(false) }
     var deleteAllDownloadsTarget by remember { mutableStateOf(false) }
+
+    // Riwayat putar persisten + rekomendasi Beranda + lirik lagu berjalan.
+    var playHistory by remember { mutableStateOf(historyStore.load()) }
+    var clearHistoryTarget by remember { mutableStateOf(false) }
+    var countedVideoId by remember { mutableStateOf<String?>(null) }
+    var recommendations by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var recommendationsSeedId by remember { mutableStateOf<String?>(null) }
+    var recommendationsLoading by remember { mutableStateOf(false) }
+    var currentLyrics by remember { mutableStateOf<Lyrics?>(null) }
+    var lyricsForVideoId by remember { mutableStateOf<String?>(null) }
+    var lyricsLoading by remember { mutableStateOf(false) }
+    var lyricsError by remember { mutableStateOf<String?>(null) }
 
     // Antrean ala Spotify: konteks putar (hasil cari/playlist) + ekor
     // lagu terkait yang diambil otomatis dan diisi ulang (radio).
@@ -842,7 +922,20 @@ fun WaveListApp() {
     DisposableEffect(controller) {
         val c = controller ?: return@DisposableEffect onDispose {}
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                // Riwayat hanya untuk lagu yang benar-benar bunyi,
+                // sekali per lagu berjalan (jeda/lanjut tidak menghitung lagi).
+                if (playing) {
+                    val song = queue.getOrNull(currentIndex)?.song
+                    if (song != null && countedVideoId != song.videoId) {
+                        countedVideoId = song.videoId
+                        val updated = recordPlay(playHistory, song)
+                        playHistory = updated
+                        scope.launch(Dispatchers.IO) { historyStore.save(updated) }
+                    }
+                }
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_ENDED && repeatMode == 1 &&
@@ -855,6 +948,7 @@ fun WaveListApp() {
                 val idx = windowIndices.getOrNull(c.currentMediaItemIndex)
                     ?: queue.indexOfFirst { it.song.videoId == item?.mediaId }
                 if (idx >= 0 && idx != currentIndex) {
+                    countedVideoId = null
                     if (suppressHistoryOnce) {
                         suppressHistoryOnce = false
                     } else if (currentIndex >= 0) {
@@ -925,7 +1019,7 @@ fun WaveListApp() {
                 positionMs = it.currentPosition.coerceAtLeast(0)
                 durationMs = it.duration.coerceAtLeast(0)
             }
-            delay(500)
+            delay(250)
         }
     }
 
@@ -972,6 +1066,67 @@ fun WaveListApp() {
         }
     }
 
+    // Lirik lagu berjalan: cache disk dulu (offline tetap tampil),
+    // lalu inti Rust. Kegagalan lirik tidak mengganggu putaran.
+    LaunchedEffect(currentSong?.videoId) {
+        val song = currentSong ?: return@LaunchedEffect
+        if (lyricsForVideoId == song.videoId && (currentLyrics != null || lyricsLoading)) {
+            return@LaunchedEffect
+        }
+        lyricsForVideoId = song.videoId
+        currentLyrics = null
+        lyricsError = null
+        val cached = withContext(Dispatchers.IO) { lyricsCache.get(song.videoId) }
+        if (cached != null) {
+            if (lyricsForVideoId == song.videoId) currentLyrics = cached
+            return@LaunchedEffect
+        }
+        lyricsLoading = true
+        try {
+            val fresh = withContext(Dispatchers.IO) {
+                fetchLyrics(
+                    song.videoId, song.title, song.artist,
+                    song.durationSeconds,
+                )
+            }
+            withContext(Dispatchers.IO) { lyricsCache.put(song.videoId, fresh) }
+            if (lyricsForVideoId == song.videoId) currentLyrics = fresh
+        } catch (e: Exception) {
+            if (lyricsForVideoId == song.videoId) {
+                lyricsError = "Lirik tidak tersedia untuk lagu ini."
+            }
+        } finally {
+            if (lyricsForVideoId == song.videoId) lyricsLoading = false
+        }
+    }
+
+    // Rekomendasi Beranda: related dari lagu terakhir diputar / disukai.
+    val recommendationSeed = playHistory.firstOrNull()?.song
+        ?: playlists.firstOrNull { it.liked }?.songs?.firstOrNull()
+    LaunchedEffect(tab, recommendationSeed?.videoId) {
+        val seed = recommendationSeed ?: return@LaunchedEffect
+        if (tab != 0 || recommendationsSeedId == seed.videoId) return@LaunchedEffect
+        recommendationsSeedId = seed.videoId
+        recommendationsLoading = true
+        try {
+            val related = withContext(Dispatchers.IO) {
+                metadataCache.related(seed.videoId)
+                    ?: relatedSongs(seed.videoId).also {
+                        metadataCache.putRelated(seed.videoId, it)
+                    }
+            }
+            val known = (playHistory.map { it.song.videoId } +
+                playlists.flatMap { pl -> pl.songs.map { it.videoId } }).toSet()
+            recommendations = related.filter { it.videoId !in known }.take(15)
+        } catch (_: Exception) {
+            // Offline: Beranda tetap menampilkan riwayat/playlist lokal.
+            recommendations = emptyList()
+            recommendationsSeedId = null
+        } finally {
+            recommendationsLoading = false
+        }
+    }
+
     BackHandler(enabled = showPlayer) { showPlayer = false }
     BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
         selectedPlaylistId = null
@@ -984,7 +1139,7 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }} · Tahap 3",
+                            "inti Rust v${remember { coreVersion() }} · Tahap 4",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1021,19 +1176,25 @@ fun WaveListApp() {
                 NavigationBar {
                     NavigationBarItem(
                         selected = tab == 0,
-                        onClick = { tab = 0 },
-                        icon = { GlyphIcon(Glyph.Search, Modifier.size(24.dp)) },
-                        label = { Text("Cari") },
+                        onClick = { tab = 0; selectedPlaylistId = null },
+                        icon = { GlyphIcon(Glyph.Home, Modifier.size(24.dp)) },
+                        label = { Text("Beranda") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        icon = { GlyphIcon(Glyph.List, Modifier.size(24.dp)) },
-                        label = { Text("Playlist") },
+                        icon = { GlyphIcon(Glyph.Search, Modifier.size(24.dp)) },
+                        label = { Text("Cari") },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
+                        icon = { GlyphIcon(Glyph.List, Modifier.size(24.dp)) },
+                        label = { Text("Playlist") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 3,
+                        onClick = { tab = 3 },
                         icon = { GlyphIcon(Glyph.Download, Modifier.size(24.dp)) },
                         label = { Text("Unduhan") },
                     )
@@ -1043,6 +1204,32 @@ fun WaveListApp() {
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             if (tab == 0) {
+                HomeScreen(
+                    history = playHistory,
+                    playlists = playlists,
+                    downloadsCount = downloads.size,
+                    downloadsBytes = downloads.values.sumOf { it.sizeBytes },
+                    recommendations = recommendations,
+                    recommendationsLoading = recommendationsLoading,
+                    currentVideoId = currentSong?.videoId,
+                    isPlaying = isPlaying,
+                    resolvingVideoId = resolvingVideoId,
+                    isLiked = { isLiked(it) },
+                    downloadedIds = downloads.keys,
+                    downloadState = { downloadStateFor(it) },
+                    onPlaySongs = { songs, index, label -> playContext(songs, index, label) },
+                    onToggleLike = { toggleLike(it) },
+                    onAddToPlaylist = { addToPlaylistSong = it },
+                    onDownload = { enqueueDownloads(listOf(it)) },
+                    onOpenPlaylist = { tab = 2; selectedPlaylistId = it.id },
+                    onOpenDownloads = { tab = 3 },
+                    onGoSearch = { example ->
+                        tab = 1
+                        if (example != null) { query = example; doSearch(example) }
+                    },
+                    onClearHistory = { clearHistoryTarget = true },
+                )
+            } else if (tab == 1) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -1119,7 +1306,7 @@ fun WaveListApp() {
                         }
                     }
                 }
-            } else if (tab == 2) {
+            } else if (tab == 3) {
                 DownloadsScreen(
                     records = downloads.values.sortedByDescending { it.downloadedAt },
                     downloadStates = downloadStates,
@@ -1137,7 +1324,7 @@ fun WaveListApp() {
                     onRetryDownload = { enqueueDownloads(listOf(it)) },
                     onDelete = { deleteDownload(it) },
                     onDeleteAll = { deleteAllDownloadsTarget = true },
-                    onGoSearch = { tab = 0 },
+                    onGoSearch = { tab = 1 },
                 )
             } else {
                 val detail = selectedPlaylist
@@ -1214,6 +1401,9 @@ fun WaveListApp() {
                     downloadedIds = downloads.keys,
                     downloadState = { downloadStateFor(it) },
                     onDownloadSong = { enqueueDownloads(listOf(it)) },
+                    lyrics = currentLyrics,
+                    lyricsLoading = lyricsLoading,
+                    lyricsError = lyricsError,
                 )
             }
         }
@@ -1335,6 +1525,32 @@ fun WaveListApp() {
         )
     }
 
+    if (clearHistoryTarget) {
+        AlertDialog(
+            onDismissRequest = { clearHistoryTarget = false },
+            title = { Text("Hapus riwayat putar?") },
+            text = {
+                Text(
+                    "Daftar Terakhir diputar dan Sering diputar di Beranda akan " +
+                        "dikosongkan. Playlist, Lagu Disukai, dan unduhan tidak ikut hilang."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    playHistory = emptyList()
+                    recommendations = emptyList()
+                    recommendationsSeedId = null
+                    scope.launch(Dispatchers.IO) { historyStore.save(emptyList()) }
+                    toast = "Riwayat putar dihapus"
+                    clearHistoryTarget = false
+                }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { clearHistoryTarget = false }) { Text("Batal") }
+            },
+        )
+    }
+
     if (deleteAllDownloadsTarget) {
         val total = downloads.values.sumOf { it.sizeBytes }
         AlertDialog(
@@ -1393,6 +1609,247 @@ fun NameDialog(
             TextButton(onClick = onDismiss) { Text("Batal") }
         },
     )
+}
+
+// ---------------------------------------------------------------------------
+// Beranda (Tahap 4): terakhir/sering diputar, playlist, rekomendasi
+// ---------------------------------------------------------------------------
+
+@Composable
+fun HomeSectionHeader(title: String, subtitle: String? = null, action: (@Composable () -> Unit)? = null) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        action?.invoke()
+    }
+}
+
+@Composable
+fun HomeScreen(
+    history: List<HistoryEntry>,
+    playlists: List<Playlist>,
+    downloadsCount: Int,
+    downloadsBytes: Long,
+    recommendations: List<Song>,
+    recommendationsLoading: Boolean,
+    currentVideoId: String?,
+    isPlaying: Boolean,
+    resolvingVideoId: String?,
+    isLiked: (Song) -> Boolean,
+    downloadedIds: Set<String>,
+    downloadState: (Song) -> DownloadState?,
+    onPlaySongs: (List<Song>, Int, String) -> Unit,
+    onToggleLike: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onDownload: (Song) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onOpenDownloads: () -> Unit,
+    onGoSearch: (String?) -> Unit,
+    onClearHistory: () -> Unit,
+) {
+    val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val greeting = when (hour) {
+        in 4..10 -> "Selamat pagi, Bos"
+        in 11..14 -> "Selamat siang, Bos"
+        in 15..18 -> "Selamat sore, Bos"
+        else -> "Selamat malam, Bos"
+    }
+    val recent = history.take(10)
+    val mostPlayed = history.sortedWith(
+        compareByDescending<HistoryEntry> { it.playCount }.thenByDescending { it.lastPlayedAt }
+    ).take(10)
+    val hasLibrary = playlists.any { it.songs.isNotEmpty() } || downloadsCount > 0
+
+    @Composable
+    fun songRow(song: Song, songs: List<Song>, index: Int, label: String) {
+        SongRow(
+            song = song,
+            isCurrent = currentVideoId == song.videoId,
+            isPlaying = isPlaying,
+            resolving = resolvingVideoId == song.videoId,
+            liked = isLiked(song),
+            onToggleLike = { onToggleLike(song) },
+            onAddToPlaylist = { onAddToPlaylist(song) },
+            downloaded = song.videoId in downloadedIds,
+            downloadState = downloadState(song),
+            onDownload = { onDownload(song) },
+            onClick = { onPlaySongs(songs, index, label) },
+        )
+    }
+
+    LazyColumn(modifier = Modifier.fillMaxSize()) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WaveListLogo(Modifier.size(52.dp))
+                Spacer(Modifier.width(14.dp))
+                Column {
+                Text(greeting, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(
+                    if (history.isEmpty()) "Mau dengar apa hari ini?"
+                    else "Lanjutkan dengar lagu favorit Bos.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                }
+            }
+        }
+
+        if (history.isEmpty() && !hasLibrary) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    WaveListLogo(Modifier.size(72.dp))
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Beranda Bos masih kosong",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Cari dan putar satu lagu dulu. Sesudah itu Beranda akan " +
+                            "menampilkan terakhir diputar, yang sering diputar, " +
+                            "dan rekomendasi lagu terkait untuk Bos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = { onGoSearch(null) }) { Text("Cari lagu") }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Atau coba contoh ini:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (example in listOf("hindia evaluasi", "feast nina", "the 1975 about you")) {
+                            OutlinedButton(onClick = { onGoSearch(example) }) { Text(example) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (recent.isNotEmpty()) {
+            item {
+                HomeSectionHeader("Terakhir diputar") {
+                    TextButton(onClick = onClearHistory) {
+                        Text("Hapus riwayat", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            itemsIndexed(recent, key = { _, e -> "recent-" + e.song.videoId }) { index, entry ->
+                songRow(entry.song, recent.map { it.song }, index, "Terakhir diputar")
+            }
+        }
+
+        if (mostPlayed.any { it.playCount > 1 }) {
+            item { HomeSectionHeader("Sering diputar") }
+            itemsIndexed(mostPlayed, key = { _, e -> "most-" + e.song.videoId }) { index, entry ->
+                Column {
+                    songRow(entry.song, mostPlayed.map { it.song }, index, "Sering diputar")
+                    Text(
+                        "diputar ${entry.playCount}×",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 84.dp, bottom = 4.dp),
+                    )
+                }
+            }
+        }
+
+        if (recommendationsLoading || recommendations.isNotEmpty()) {
+            item {
+                HomeSectionHeader(
+                    "Untuk Bos",
+                    subtitle = "Lagu terkait dari yang terakhir Bos dengar",
+                ) {
+                    if (recommendationsLoading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+            itemsIndexed(recommendations, key = { _, s -> "rec-" + s.videoId }) { index, song ->
+                songRow(song, recommendations, index, "Untuk Bos")
+            }
+        }
+
+        item { HomeSectionHeader("Playlist Bos") }
+        item {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+            ) {
+                items(playlists, key = { it.id }) { pl ->
+                    Column(
+                        modifier = Modifier.width(128.dp).clickable { onOpenPlaylist(pl) },
+                    ) {
+                        PlaylistCover(pl, Modifier.size(128.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            pl.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${pl.songs.size} lagu",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                item {
+                    Column(
+                        modifier = Modifier.width(128.dp).clickable { onOpenDownloads() },
+                    ) {
+                        Box(
+                            modifier = Modifier.size(128.dp).clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlyphIcon(
+                                Glyph.Download, Modifier.size(44.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Unduhan",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (downloadsCount == 0) "Belum ada"
+                            else "$downloadsCount lagu · ${fmtBytes(downloadsBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1816,14 +2273,29 @@ fun PlayerScreen(
     downloadedIds: Set<String> = emptySet(),
     downloadState: (Song) -> DownloadState? = { null },
     onDownloadSong: (Song) -> Unit = {},
+    lyrics: Lyrics? = null,
+    lyricsLoading: Boolean = false,
+    lyricsError: String? = null,
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
+    var showLyrics by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    // Baris lirik aktif = baris sinkron terakhir yang timestamp-nya lewat.
+    val activeLyricIndex = if (lyrics?.synced == true) {
+        lyrics.lines.indexOfLast { it.startMs in 0..positionMs }
+    } else -1
+    LaunchedEffect(showLyrics, activeLyricIndex) {
+        if (showLyrics && activeLyricIndex >= 0) {
+            // item 0 = player, item 1 = tab Antrean/Lirik, lirik mulai item 2.
+            runCatching { listState.animateScrollToItem(2 + activeLyricIndex) }
+        }
+    }
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth()
@@ -1969,6 +2441,99 @@ fun PlayerScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (showLyrics) {
+                        OutlinedButton(
+                            onClick = { showLyrics = false },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            GlyphIcon(Glyph.List, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Antrean")
+                        }
+                        Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                            GlyphIcon(
+                                Glyph.Lyrics, Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Lirik")
+                        }
+                    } else {
+                        Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                            GlyphIcon(
+                                Glyph.List, Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Antrean")
+                        }
+                        OutlinedButton(
+                            onClick = { showLyrics = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            GlyphIcon(Glyph.Lyrics, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Lirik")
+                        }
+                    }
+                }
+                if (showLyrics) {
+                    when {
+                        lyricsLoading -> Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text("Memuat lirik…", style = MaterialTheme.typography.bodyMedium, color = muted)
+                        }
+                        lyrics != null -> Text(
+                            if (lyrics.synced) "Lirik sinkron · sumber ${lyrics.source} · ketuk baris untuk lompat"
+                            else "Lirik · sumber ${lyrics.source}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                        else -> Text(
+                            lyricsError ?: "Lirik tidak tersedia untuk lagu ini.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+
+            if (showLyrics && lyrics != null) {
+                itemsIndexed(
+                    lyrics.lines,
+                    key = { index, line -> "lyric-$index-${line.startMs}" },
+                ) { index, line ->
+                    val active = index == activeLyricIndex
+                    Text(
+                        line.text,
+                        style = if (active) MaterialTheme.typography.titleLarge
+                        else MaterialTheme.typography.titleMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) primary else muted,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = lyrics.synced && line.startMs >= 0) {
+                                onSeek(line.startMs)
+                            }
+                            .padding(horizontal = 24.dp, vertical = 7.dp),
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+
+            if (!showLyrics) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlyphIcon(Glyph.List, Modifier.size(22.dp), tint = primary)
@@ -2034,6 +2599,7 @@ fun PlayerScreen(
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
+            }
         }
     }
 }
