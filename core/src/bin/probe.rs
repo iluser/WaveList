@@ -77,5 +77,36 @@ fn main() {
     let t = std::time::Instant::now();
     let again = wavelist_core::resolve_stream(first.video_id.clone()).expect("cache");
     println!("resolve kedua (cache): {:?}, url sama={}", t.elapsed(), again.url == info.url);
+
+    // Tahap 2: lagu terkait (radio RDAMVM) dari lagu pemicu yang sama.
+    println!("== related: {} ({})", first.video_id, first.title);
+    let related = match wavelist_core::related_songs(first.video_id.clone()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("RELATED GAGAL: {e}");
+            std::process::exit(4);
+        }
+    };
+    println!("related: {} lagu", related.len());
+    for s in related.iter().take(5) {
+        println!(
+            "  {} | {} — {} | {} dtk | thumb={}",
+            s.video_id,
+            s.title,
+            s.artist,
+            s.duration_seconds,
+            s.thumbnail_url.as_deref().map(|u| &u[..u.len().min(60)]).unwrap_or("-")
+        );
+    }
+    let mut ids: Vec<&str> = related.iter().map(|s| s.video_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if related.len() < 5
+        || ids.len() != related.len()
+        || related.iter().any(|s| s.video_id == first.video_id)
+    {
+        eprintln!("VERIFIKASI RELATED GAGAL (kurang/duplikat/ada lagu pemicu)");
+        std::process::exit(5);
+    }
     println!("PROBE OK");
 }

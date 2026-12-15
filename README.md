@@ -5,9 +5,70 @@ Media3 mulai Tahap 1) + inti Rust via UniFFI. Nama awal Dengarku diganti
 menjadi **WaveList** pada 16 Des 2026 atas pilihan Bos (nama general
 internasional seperti Metrolist, agar orang luar Indonesia langsung paham).
 Package `com.ilwanlabs.wavelist`, target pertama POCO X6 Pro (arm64-v8a saja).
-Repo GitHub: `iluser/wavelist` (private, dibuat Bos 16 Des 2026) —
-source WaveList diunggah ke sana sesudah rename ini selesai.
+Repo GitHub: `iluser/WaveList` (private, dibuat Bos 16 Des 2026) —
+source Tahap 1 terunggah di sana (commit 3c40519); Tahap 2 diunggah
+sesudah build-nya terverifikasi.
 Blueprint: `~/workspace/your_files/music-player/BLUEPRINT-Player-Musik.md` (VM Muse).
+
+## Status: Tahap 2 (16 Des 2026) — playlist + lagu terkait ala Spotify
+Permintaan Bos 01:18 WITA: "buat aplikasinya seperti Spotify ya yang bisa
+buat playlist, dan menampilkan lagu terkait di antrian pas di putar".
+versionCode 5, versionName 0.3.0-tahap2, crate 0.3.0.
+APK: `~/workspace/your_files/wavelist/WaveList-tahap2.apk` (VM Muse),
+35.004.444 byte debug, sha256
+`148ead102cc2171d8a34729140b4d06a044c326df3b4ea442cbc6425ccc7d712`
+(hash VM = hash wkmserver; aapt2: package com.ilwanlabs.wavelist,
+versionCode 5, versionName 0.3.0-tahap2, minSdk 29; berisi
+lib/arm64-v8a/libwavelist_core.so).
+Probe hidup wkmserver 16 Des 2026 (`probe -- "hindia evaluasi"`):
+search 20 lagu; stream VISIONOS itag 251 GET gaya ExoPlayer 206
+terbaca habis 3.271.541 byte (percobaan pertama sempat 403 sesaat,
+retry langsung 206 — di aplikasi jalur retry klien cadangan menangani
+kasus ini); related dari Evaluasi — Hindia (_BJpBN9ZReQ) = 49 lagu,
+contoh: Cincin — Hindia, Nina — .Feast, disarankan di bandung —
+Dongker & Jason Ranti, About You — The 1975, Secukupnya — Hindia;
+tanpa lagu pemicu, tanpa duplikat. PROBE OK. Cargo test 5/5.
+
+Playlist lokal ala Spotify:
+- Navigasi bawah Cari | Playlist; mini-player tetap di atasnya.
+- Buat/ganti nama/hapus playlist; daftar menampilkan jumlah lagu +
+  sampul lagu pertama. Tambah lagu dari hasil pencarian dan layar
+  player (tombol + -> pilih playlist atau buat baru); hapus lagu dari
+  playlist; duplikat dalam satu playlist dicegah dan diberi tahu.
+- Playlist khusus "Lagu Disukai": tombol hati di baris lagu + player,
+  otomatis terisi; tidak bisa diganti nama/dihapus.
+- Putar playlist dari lagu mana pun (antrean mengikuti urutan playlist)
+  + tombol Acak untuk putar teracak.
+- Penyimpanan persisten JSON di filesDir (`playlists.json`, tulis atomik
+  tmp+rename, salinan `.bak`; baca utama -> .bak -> bawaan, file rusak
+  tidak crash). Tanpa akun/server. Lihat `PlaylistStore.kt`.
+
+Lagu terkait di antrean (autoplay radio):
+- Inti Rust ekspor baru `relatedSongs(videoId)`: InnerTube endpoint
+  `next` klien WEB_REMIX dengan playlist automix `RDAMVM<videoId>`,
+  sesi anonim visitorData yang sama dengan search. Panel antrean
+  (`playlistPanelVideoRenderer`) diparse judul/artis/album/durasi/
+  thumbnail; lagu pemicu dibuang, duplikat dibuang, maks 50.
+- Antrean = konteks putar (hasil cari/playlist/disukai) lalu ekor
+  "Lagu terkait" (25 pertama) yang diambil otomatis. Layar player
+  menampilkan "Berikutnya": seluruh antrean bisa diketuk untuk lompat,
+  lagu sedang diputar ditandai, bagian terkait diberi label pemisah.
+- Next/prev + transisi otomatis menembus batas konteks -> terkait.
+  Sisa antrean <= 3 -> ambil related berikutnya dari lagu terakhir
+  (radio tanpa henti), deduplikasi terhadap antrean.
+- Prefetch: lagu berikutnya terencana di-resolve + dimasukkan jendela
+  player lebih dulu; resolve lagu sesudahnya dipanaskan ke cache Rust
+  dengan jeda 3 dtk agar tidak berebut jaringan lagu yang sedang bunyi.
+- Shuffle + repeat (mati/semua/satu) di player; repeat-satu tidak
+  memicu refill radio, shuffle tidak mengacak lagu yang sedang diputar
+  (rencana berikutnya dipilih acak, prev mengikuti riwayat).
+- Related gagal (jaringan/endpoint berubah) tidak menghentikan lagu
+  yang sedang bunyi; error kecil tampil di bagian antrean.
+
+Tidak regresi: search, resolve VISIONOS + fallback 403, session
+activity notifikasi (tap membuka WaveList), background/lockscreen.
+Bukti final di POCO Bos (playlist persisten sesudah restart aplikasi,
+antrean terkait, shuffle/repeat, tap notifikasi) menunggu tes Bos.
 
 ## Status: WaveList 0.2.2-wavelist (16 Des 2026) — rename dari Dengarku
 Rename menyeluruh tanpa mengubah logika player/InnerTube: nama aplikasi,
@@ -147,11 +208,13 @@ terbaru (Compose BOM 2026.12 menuntut compileSdk 37 + AGP 9). Naik versi
 dilakukan sadar, satu set sekaligus, bukan campur.
 
 ## Struktur
-- `app/` — modul Android: `MainActivity.kt` (UI Cari + mini-player +
-  layar player, MediaController), `PlaybackService.kt` (MediaSessionService
-  pemilik ExoPlayer).
+- `app/` — modul Android: `MainActivity.kt` (UI Cari/Playlist +
+  mini-player + layar player/antrean, MediaController),
+  `PlaylistStore.kt` (playlist JSON persisten), `PlaybackService.kt`
+  (MediaSessionService pemilik ExoPlayer).
 - `core/` — crate Rust `wavelist-core` (lib `wavelist_core`), ekspor UniFFI
-  `search_songs`, `resolve_stream`, `core_version`, `greeting`;
+  `search_songs`, `related_songs`, `resolve_stream`,
+  `resolve_stream_excluding`, `invalidate_stream`, `core_version`, `greeting`;
   `src/bin/probe.rs` uji hidup (fitur `probe`), `uniffi.toml` package Kotlin.
   Fitur cargo `cli` hanya untuk binary `uniffi-bindgen` di mesin build,
   tidak ikut ke .so Android.
@@ -190,8 +253,8 @@ APK arm64 saja, buffer Media3 dituning jaringan tambang.
 
 ## Tahap berikutnya
 1. ~~Search → putar~~ SELESAI Tahap 1, terbukti bunyi di POCO Bos (fix1).
-2. Antrean penuh/shuffle/repeat/radio + prefetch stream lagu berikutnya.
-3. Library/playlist/suka + unduh offline + cache pintar.
+2. ~~Antrean penuh/shuffle/repeat/radio + prefetch~~ SELESAI Tahap 2.
+3. ~~Playlist/suka~~ SELESAI Tahap 2; sisa: unduh offline + cache pintar.
 4. Lirik sinkron + Beranda + riwayat.
 5. Poles: widget, EQ, sleep timer, Android Auto, mode hemat kuota,
    build release R8 + Baseline Profile + kunci signing sendiri.

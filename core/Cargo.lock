@@ -280,16 +280,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wavelist-core"
-version = "0.2.2"
-dependencies = [
- "reqwest",
- "serde_json",
- "thiserror 2.0.21",
- "uniffi",
-]
-
-[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1586,6 +1576,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wavelist-core"
+version = "0.3.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uniffi",
 ]
 
 [[package]]

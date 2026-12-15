@@ -24,21 +24,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -47,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +88,7 @@ import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.StreamInfo
 import com.ilwanlabs.wavelist.core.coreVersion
 import com.ilwanlabs.wavelist.core.invalidateStream
+import com.ilwanlabs.wavelist.core.relatedSongs
 import com.ilwanlabs.wavelist.core.resolveStream
 import com.ilwanlabs.wavelist.core.resolveStreamExcluding
 import com.ilwanlabs.wavelist.core.searchSongs
@@ -89,6 +97,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 private val WaveListColors = darkColorScheme(
     primary = Color(0xFF9BE15D),
@@ -126,7 +135,10 @@ class MainActivity : ComponentActivity() {
 // Ikon gambar-sendiri (tanpa dependensi material-icons yang berat)
 // ---------------------------------------------------------------------------
 
-enum class Glyph { Play, Pause, Next, Prev, Search, Close, Back, Note }
+enum class Glyph {
+    Play, Pause, Next, Prev, Search, Close, Back, Note,
+    Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List,
+}
 
 @Composable
 fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.onSurface) {
@@ -135,6 +147,14 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
         val h = size.height
         fun tri(x0: Float, x1: Float) = Path().apply {
             moveTo(w * x0, h * 0.18f); lineTo(w * x1, h * 0.5f); lineTo(w * x0, h * 0.82f); close()
+        }
+        fun heartPath() = Path().apply {
+            moveTo(w * 0.5f, h * 0.84f)
+            cubicTo(w * 0.12f, h * 0.58f, w * 0.08f, h * 0.34f, w * 0.24f, h * 0.2f)
+            cubicTo(w * 0.38f, h * 0.08f, w * 0.5f, h * 0.18f, w * 0.5f, h * 0.3f)
+            cubicTo(w * 0.5f, h * 0.18f, w * 0.62f, h * 0.08f, w * 0.76f, h * 0.2f)
+            cubicTo(w * 0.92f, h * 0.34f, w * 0.88f, h * 0.58f, w * 0.5f, h * 0.84f)
+            close()
         }
         when (glyph) {
             Glyph.Play -> drawPath(tri(0.28f, 0.82f), tint)
@@ -179,6 +199,62 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     moveTo(w * 0.47f, h * 0.18f); lineTo(w * 0.8f, h * 0.3f)
                     lineTo(w * 0.8f, h * 0.48f); lineTo(w * 0.47f, h * 0.36f); close()
                 }, tint)
+            }
+            Glyph.Heart -> drawPath(heartPath(), tint)
+            Glyph.HeartOutline -> drawPath(heartPath(), tint, style = Stroke(width = w * 0.09f))
+            Glyph.Plus -> {
+                drawLine(tint, Offset(w * 0.5f, h * 0.2f), Offset(w * 0.5f, h * 0.8f),
+                    strokeWidth = w * 0.13f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.2f, h * 0.5f), Offset(w * 0.8f, h * 0.5f),
+                    strokeWidth = w * 0.13f, cap = StrokeCap.Round)
+            }
+            Glyph.Shuffle -> {
+                val sw = w * 0.1f
+                drawLine(tint, Offset(w * 0.14f, h * 0.3f), Offset(w * 0.62f, h * 0.7f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.14f, h * 0.7f), Offset(w * 0.62f, h * 0.3f), sw, StrokeCap.Round)
+                drawPath(Path().apply {
+                    moveTo(w * 0.6f, h * 0.16f); lineTo(w * 0.88f, h * 0.3f); lineTo(w * 0.6f, h * 0.44f); close()
+                }, tint)
+                drawPath(Path().apply {
+                    moveTo(w * 0.6f, h * 0.56f); lineTo(w * 0.88f, h * 0.7f); lineTo(w * 0.6f, h * 0.84f); close()
+                }, tint)
+            }
+            Glyph.Repeat -> {
+                val sw = w * 0.1f
+                drawLine(tint, Offset(w * 0.24f, h * 0.34f), Offset(w * 0.72f, h * 0.34f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.76f, h * 0.66f), Offset(w * 0.28f, h * 0.66f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.24f, h * 0.34f), Offset(w * 0.24f, h * 0.58f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.76f, h * 0.66f), Offset(w * 0.76f, h * 0.42f), sw, StrokeCap.Round)
+                drawPath(Path().apply {
+                    moveTo(w * 0.62f, h * 0.2f); lineTo(w * 0.88f, h * 0.34f); lineTo(w * 0.62f, h * 0.48f); close()
+                }, tint)
+                drawPath(Path().apply {
+                    moveTo(w * 0.38f, h * 0.52f); lineTo(w * 0.12f, h * 0.66f); lineTo(w * 0.38f, h * 0.8f); close()
+                }, tint)
+            }
+            Glyph.Trash -> {
+                val sw = w * 0.1f
+                drawLine(tint, Offset(w * 0.16f, h * 0.26f), Offset(w * 0.84f, h * 0.26f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.4f, h * 0.26f), Offset(w * 0.42f, h * 0.14f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.6f, h * 0.26f), Offset(w * 0.58f, h * 0.14f), sw, StrokeCap.Round)
+                drawPath(Path().apply {
+                    moveTo(w * 0.26f, h * 0.34f); lineTo(w * 0.32f, h * 0.86f)
+                    lineTo(w * 0.68f, h * 0.86f); lineTo(w * 0.74f, h * 0.34f)
+                }, tint, style = Stroke(width = sw))
+            }
+            Glyph.Pencil -> {
+                drawPath(Path().apply {
+                    moveTo(w * 0.2f, h * 0.8f); lineTo(w * 0.26f, h * 0.58f)
+                    lineTo(w * 0.66f, h * 0.18f); lineTo(w * 0.82f, h * 0.34f)
+                    lineTo(w * 0.42f, h * 0.74f); close()
+                }, tint)
+            }
+            Glyph.List -> {
+                val sw = w * 0.11f
+                for (y in listOf(0.28f, 0.5f, 0.72f)) {
+                    drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.2f, h * y))
+                    drawLine(tint, Offset(w * 0.36f, h * y), Offset(w * 0.86f, h * y), sw, StrokeCap.Round)
+                }
             }
         }
     }
@@ -233,6 +309,12 @@ fun httpCodeOf(error: PlaybackException): Int? {
     return null
 }
 
+/** Satu baris antrean: lagu konteks putar atau ekor lagu terkait (radio). */
+data class QueueEntry(val song: Song, val related: Boolean = false)
+
+/** Permintaan buat playlist; [song] terisi bila sekalian menambah lagu. */
+data class CreatePlaylistRequest(val song: Song? = null)
+
 // ---------------------------------------------------------------------------
 // Aplikasi
 // ---------------------------------------------------------------------------
@@ -242,8 +324,10 @@ fun httpCodeOf(error: PlaybackException): Int? {
 fun WaveListApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val store = remember { PlaylistStore(context) }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
+    var tab by remember { mutableIntStateOf(0) } // 0 Cari, 1 Playlist
     var query by remember { mutableStateOf("") }
     var lastQuery by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -251,24 +335,325 @@ fun WaveListApp() {
     var searchError by remember { mutableStateOf<String?>(null) }
     var searchedOnce by remember { mutableStateOf(false) }
 
-    var queue by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var windowStart by remember { mutableIntStateOf(0) } // indeks queue dari item player pertama
-    var currentIndex by remember { mutableIntStateOf(-1) } // indeks di queue
+    // Playlist lokal persisten (termasuk "Lagu Disukai" di posisi pertama).
+    var playlists by remember { mutableStateOf(store.load()) }
+    var selectedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var addToPlaylistSong by remember { mutableStateOf<Song?>(null) }
+    var createRequest by remember { mutableStateOf<CreatePlaylistRequest?>(null) }
+    var renameTarget by remember { mutableStateOf<Playlist?>(null) }
+    var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+
+    // Antrean ala Spotify: konteks putar (hasil cari/playlist) + ekor
+    // lagu terkait yang diambil otomatis dan diisi ulang (radio).
+    var queue by remember { mutableStateOf<List<QueueEntry>>(emptyList()) }
+    var queueLabel by remember { mutableStateOf("") }
+    var currentIndex by remember { mutableIntStateOf(-1) }
+    var plannedNext by remember { mutableStateOf<Int?>(null) }
+    var shuffleOn by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(0) } // 0 mati, 1 semua, 2 satu
+    val history = remember { mutableStateListOf<Int>() }
+    // Indeks queue dari tiap item yang benar-benar ada di player (jendela
+    // [sebelumnya, sekarang, berikutnya-terencana], tidak harus berurutan).
+    val windowIndices = remember { mutableStateListOf<Int>() }
+    var relatedLoading by remember { mutableStateOf(false) }
+    var relatedError by remember { mutableStateOf<String?>(null) }
+    val refillSeeds = remember { mutableSetOf<String>() }
+    var queueGen by remember { mutableIntStateOf(0) }
+
     var isPlaying by remember { mutableStateOf(false) }
     var buffering by remember { mutableStateOf(false) }
-    var resolvingIndex by remember { mutableIntStateOf(-1) }
+    var resolvingVideoId by remember { mutableStateOf<String?>(null) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showPlayer by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
-    var expandJob by remember { mutableStateOf<Job?>(null) }
-    // Klien InnerTube asal URL tiap lagu (untuk retry saat HTTP 403) dan
-    // penanda retry yang sudah dicoba (videoId+client), sekali per klien.
+    var windowJob by remember { mutableStateOf<Job?>(null) }
+    var suppressHistoryOnce by remember { mutableStateOf(false) }
     val streamClientByVideo = remember { mutableStateMapOf<String, String>() }
     val retriedKeys = remember { mutableSetOf<String>() }
 
-    val currentSong = queue.getOrNull(currentIndex)
+    val currentSong = queue.getOrNull(currentIndex)?.song
+    val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(2600)
+            toast = null
+        }
+    }
+
+    // --- Playlist -----------------------------------------------------------
+    fun updatePlaylists(new: List<Playlist>) {
+        playlists = new
+        scope.launch(Dispatchers.IO) { store.save(new) }
+    }
+
+    fun isLiked(song: Song): Boolean =
+        playlists.firstOrNull { it.liked }?.songs?.any { it.videoId == song.videoId } == true
+
+    fun toggleLike(song: Song) {
+        val liked = isLiked(song)
+        updatePlaylists(playlists.map { pl ->
+            if (!pl.liked) pl
+            else if (liked) pl.copy(songs = pl.songs.filter { it.videoId != song.videoId })
+            else pl.copy(songs = pl.songs + song)
+        })
+        toast = if (liked) "Dihapus dari Lagu Disukai" else "Ditambahkan ke Lagu Disukai"
+    }
+
+    fun addToPlaylist(playlist: Playlist, song: Song) {
+        if (playlist.songs.any { it.videoId == song.videoId }) {
+            toast = "\"${song.title}\" sudah ada di ${playlist.name}"
+            return
+        }
+        updatePlaylists(playlists.map {
+            if (it.id == playlist.id) it.copy(songs = it.songs + song) else it
+        })
+        toast = "Ditambahkan ke ${playlist.name}"
+    }
+
+    fun createPlaylist(name: String, pendingSong: Song?) {
+        val clean = name.trim().ifBlank { "Playlist baru" }
+        val pl = Playlist(
+            id = "pl-${System.currentTimeMillis()}",
+            name = clean,
+            songs = listOfNotNull(pendingSong),
+        )
+        updatePlaylists(playlists + pl)
+        toast = if (pendingSong != null) "Playlist \"$clean\" dibuat, lagu ditambahkan"
+        else "Playlist \"$clean\" dibuat"
+    }
+
+    // --- Antrean ------------------------------------------------------------
+    fun computePlannedNext(): Int? {
+        if (currentIndex < 0 || queue.isEmpty()) return null
+        if (shuffleOn) {
+            val candidates = queue.indices.filter { it != currentIndex }
+            return candidates.randomOrNull(Random)
+        }
+        if (currentIndex + 1 < queue.size) return currentIndex + 1
+        if (repeatMode == 1 && queue.size > 1) return 0
+        return null
+    }
+
+    fun desiredPrev(): Int? =
+        history.lastOrNull() ?: if (!shuffleOn && currentIndex > 0) currentIndex - 1 else null
+
+    /**
+     * Selaraskan jendela player dengan antrean: item sebelumnya dan lagu
+     * berikutnya yang terencana (prefetch resolve-nya sekalian, jadi next
+     * nyaris instan) tanpa me-resolve seluruh antrean.
+     */
+    fun syncWindow() {
+        val c = controller ?: return
+        if (currentIndex < 0) return
+        val curPos = windowIndices.indexOf(currentIndex)
+        if (curPos < 0) return
+        // Buang item sesudah sekarang yang bukan lagi rencana berikutnya
+        // (mis. shuffle baru dinyalakan/dimatikan).
+        while (windowIndices.size > curPos + 1 && windowIndices.last() != plannedNext) {
+            c.removeMediaItem(windowIndices.lastIndex)
+            windowIndices.removeAt(windowIndices.lastIndex)
+        }
+        val wantPrev = desiredPrev()
+        val wantNext = plannedNext
+        val needPrev = wantPrev != null && wantPrev !in windowIndices
+        val needNext = wantNext != null && wantNext !in windowIndices
+        if (!needPrev && !needNext) return
+        windowJob?.cancel()
+        val gen = generation
+        windowJob = scope.launch {
+            runCatching {
+                if (needPrev && wantPrev != null) {
+                    val song = queue.getOrNull(wantPrev)?.song ?: return@runCatching
+                    val (item, info) = mediaItemFor(song)
+                    streamClientByVideo[song.videoId] = info.clientName
+                    if (gen == generation && wantPrev !in windowIndices) {
+                        c.addMediaItem(0, item)
+                        windowIndices.add(0, wantPrev)
+                    }
+                }
+                if (needNext && wantNext != null) {
+                    val song = queue.getOrNull(wantNext)?.song ?: return@runCatching
+                    val (item, info) = mediaItemFor(song)
+                    streamClientByVideo[song.videoId] = info.clientName
+                    if (gen == generation && plannedNext == wantNext &&
+                        wantNext !in windowIndices
+                    ) {
+                        c.addMediaItem(item)
+                        windowIndices.add(wantNext)
+                    }
+                }
+            } // gagal prefetch tidak fatal: next manual resolve ulang
+            // Prefetch resolve lagu sesudah berikutnya ke cache Rust, ditunda
+            // supaya tidak berebut jaringan dengan lagu yang sedang bunyi.
+            delay(3_000)
+            val after = plannedNext?.let { if (shuffleOn) null else it + 1 }
+            val afterSong = after?.let { queue.getOrNull(it)?.song }
+            if (gen == generation && afterSong != null) {
+                runCatching { withContext(Dispatchers.IO) { resolveStream(afterSong.videoId) } }
+            }
+        }
+    }
+
+    fun fetchRelatedTail(seed: Song, gen: Int, initial: Boolean) {
+        relatedLoading = true
+        scope.launch {
+            try {
+                val related = withContext(Dispatchers.IO) { relatedSongs(seed.videoId) }
+                if (gen != queueGen) return@launch
+                val known = queue.map { it.song.videoId }.toSet()
+                val fresh = related
+                    .filter { it.videoId !in known }
+                    .take(25)
+                    .map { QueueEntry(it, related = true) }
+                if (fresh.isNotEmpty()) {
+                    queue = queue + fresh
+                    relatedError = null
+                    if (plannedNext == null) plannedNext = computePlannedNext()
+                    syncWindow()
+                } else if (initial) {
+                    relatedError = "Lagu terkait tidak tersedia untuk lagu ini."
+                }
+            } catch (e: Exception) {
+                // Related gagal tidak menghentikan lagu yang sedang bunyi.
+                if (gen == queueGen) {
+                    relatedError = "Lagu terkait gagal dimuat: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            } finally {
+                if (gen == queueGen) relatedLoading = false
+            }
+        }
+    }
+
+    /** Radio tanpa henti: antrean hampir habis -> ambil related dari lagu terakhir. */
+    fun maybeRefill() {
+        if (repeatMode == 2 || relatedLoading) return
+        if (currentIndex < 0 || queue.isEmpty()) return
+        if (queue.size - 1 - currentIndex > 3) return
+        val seed = queue.last().song
+        if (!refillSeeds.add(seed.videoId)) return
+        fetchRelatedTail(seed, queueGen, initial = false)
+    }
+
+    fun playAt(index: Int, pushHistory: Boolean = true) {
+        val c = controller ?: return
+        val song = queue.getOrNull(index)?.song ?: return
+        if (pushHistory && currentIndex >= 0 && currentIndex != index) {
+            history.add(currentIndex)
+        }
+        generation++
+        val gen = generation
+        resolvingVideoId = song.videoId
+        playerError = null
+        scope.launch {
+            try {
+                val (item, info) = mediaItemFor(song)
+                streamClientByVideo[song.videoId] = info.clientName
+                if (gen != generation) return@launch
+                c.repeatMode = if (repeatMode == 2) Player.REPEAT_MODE_ONE
+                else Player.REPEAT_MODE_OFF
+                c.setMediaItem(item)
+                c.prepare()
+                c.play()
+                windowIndices.clear()
+                windowIndices.add(index)
+                currentIndex = index
+                plannedNext = computePlannedNext()
+                syncWindow()
+                maybeRefill()
+            } catch (e: Exception) {
+                if (gen == generation) {
+                    playerError = "Gagal memutar \"${song.title}\": ${e.message ?: e.javaClass.simpleName}"
+                }
+            } finally {
+                if (gen == generation) resolvingVideoId = null
+            }
+        }
+    }
+
+    /** Putar dari konteks (hasil cari/playlist/disukai) + ekor lagu terkait. */
+    fun playContext(songs: List<Song>, index: Int, label: String) {
+        if (songs.isEmpty()) return
+        queueGen++
+        val gen = queueGen
+        queue = songs.distinctBy { it.videoId }.map { QueueEntry(it) }
+        queueLabel = label
+        history.clear()
+        relatedError = null
+        refillSeeds.clear()
+        val start = index.coerceIn(0, queue.lastIndex)
+        val seed = queue[start].song
+        refillSeeds.add(seed.videoId)
+        playAt(start, pushHistory = false)
+        fetchRelatedTail(seed, gen, initial = true)
+    }
+
+    fun next() {
+        val c = controller ?: return
+        val target = plannedNext ?: computePlannedNext()
+        if (target == null) {
+            if (repeatMode == 1 && queue.size > 1) playAt(0)
+            return
+        }
+        val pos = windowIndices.indexOf(target)
+        when {
+            pos >= 0 && pos == c.currentMediaItemIndex + 1 -> c.seekToNextMediaItem()
+            pos >= 0 -> {
+                c.seekTo(pos, 0)
+                c.play()
+            }
+            else -> playAt(target)
+        }
+    }
+
+    fun prev() {
+        val c = controller ?: return
+        when {
+            c.currentPosition > 3_000 -> c.seekTo(0)
+            else -> {
+                val target = desiredPrev()
+                if (target == null) {
+                    c.seekTo(0)
+                } else {
+                    if (history.lastOrNull() == target) {
+                        history.removeAt(history.lastIndex)
+                    }
+                    val pos = windowIndices.indexOf(target)
+                    if (pos >= 0) {
+                        suppressHistoryOnce = true
+                        c.seekTo(pos, 0)
+                        c.play()
+                    } else {
+                        playAt(target, pushHistory = false)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleShuffle() {
+        shuffleOn = !shuffleOn
+        plannedNext = computePlannedNext()
+        syncWindow()
+        toast = if (shuffleOn) "Acak nyala" else "Acak mati"
+    }
+
+    fun cycleRepeat() {
+        repeatMode = (repeatMode + 1) % 3
+        controller?.repeatMode = if (repeatMode == 2) Player.REPEAT_MODE_ONE
+        else Player.REPEAT_MODE_OFF
+        plannedNext = computePlannedNext()
+        syncWindow()
+        toast = when (repeatMode) {
+            1 -> "Ulangi semua"
+            2 -> "Ulangi lagu ini"
+            else -> "Ulangi mati"
+        }
+    }
 
     // Sambungkan MediaController ke PlaybackService.
     DisposableEffect(Unit) {
@@ -283,83 +668,6 @@ fun WaveListApp() {
         onDispose { MediaController.releaseFuture(future) }
     }
 
-    fun expandWindow() {
-        val c = controller ?: return
-        val gen = generation
-        expandJob?.cancel()
-        expandJob = scope.launch {
-            // Jendela antrean di player: [sebelumnya, sekarang, berikutnya],
-            // diperluas tiap lagu berganti supaya next/prev headset tetap jalan
-            // tanpa me-resolve 20 lagu sekaligus (hemat jaringan, hindari flag bot).
-            runCatching {
-                val cur = currentIndex
-                if (cur > 0 && windowStart > cur - 1) {
-                    val (prev, prevInfo) = mediaItemFor(queue[cur - 1])
-                    streamClientByVideo[queue[cur - 1].videoId] = prevInfo.clientName
-                    if (gen == generation) {
-                        c.addMediaItem(0, prev)
-                        windowStart = cur - 1
-                    }
-                }
-                val windowEnd = windowStart + c.mediaItemCount - 1
-                if (cur >= 0 && cur + 1 < queue.size && windowEnd < cur + 1) {
-                    val (next, nextInfo) = mediaItemFor(queue[cur + 1])
-                    streamClientByVideo[queue[cur + 1].videoId] = nextInfo.clientName
-                    if (gen == generation) c.addMediaItem(next)
-                }
-            } // gagal prefetch tidak fatal: next manual akan resolve ulang
-        }
-    }
-
-    fun playAt(index: Int) {
-        val c = controller ?: return
-        val song = queue.getOrNull(index) ?: return
-        generation++
-        val gen = generation
-        resolvingIndex = index
-        playerError = null
-        scope.launch {
-            try {
-                val (item, info) = mediaItemFor(song)
-                streamClientByVideo[song.videoId] = info.clientName
-                if (gen != generation) return@launch
-                c.setMediaItem(item)
-                c.prepare()
-                c.play()
-                windowStart = index
-                currentIndex = index
-                expandWindow()
-            } catch (e: Exception) {
-                if (gen == generation) {
-                    playerError = "Gagal memutar \"${song.title}\": ${e.message ?: e.javaClass.simpleName}"
-                }
-            } finally {
-                if (gen == generation) resolvingIndex = -1
-            }
-        }
-    }
-
-    fun playFromResults(index: Int) {
-        queue = results
-        playAt(index)
-    }
-
-    fun next() {
-        val c = controller ?: return
-        if (c.hasNextMediaItem()) c.seekToNextMediaItem()
-        else if (currentIndex + 1 < queue.size) playAt(currentIndex + 1)
-    }
-
-    fun prev() {
-        val c = controller ?: return
-        when {
-            c.currentPosition > 3_000 -> c.seekTo(0)
-            c.hasPreviousMediaItem() -> c.seekToPreviousMediaItem()
-            currentIndex > 0 -> playAt(currentIndex - 1)
-            else -> c.seekTo(0)
-        }
-    }
-
     // Listener player + polling posisi.
     DisposableEffect(controller) {
         val c = controller ?: return@DisposableEffect onDispose {}
@@ -367,17 +675,30 @@ fun WaveListApp() {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_ENDED && repeatMode == 1 &&
+                    queue.size > 1 && currentIndex == queue.lastIndex
+                ) {
+                    playAt(0)
+                }
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                val idx = queue.indexOfFirst { it.videoId == item?.mediaId }
-                if (idx >= 0) {
+                val idx = windowIndices.getOrNull(c.currentMediaItemIndex)
+                    ?: queue.indexOfFirst { it.song.videoId == item?.mediaId }
+                if (idx >= 0 && idx != currentIndex) {
+                    if (suppressHistoryOnce) {
+                        suppressHistoryOnce = false
+                    } else if (currentIndex >= 0) {
+                        history.add(currentIndex)
+                    }
                     currentIndex = idx
-                    expandWindow()
+                    plannedNext = computePlannedNext()
+                    syncWindow()
+                    maybeRefill()
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
                 val http = httpCodeOf(error)
-                val song = queue.getOrNull(currentIndex)
+                val song = queue.getOrNull(currentIndex)?.song
                 val failedClient = song?.let { streamClientByVideo[it.videoId] }
                 val retryKey = if (song != null && failedClient != null)
                     "${song.videoId}+$failedClient" else null
@@ -405,7 +726,7 @@ fun WaveListApp() {
                             if (pos > 0) c.seekTo(pos)
                             c.play()
                             playerError = null
-                            expandWindow()
+                            syncWindow()
                         } catch (e: Exception) {
                             if (gen == generation) {
                                 playerError =
@@ -465,6 +786,9 @@ fun WaveListApp() {
     }
 
     BackHandler(enabled = showPlayer) { showPlayer = false }
+    BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
+        selectedPlaylistId = null
+    }
 
     Scaffold(
         topBar = {
@@ -473,7 +797,7 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }} · Tahap 1 fix1",
+                            "inti Rust v${remember { coreVersion() }} · Tahap 2",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -482,98 +806,177 @@ fun WaveListApp() {
             )
         },
         bottomBar = {
-            if (currentSong != null && !showPlayer) {
-                MiniPlayer(
-                    song = currentSong,
-                    isPlaying = isPlaying,
-                    buffering = buffering || resolvingIndex >= 0,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    onToggle = {
-                        controller?.let { if (it.isPlaying) it.pause() else it.play() }
-                    },
-                    onNext = { next() },
-                    onOpen = { showPlayer = true },
-                )
+            Column {
+                toast?.let { msg ->
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+                if (currentSong != null && !showPlayer) {
+                    MiniPlayer(
+                        song = currentSong,
+                        isPlaying = isPlaying,
+                        buffering = buffering || resolvingVideoId != null,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        onToggle = {
+                            controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                        },
+                        onNext = { next() },
+                        onOpen = { showPlayer = true },
+                    )
+                }
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { GlyphIcon(Glyph.Search, Modifier.size(24.dp)) },
+                        label = { Text("Cari") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { GlyphIcon(Glyph.List, Modifier.size(24.dp)) },
+                        label = { Text("Playlist") },
+                    )
+                }
             }
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("Cari lagu atau artis…") },
-                        singleLine = true,
-                        leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = ""; lastQuery = "" }) {
-                                    GlyphIcon(Glyph.Close, Modifier.size(20.dp))
+            if (tab == 0) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.weight(1f),
+                            placeholder = { Text("Cari lagu atau artis…") },
+                            singleLine = true,
+                            leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
+                            trailingIcon = {
+                                if (query.isNotEmpty()) {
+                                    IconButton(onClick = { query = ""; lastQuery = "" }) {
+                                        GlyphIcon(Glyph.Close, Modifier.size(20.dp))
+                                    }
                                 }
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { doSearch(query) }),
-                        shape = RoundedCornerShape(16.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(onClick = { doSearch(query) }, enabled = !searching) {
-                        Text("Cari")
-                    }
-                }
-
-                if (searching) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-
-                playerError?.let { err ->
-                    Text(
-                        err,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                }
-
-                when {
-                    searchError != null -> EmptyState(
-                        title = "Pencarian gagal",
-                        body = searchError!!,
-                    )
-                    results.isEmpty() && !searchedOnce -> EmptyState(
-                        title = "Mau dengar apa, Bos?",
-                        body = "Ketik judul atau artis, hasilnya langsung bisa diputar.\nCoba ketuk contoh ini:",
-                        actionLabel = "hindia evaluasi",
-                        onAction = { query = "hindia evaluasi"; doSearch("hindia evaluasi") },
-                    )
-                    results.isEmpty() && searchedOnce && !searching -> EmptyState(
-                        title = "Tidak ketemu",
-                        body = "Tidak ada lagu untuk \"$lastQuery\". Coba kata lain.",
-                    )
-                    else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        itemsIndexed(results, key = { _, s -> s.videoId }) { index, song ->
-                            SongRow(
-                                song = song,
-                                isCurrent = queue === results && index == currentIndex ||
-                                    (currentSong?.videoId == song.videoId && queue.isNotEmpty()),
-                                isPlaying = isPlaying,
-                                resolving = resolvingIndex == index && queue === results,
-                                onClick = { playFromResults(index) },
-                            )
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { doSearch(query) }),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { doSearch(query) }, enabled = !searching) {
+                            Text("Cari")
                         }
                     }
+
+                    if (searching) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+
+                    playerError?.let { err ->
+                        Text(
+                            err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+
+                    when {
+                        searchError != null -> EmptyState(
+                            title = "Pencarian gagal",
+                            body = searchError!!,
+                        )
+                        results.isEmpty() && !searchedOnce -> EmptyState(
+                            title = "Mau dengar apa, Bos?",
+                            body = "Ketik judul atau artis, hasilnya langsung bisa diputar.\n" +
+                                "Lagu terkait akan mengisi antrean otomatis.\nCoba ketuk contoh ini:",
+                            actionLabel = "hindia evaluasi",
+                            onAction = { query = "hindia evaluasi"; doSearch("hindia evaluasi") },
+                        )
+                        results.isEmpty() && searchedOnce && !searching -> EmptyState(
+                            title = "Tidak ketemu",
+                            body = "Tidak ada lagu untuk \"$lastQuery\". Coba kata lain.",
+                        )
+                        else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(results, key = { _, s -> s.videoId }) { index, song ->
+                                SongRow(
+                                    song = song,
+                                    isCurrent = currentSong?.videoId == song.videoId,
+                                    isPlaying = isPlaying,
+                                    resolving = resolvingVideoId == song.videoId,
+                                    liked = isLiked(song),
+                                    onToggleLike = { toggleLike(song) },
+                                    onAddToPlaylist = { addToPlaylistSong = song },
+                                    onClick = { playContext(results, index, "Hasil pencarian") },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val detail = selectedPlaylist
+                if (detail == null) {
+                    PlaylistListScreen(
+                        playlists = playlists,
+                        onOpen = { selectedPlaylistId = it.id },
+                        onCreate = { createRequest = CreatePlaylistRequest() },
+                    )
+                } else {
+                    PlaylistDetailScreen(
+                        playlist = detail,
+                        currentVideoId = currentSong?.videoId,
+                        isPlaying = isPlaying,
+                        resolvingVideoId = resolvingVideoId,
+                        isLiked = { isLiked(it) },
+                        onBack = { selectedPlaylistId = null },
+                        onPlay = { index -> playContext(detail.songs, index, detail.name) },
+                        onShufflePlay = {
+                            playContext(
+                                detail.songs.shuffled(Random), 0, "${detail.name} (acak)",
+                            )
+                        },
+                        onToggleLike = { toggleLike(it) },
+                        onAddToPlaylist = { addToPlaylistSong = it },
+                        onRemove = { song ->
+                            updatePlaylists(playlists.map { pl ->
+                                if (pl.id == detail.id) {
+                                    pl.copy(songs = pl.songs.filter {
+                                        it.videoId != song.videoId
+                                    })
+                                } else pl
+                            })
+                            toast = "Dihapus dari ${detail.name}"
+                        },
+                        onRename = { renameTarget = detail },
+                        onDelete = { deleteTarget = detail },
+                    )
                 }
             }
 
             if (showPlayer && currentSong != null) {
                 PlayerScreen(
                     song = currentSong,
+                    queue = queue,
+                    queueLabel = queueLabel,
+                    currentIndex = currentIndex,
+                    relatedLoading = relatedLoading,
+                    relatedError = relatedError,
+                    shuffleOn = shuffleOn,
+                    repeatMode = repeatMode,
+                    liked = isLiked(currentSong),
+                    isLiked = { isLiked(it) },
                     isPlaying = isPlaying,
-                    buffering = buffering || resolvingIndex >= 0,
+                    buffering = buffering || resolvingVideoId != null,
                     positionMs = positionMs,
                     durationMs = durationMs,
                     onClose = { showPlayer = false },
@@ -581,11 +984,372 @@ fun WaveListApp() {
                     onNext = { next() },
                     onPrev = { prev() },
                     onSeek = { controller?.seekTo(it) },
+                    onToggleShuffle = { toggleShuffle() },
+                    onCycleRepeat = { cycleRepeat() },
+                    onToggleLike = { toggleLike(currentSong) },
+                    onToggleLikeSong = { toggleLike(it) },
+                    onAddToPlaylist = { addToPlaylistSong = currentSong },
+                    onAddSongToPlaylist = { addToPlaylistSong = it },
+                    onJump = { index -> if (index != currentIndex) playAt(index) },
+                )
+            }
+        }
+    }
+
+    // --- Dialog -------------------------------------------------------------
+    addToPlaylistSong?.let { song ->
+        AlertDialog(
+            onDismissRequest = { addToPlaylistSong = null },
+            title = { Text("Tambah ke playlist") },
+            text = {
+                Column {
+                    Text(
+                        "\"${song.title}\" — ${song.artist}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.height(320.dp)) {
+                        items(playlists, key = { it.id }) { pl ->
+                            val contains = pl.songs.any { it.videoId == song.videoId }
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable {
+                                        addToPlaylist(pl, song)
+                                        addToPlaylistSong = null
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PlaylistCover(pl, Modifier.size(44.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pl.name, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (contains) "Sudah ada di sini"
+                                        else "${pl.songs.size} lagu",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (contains) {
+                                    GlyphIcon(
+                                        Glyph.Heart, Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    createRequest = CreatePlaylistRequest(song)
+                    addToPlaylistSong = null
+                }) { Text("Buat playlist baru") }
+            },
+            dismissButton = {
+                TextButton(onClick = { addToPlaylistSong = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    createRequest?.let { req ->
+        NameDialog(
+            title = "Buat playlist",
+            initial = "",
+            confirmLabel = "Buat",
+            onDismiss = { createRequest = null },
+            onConfirm = { name ->
+                createPlaylist(name, req.song)
+                createRequest = null
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        NameDialog(
+            title = "Ganti nama playlist",
+            initial = target.name,
+            confirmLabel = "Simpan",
+            onDismiss = { renameTarget = null },
+            onConfirm = { name ->
+                val clean = name.trim()
+                if (clean.isNotEmpty()) {
+                    updatePlaylists(playlists.map {
+                        if (it.id == target.id) it.copy(name = clean) else it
+                    })
+                    toast = "Nama playlist diganti jadi \"$clean\""
+                }
+                renameTarget = null
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Hapus playlist?") },
+            text = {
+                Text(
+                    "Playlist \"${target.name}\" (${target.songs.size} lagu) akan dihapus " +
+                        "dari HP ini. Lagunya sendiri tidak ikut hilang dari pencarian."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    updatePlaylists(playlists.filter { it.id != target.id })
+                    if (selectedPlaylistId == target.id) selectedPlaylistId = null
+                    toast = "Playlist \"${target.name}\" dihapus"
+                    deleteTarget = null
+                }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Batal") }
+            },
+        )
+    }
+}
+
+@Composable
+fun NameDialog(
+    title: String,
+    initial: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember(initial) { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text("Nama playlist…") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = { if (name.isNotBlank()) onConfirm(name) }
+                ),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name) },
+                enabled = name.isNotBlank(),
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Layar playlist
+// ---------------------------------------------------------------------------
+
+@Composable
+fun PlaylistCover(playlist: Playlist, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier.clip(RoundedCornerShape(10.dp))
+            .background(
+                if (playlist.liked) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val first = playlist.songs.firstOrNull()
+        if (playlist.liked) {
+            GlyphIcon(
+                Glyph.Heart, Modifier.size(26.dp),
+                tint = MaterialTheme.colorScheme.onPrimary,
+            )
+        } else if (first != null) {
+            AsyncImage(
+                model = thumbAt(first.thumbnailUrl, 168),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            GlyphIcon(
+                Glyph.Note, Modifier.size(26.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+fun PlaylistListScreen(
+    playlists: List<Playlist>,
+    onOpen: (Playlist) -> Unit,
+    onCreate: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "Playlist Bos",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Button(onClick = onCreate) {
+                GlyphIcon(Glyph.Plus, Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onPrimary)
+                Spacer(Modifier.width(6.dp))
+                Text("Buat playlist")
+            }
+        }
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            items(playlists, key = { it.id }) { pl ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable { onOpen(pl) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlaylistCover(pl, Modifier.size(56.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            pl.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (pl.songs.isEmpty()) "Belum ada lagu"
+                            else "${pl.songs.size} lagu",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlyphIcon(
+                        Glyph.Next, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
+                Text(
+                    "Playlist tersimpan di HP ini saja, tanpa akun. " +
+                        "Tambah lagu lewat tombol + di hasil pencarian atau layar player, " +
+                        "atau ketuk hati untuk masuk Lagu Disukai.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
                 )
             }
         }
     }
 }
+
+@Composable
+fun PlaylistDetailScreen(
+    playlist: Playlist,
+    currentVideoId: String?,
+    isPlaying: Boolean,
+    resolvingVideoId: String?,
+    isLiked: (Song) -> Boolean,
+    onBack: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onShufflePlay: () -> Unit,
+    onToggleLike: (Song) -> Unit,
+    onAddToPlaylist: (Song) -> Unit,
+    onRemove: (Song) -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) { GlyphIcon(Glyph.Back, Modifier.size(26.dp)) }
+            PlaylistCover(playlist, Modifier.size(52.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    playlist.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${playlist.songs.size} lagu",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!playlist.liked) {
+                IconButton(onClick = onRename) {
+                    GlyphIcon(Glyph.Pencil, Modifier.size(22.dp))
+                }
+                IconButton(onClick = onDelete) {
+                    GlyphIcon(Glyph.Trash, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        if (playlist.songs.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(onClick = { onPlay(0) }, modifier = Modifier.weight(1f)) {
+                    GlyphIcon(Glyph.Play, Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Putar")
+                }
+                OutlinedButton(onClick = onShufflePlay, modifier = Modifier.weight(1f)) {
+                    GlyphIcon(Glyph.Shuffle, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Acak")
+                }
+            }
+        }
+        if (playlist.songs.isEmpty()) {
+            EmptyState(
+                title = "Playlist ini masih kosong",
+                body = if (playlist.liked)
+                    "Ketuk hati di lagu mana pun, lagunya otomatis masuk sini."
+                else
+                    "Cari lagu, lalu ketuk tombol + dan pilih playlist ini.",
+            )
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(playlist.songs, key = { _, s -> s.videoId }) { index, song ->
+                    SongRow(
+                        song = song,
+                        isCurrent = currentVideoId == song.videoId,
+                        isPlaying = isPlaying,
+                        resolving = resolvingVideoId == song.videoId,
+                        liked = isLiked(song),
+                        onToggleLike = { onToggleLike(song) },
+                        onAddToPlaylist = { onAddToPlaylist(song) },
+                        onRemove = { onRemove(song) },
+                        onClick = { onPlay(index) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Baris lagu, mini-player, layar player
+// ---------------------------------------------------------------------------
 
 @Composable
 fun EmptyState(title: String, body: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
@@ -611,7 +1375,17 @@ fun EmptyState(title: String, body: String, actionLabel: String? = null, onActio
 }
 
 @Composable
-fun SongRow(song: Song, isCurrent: Boolean, isPlaying: Boolean, resolving: Boolean, onClick: () -> Unit) {
+fun SongRow(
+    song: Song,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    resolving: Boolean,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -656,13 +1430,30 @@ fun SongRow(song: Song, isCurrent: Boolean, isPlaying: Boolean, resolving: Boole
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            Text(
+                fmtTime(song.durationSeconds.toLong()),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            fmtTime(song.durationSeconds.toLong()),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        IconButton(onClick = onToggleLike, modifier = Modifier.size(40.dp)) {
+            GlyphIcon(
+                if (liked) Glyph.Heart else Glyph.HeartOutline,
+                Modifier.size(22.dp),
+                tint = if (liked) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(40.dp)) {
+            GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (onRemove != null) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
+                GlyphIcon(Glyph.Trash, Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -716,87 +1507,240 @@ fun MiniPlayer(
 
 @Composable
 fun PlayerScreen(
-    song: Song, isPlaying: Boolean, buffering: Boolean,
-    positionMs: Long, durationMs: Long,
-    onClose: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit,
-    onPrev: () -> Unit, onSeek: (Long) -> Unit,
+    song: Song,
+    queue: List<QueueEntry>,
+    queueLabel: String,
+    currentIndex: Int,
+    relatedLoading: Boolean,
+    relatedError: String?,
+    shuffleOn: Boolean,
+    repeatMode: Int,
+    liked: Boolean,
+    isLiked: (Song) -> Boolean,
+    isPlaying: Boolean,
+    buffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onClose: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleLike: () -> Unit,
+    onToggleLikeSong: (Song) -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onAddSongToPlaylist: (Song) -> Unit,
+    onJump: (Int) -> Unit,
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
+    val primary = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { GlyphIcon(Glyph.Back, Modifier.size(26.dp)) }
-                Text("Sedang diputar", style = MaterialTheme.typography.titleMedium)
-            }
-            Spacer(Modifier.height(16.dp))
-            AsyncImage(
-                model = thumbAt(song.thumbnailUrl, 1080),
-                contentDescription = song.title,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentScale = ContentScale.Crop,
-            )
-            Spacer(Modifier.height(24.dp))
-            Text(song.title, style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(
-                listOf(song.artist, song.album).filter { !it.isNullOrBlank() }.joinToString(" • "),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(20.dp))
-            Slider(
-                value = if (durationMs > 0) (shownPosition.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
-                onValueChange = { dragging = it },
-                onValueChangeFinished = {
-                    dragging?.let { onSeek((it * durationMs).toLong()) }
-                    dragging = null
-                },
-                enabled = durationMs > 0,
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(fmtTime(shownPosition / 1000), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(fmtTime(durationMs / 1000), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                IconButton(onClick = onPrev, modifier = Modifier.size(64.dp)) {
-                    GlyphIcon(Glyph.Prev, Modifier.size(38.dp))
-                }
-                Spacer(Modifier.width(16.dp))
-                Box(
-                    modifier = Modifier.size(76.dp).clip(RoundedCornerShape(38.dp))
-                        .background(MaterialTheme.colorScheme.primary)
-                        .clickable(onClick = onToggle),
-                    contentAlignment = Alignment.Center,
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (buffering) CircularProgressIndicator(
-                        Modifier.size(34.dp), strokeWidth = 3.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onClose) {
+                            GlyphIcon(Glyph.Back, Modifier.size(26.dp))
+                        }
+                        Column {
+                            Text("Sedang diputar",
+                                style = MaterialTheme.typography.titleMedium)
+                            if (queueLabel.isNotBlank()) {
+                                Text(
+                                    "dari $queueLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    AsyncImage(
+                        model = thumbAt(song.thumbnailUrl, 1080),
+                        contentDescription = song.title,
+                        modifier = Modifier.fillMaxWidth(0.92f).aspectRatio(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentScale = ContentScale.Crop,
                     )
-                    else GlyphIcon(
-                        if (isPlaying) Glyph.Pause else Glyph.Play,
-                        Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                    Spacer(Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(song.title, style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOf(song.artist, song.album)
+                                    .filter { !it.isNullOrBlank() }.joinToString(" • "),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = onToggleLike) {
+                            GlyphIcon(
+                                if (liked) Glyph.Heart else Glyph.HeartOutline,
+                                Modifier.size(28.dp),
+                                tint = if (liked) primary else muted,
+                            )
+                        }
+                        IconButton(onClick = onAddToPlaylist) {
+                            GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Slider(
+                        value = if (durationMs > 0)
+                            (shownPosition.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { dragging = it },
+                        onValueChangeFinished = {
+                            dragging?.let { onSeek((it * durationMs).toLong()) }
+                            dragging = null
+                        },
+                        enabled = durationMs > 0,
                     )
-                }
-                Spacer(Modifier.width(16.dp))
-                IconButton(onClick = onNext, modifier = Modifier.size(64.dp)) {
-                    GlyphIcon(Glyph.Next, Modifier.size(38.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(fmtTime(shownPosition / 1000),
+                            style = MaterialTheme.typography.bodySmall, color = muted)
+                        Text(fmtTime(durationMs / 1000),
+                            style = MaterialTheme.typography.bodySmall, color = muted)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(52.dp)) {
+                            GlyphIcon(Glyph.Shuffle, Modifier.size(26.dp),
+                                tint = if (shuffleOn) primary else muted)
+                        }
+                        IconButton(onClick = onPrev, modifier = Modifier.size(60.dp)) {
+                            GlyphIcon(Glyph.Prev, Modifier.size(36.dp))
+                        }
+                        Box(
+                            modifier = Modifier.size(76.dp).clip(RoundedCornerShape(38.dp))
+                                .background(primary)
+                                .clickable(onClick = onToggle),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (buffering) CircularProgressIndicator(
+                                Modifier.size(34.dp), strokeWidth = 3.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            else GlyphIcon(
+                                if (isPlaying) Glyph.Pause else Glyph.Play,
+                                Modifier.size(40.dp),
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                        IconButton(onClick = onNext, modifier = Modifier.size(60.dp)) {
+                            GlyphIcon(Glyph.Next, Modifier.size(36.dp))
+                        }
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(52.dp)) {
+                                GlyphIcon(Glyph.Repeat, Modifier.size(26.dp),
+                                    tint = if (repeatMode != 0) primary else muted)
+                            }
+                            if (repeatMode == 2) {
+                                Text(
+                                    "1",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primary,
+                                    modifier = Modifier.padding(top = 6.dp, end = 8.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(Glyph.List, Modifier.size(22.dp), tint = primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Berikutnya",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${queue.size} lagu di antrean",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    if (relatedLoading) {
+                        Spacer(Modifier.width(10.dp))
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    }
+                }
+                if (relatedLoading && queue.none { it.related }) {
+                    Text(
+                        "Memuat lagu terkait…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
+                relatedError?.let { err ->
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
+            }
+
+            itemsIndexed(queue, key = { _, e -> e.song.videoId }) { index, entry ->
+                if (entry.related && (index == 0 || !queue[index - 1].related)) {
+                    Text(
+                        "Lagu terkait",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = primary,
+                        modifier = Modifier.padding(
+                            start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp,
+                        ),
+                    )
+                }
+                SongRow(
+                    song = entry.song,
+                    isCurrent = index == currentIndex,
+                    isPlaying = isPlaying,
+                    resolving = false,
+                    liked = isLiked(entry.song),
+                    onToggleLike = { onToggleLikeSong(entry.song) },
+                    onAddToPlaylist = { onAddSongToPlaylist(entry.song) },
+                    onClick = { onJump(index) },
+                )
+            }
+            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 }

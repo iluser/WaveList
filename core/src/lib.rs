@@ -1,5 +1,6 @@
 //! Inti Rust WaveList.
 //! Tahap 1: klien InnerTube YouTube Music anonim (search + resolve stream),
+//! Tahap 2: + lagu terkait (radio RDAMVM endpoint next, anonim),
 //! cache URL stream di memori. Tanpa login, tanpa DRM, tanpa token akun.
 //! Pola klien mengikuti pendekatan publik ekosistem InnerTube
 //! (WEB_REMIX untuk search; player VISIONOS utama, ANDROID_VR/IOS cadangan),
@@ -71,6 +72,7 @@ type CoreResult<T> = Result<T, CoreError>;
 
 const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+const NEXT_URL: &str = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false";
 // Filter "Lagu" pada pencarian YouTube Music (parameter publik InnerTube).
 const SONGS_PARAMS: &str = "EgWKAQIIAWoKEAoQAxAEEAkQBQ==";
 
@@ -369,6 +371,128 @@ fn search_impl(query: &str) -> CoreResult<Vec<Song>> {
     Ok(songs)
 }
 
+
+// ---------------------------------------------------------------------------
+// Lagu terkait (radio)
+// ---------------------------------------------------------------------------
+
+fn runs_of(value: &Value) -> String {
+    value
+        .get("runs")
+        .and_then(|r| r.as_array())
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// Satu baris panel antrean radio (playlistPanelVideoRenderer).
+/// Byline berbentuk "Artis • Album • 2019"; segmen tahun bukan album.
+fn parse_panel_video(item: &Value) -> Option<Song> {
+    let video_id = item.get("videoId")?.as_str()?.to_string();
+    let title = runs_of(item.get("title")?);
+    if title.is_empty() {
+        return None;
+    }
+    let byline = item
+        .get("longBylineText")
+        .map(runs_of)
+        .unwrap_or_default();
+    let segs: Vec<&str> = byline
+        .split(['•', '·'])
+        .map(|x| x.trim())
+        .filter(|x| !x.is_empty())
+        .collect();
+    let artist = segs.first().copied().unwrap_or_default().to_string();
+    let album = segs.get(1).and_then(|seg| {
+        // "2019" / "2024" adalah tahun, bukan nama album.
+        if seg.len() == 4 && seg.chars().all(|c| c.is_ascii_digit()) {
+            None
+        } else {
+            Some(seg.to_string())
+        }
+    });
+    let duration_seconds = item
+        .get("lengthText")
+        .map(runs_of)
+        .and_then(|t| parse_duration(&t))
+        .unwrap_or(0);
+    let thumbnail_url = item
+        .pointer("/thumbnail/thumbnails")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .max_by_key(|t| t.get("width").and_then(|w| w.as_u64()).unwrap_or(0))
+        })
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|u| u.to_string());
+    Some(Song {
+        video_id,
+        title,
+        artist,
+        album,
+        duration_seconds,
+        thumbnail_url,
+    })
+}
+
+fn collect_panel_songs(value: &Value, seed_id: &str, out: &mut Vec<Song>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(item) = map.get("playlistPanelVideoRenderer") {
+                if let Some(song) = parse_panel_video(item) {
+                    // Lagu pemicu sendiri ada di baris pertama panel;
+                    // buang dia dan duplikat lain.
+                    if song.video_id != seed_id
+                        && !out.iter().any(|s| s.video_id == song.video_id)
+                    {
+                        out.push(song);
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_panel_songs(v, seed_id, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_panel_songs(v, seed_id, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Radio lagu terkait ala YouTube Music: endpoint next dengan playlist
+/// automix RDAMVM<videoId>, sesi anonim yang sama dengan search.
+/// Terbukti hidup di wkmserver 16 Des 2026 (Evaluasi — Hindia -> 50 lagu).
+fn related_impl(video_id: &str) -> CoreResult<Vec<Song>> {
+    ensure_visitor()?;
+    let resp = post_innertube(
+        NEXT_URL,
+        &WEB_REMIX,
+        json!({
+            "videoId": video_id,
+            "playlistId": format!("RDAMVM{video_id}"),
+            "isAudioOnly": true,
+            "enablePersistentPlaylistPanel": true,
+            "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        }),
+    )?;
+    let mut songs = Vec::new();
+    collect_panel_songs(&resp, video_id, &mut songs);
+    songs.truncate(50);
+    if songs.is_empty() {
+        return Err(CoreError::Parse(
+            "tidak ada lagu terkait terbaca dari respons next/radio".to_string(),
+        ));
+    }
+    Ok(songs)
+}
+
 // ---------------------------------------------------------------------------
 // Resolve stream
 // ---------------------------------------------------------------------------
@@ -526,6 +650,13 @@ pub fn search_songs(query: String) -> CoreResult<Vec<Song>> {
     search_impl(q)
 }
 
+/// Lagu terkait (radio) untuk videoId: daftar lagu sejenis dari YouTube
+/// Music, tanpa lagu pemicu dan tanpa duplikat. Blocking — thread IO.
+#[uniffi::export]
+pub fn related_songs(video_id: String) -> CoreResult<Vec<Song>> {
+    related_impl(video_id.trim())
+}
+
 /// Resolve URL stream audio terbaik untuk videoId. Blocking — thread IO.
 /// Hasil di-cache di memori sampai mendekati expiry.
 #[uniffi::export]
@@ -594,6 +725,45 @@ mod tests {
         assert_eq!(song.album.as_deref(), Some("Evaluasi"));
         assert_eq!(song.duration_seconds, 197);
         assert_eq!(song.thumbnail_url.as_deref(), Some("https://img/big"));
+    }
+
+    #[test]
+    fn parse_panel_video_fixture() {
+        let item = json!({
+            "videoId": "Db4cJuoltKA",
+            "title": {"runs": [{"text": "Secukupnya"}]},
+            "longBylineText": {"runs": [
+                {"text": "Hindia"}, {"text": " • "}, {"text": "Secukupnya"},
+                {"text": " • "}, {"text": "2019"}
+            ]},
+            "lengthText": {"runs": [{"text": "3.29"}]},
+            "thumbnail": {"thumbnails": [
+                {"url": "https://img/small", "width": 60},
+                {"url": "https://img/big", "width": 544}
+            ]}
+        });
+        let song = parse_panel_video(&item).expect("panel terbaca");
+        assert_eq!(song.title, "Secukupnya");
+        assert_eq!(song.artist, "Hindia");
+        assert_eq!(song.album.as_deref(), Some("Secukupnya"));
+        assert_eq!(song.duration_seconds, 209);
+        // Byline tanpa album: segmen kedua tahun -> album kosong.
+        let mut bare = item.clone();
+        bare["longBylineText"] = json!({"runs": [
+            {"text": "Hindia"}, {"text": " • "}, {"text": "2019"}
+        ]});
+        assert_eq!(parse_panel_video(&bare).unwrap().album, None);
+        // Kolektor membuang lagu pemicu + duplikat.
+        let resp = json!({"contents": [
+            {"playlistPanelVideoRenderer": {"videoId": "SEED",
+                "title": {"runs": [{"text": "Pemicu"}]}}},
+            {"playlistPanelVideoRenderer": item.clone()},
+            {"playlistPanelVideoRenderer": item}
+        ]});
+        let mut out = Vec::new();
+        collect_panel_songs(&resp, "SEED", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].video_id, "Db4cJuoltKA");
     }
 
     #[test]
