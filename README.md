@@ -1,243 +1,252 @@
 # WaveList
 
-Player musik Android hibrida: kulit Kotlin tipis (Jetpack Compose Material 3,
-Media3 mulai Tahap 1) + inti Rust via UniFFI. Nama awal Dengarku diganti
-menjadi **WaveList** pada 16 Des 2026 atas pilihan Bos (nama general
-internasional seperti Metrolist, agar orang luar Indonesia langsung paham).
-Package `com.ilwanlabs.wavelist`, target pertama POCO X6 Pro (arm64-v8a saja).
-Repo GitHub: `iluser/WaveList` (private, dibuat Bos 16 Des 2026) —
-source Tahap 1 terunggah di sana (commit 3c40519); Tahap 2 diunggah
-sesudah build-nya terverifikasi.
-Blueprint: `~/workspace/your_files/music-player/BLUEPRINT-Player-Musik.md` (VM Muse).
+A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
 
-## Status: Tahap 2 (16 Des 2026) — playlist + lagu terkait ala Spotify
-Permintaan Bos 01:18 WITA: "buat aplikasinya seperti Spotify ya yang bisa
-buat playlist, dan menampilkan lagu terkait di antrian pas di putar".
-versionCode 5, versionName 0.3.0-tahap2, crate 0.3.0.
-APK: `~/workspace/your_files/wavelist/WaveList-tahap2.apk` (VM Muse),
-35.004.444 byte debug, sha256
-`148ead102cc2171d8a34729140b4d06a044c326df3b4ea442cbc6425ccc7d712`
-(hash VM = hash wkmserver; aapt2: package com.ilwanlabs.wavelist,
-versionCode 5, versionName 0.3.0-tahap2, minSdk 29; berisi
-lib/arm64-v8a/libwavelist_core.so).
-Probe hidup wkmserver 16 Des 2026 (`probe -- "hindia evaluasi"`):
-search 20 lagu; stream VISIONOS itag 251 GET gaya ExoPlayer 206
-terbaca habis 3.271.541 byte (percobaan pertama sempat 403 sesaat,
-retry langsung 206 — di aplikasi jalur retry klien cadangan menangani
-kasus ini); related dari Evaluasi — Hindia (_BJpBN9ZReQ) = 49 lagu,
-contoh: Cincin — Hindia, Nina — .Feast, disarankan di bandung —
-Dongker & Jason Ranti, About You — The 1975, Secukupnya — Hindia;
-tanpa lagu pemicu, tanpa duplikat. PROBE OK. Cargo test 5/5.
+WaveList searches and streams music, builds an endless queue of related songs
+while you listen, and keeps your playlists on-device — no account required.
+The interface follows familiar streaming-app patterns (search, playlists,
+liked songs, queue, shuffle, repeat), while the networking and parsing work
+lives in a native Rust library so the UI stays responsive.
 
-Playlist lokal ala Spotify:
-- Navigasi bawah Cari | Playlist; mini-player tetap di atasnya.
-- Buat/ganti nama/hapus playlist; daftar menampilkan jumlah lagu +
-  sampul lagu pertama. Tambah lagu dari hasil pencarian dan layar
-  player (tombol + -> pilih playlist atau buat baru); hapus lagu dari
-  playlist; duplikat dalam satu playlist dicegah dan diberi tahu.
-- Playlist khusus "Lagu Disukai": tombol hati di baris lagu + player,
-  otomatis terisi; tidak bisa diganti nama/dihapus.
-- Putar playlist dari lagu mana pun (antrean mengikuti urutan playlist)
-  + tombol Acak untuk putar teracak.
-- Penyimpanan persisten JSON di filesDir (`playlists.json`, tulis atomik
-  tmp+rename, salinan `.bak`; baca utama -> .bak -> bawaan, file rusak
-  tidak crash). Tanpa akun/server. Lihat `PlaylistStore.kt`.
+> **Status:** early development (`0.3.0`). Android only, `arm64-v8a` only.
+> Debug builds; no signed release yet.
 
-Lagu terkait di antrean (autoplay radio):
-- Inti Rust ekspor baru `relatedSongs(videoId)`: InnerTube endpoint
-  `next` klien WEB_REMIX dengan playlist automix `RDAMVM<videoId>`,
-  sesi anonim visitorData yang sama dengan search. Panel antrean
-  (`playlistPanelVideoRenderer`) diparse judul/artis/album/durasi/
-  thumbnail; lagu pemicu dibuang, duplikat dibuang, maks 50.
-- Antrean = konteks putar (hasil cari/playlist/disukai) lalu ekor
-  "Lagu terkait" (25 pertama) yang diambil otomatis. Layar player
-  menampilkan "Berikutnya": seluruh antrean bisa diketuk untuk lompat,
-  lagu sedang diputar ditandai, bagian terkait diberi label pemisah.
-- Next/prev + transisi otomatis menembus batas konteks -> terkait.
-  Sisa antrean <= 3 -> ambil related berikutnya dari lagu terakhir
-  (radio tanpa henti), deduplikasi terhadap antrean.
-- Prefetch: lagu berikutnya terencana di-resolve + dimasukkan jendela
-  player lebih dulu; resolve lagu sesudahnya dipanaskan ke cache Rust
-  dengan jeda 3 dtk agar tidak berebut jaringan lagu yang sedang bunyi.
-- Shuffle + repeat (mati/semua/satu) di player; repeat-satu tidak
-  memicu refill radio, shuffle tidak mengacak lagu yang sedang diputar
-  (rencana berikutnya dipilih acak, prev mengikuti riwayat).
-- Related gagal (jaringan/endpoint berubah) tidak menghentikan lagu
-  yang sedang bunyi; error kecil tampil di bagian antrean.
+## Table of contents
 
-Tidak regresi: search, resolve VISIONOS + fallback 403, session
-activity notifikasi (tap membuka WaveList), background/lockscreen.
-Bukti final di POCO Bos (playlist persisten sesudah restart aplikasi,
-antrean terkait, shuffle/repeat, tap notifikasi) menunggu tes Bos.
+- [Features](#features)
+- [Architecture](#architecture)
+- [Project structure](#project-structure)
+- [Core API](#core-api)
+- [How playback works](#how-playback-works)
+- [Getting started](#getting-started)
+- [Development](#development)
+- [Design decisions and hard-won lessons](#design-decisions-and-hard-won-lessons)
+- [Roadmap](#roadmap)
+- [Disclaimer](#disclaimer)
 
-## Status: WaveList 0.2.2-wavelist (16 Des 2026) — rename dari Dengarku
-Rename menyeluruh tanpa mengubah logika player/InnerTube: nama aplikasi,
-package `com.ilwanlabs.wavelist`, crate `wavelist-core` (lib
-`wavelist_core`), UniFFI package `com.ilwanlabs.wavelist.core`,
-versionCode 4, versionName 0.2.2-wavelist. Package baru berarti aplikasi
-baru di HP (berdampingan dengan Dengarku lama, bukan upgrade di tempat).
-APK: `~/workspace/your_files/wavelist/WaveList-tahap1.apk` (VM Muse).
-Fix1 Dengarku sebelumnya sudah dikonfirmasi Bos bunyi di POCO X6 Pro
-(16 Des 2026 01:02 WITA); WaveList hasil rename menunggu tes pasang Bos.
-Sekalian diperbaiki (laporan Bos 16 Des 01:12 WITA): tap player di
-notification bar/quick settings membuka YouTube, bukan aplikasi sendiri,
-karena MediaSession belum punya session activity. Kini PlaybackService
-memasang `setSessionActivity` PendingIntent eksplisit ke MainActivity
-(FLAG_ACTIVITY_SINGLE_TOP | CLEAR_TOP, MainActivity launchMode singleTop);
-DefaultMediaNotification Media3 memakai session activity itu sebagai
-content intent. Bukti final tap-notifikasi membuka WaveList menunggu
-tes Bos di POCO — belum teruji di perangkat.
+## Features
 
-## Status: Tahap 1 fix1 (16 Des 2026) — perbaikan gagal putar di POCO Bos
-Tes Bos 00:41 WITA: search berhasil di HP, tap lagu -> mini-player muncul,
-tapi `ERROR_CODE_IO_BAD_HTTP_STATUS`. Akar masalah dibuktikan eksperimen
-terkendali dari wkmserver (lagu Beautiful As You, itag 251, clen 3.538.907):
+**Playback**
 
-| Kombinasi | Hasil |
-|---|---|
-| ANDROID_VR/IOS, Range 0-65535, UA apa pun (6 varian) | 206 |
-| ANDROID_VR/IOS, tanpa Range / Range terbuka `bytes=0-` | **403** |
-| ANDROID_VR/IOS, range di dalam 1 MiB pertama | 206 |
-| ANDROID_VR/IOS, range melewati 1 MiB (termasuk ekor file, URL segar) | **403** |
-| ANDROID_VR/IOS, URL + `&range=` penuh/per-chunk | 403/416 |
-| ANDROID 20.10.38, Range terbuka / chunk 2 MiB | 403 |
-| **VISIONOS 1.02, Range terbuka, UA ExoPlayer, baca habis** | **206, file penuh** |
-| VISIONOS, seek `bytes=3000000-` | 206 |
+- Search songs with debounced auto-search; tap a result to play instantly.
+- Background playback with media notification, lock-screen controls, and
+  headset/Bluetooth support via a Media3 `MediaSessionService`.
+- Seek, next/previous, shuffle, and repeat (off / all / one).
+- Next-track prefetching so skipping feels instant, with a playback buffer
+  tuned for unstable networks.
 
-Kesimpulan: bukan User-Agent (semua UA sama), bukan IP. URL stream
-ANDROID_VR/IOS hanya melayani 1 MiB pertama; ExoPlayer meminta Range
-terbuka sehingga langsung ditolak 403. Probe Tahap 1 lolos palsu karena
-hanya membaca Range 64 KB. Klien lain yang dicoba dan gugur:
-ANDROID_MUSIC/IOS_MUSIC (LOGIN_REQUIRED), WEB/WEB_REMIX/MWEB/TVHTML5
-(UNPLAYABLE), TV embedded (403), ANDROID embedded (404).
+**Queue and related songs**
 
-Perbaikan fix1:
-- Inti Rust: klien player utama **VISIONOS 1.02**, cadangan ANDROID_VR
-  lalu IOS. `StreamInfo` kini membawa `clientName` + `userAgent`;
-  ekspor baru `resolveStreamExcluding` + `invalidateStream`; URL dari
-  klien yang dikecualikan tidak disajikan dari cache.
-- Android: DataSource ExoPlayer memakai UA VISIONOS; saat player error
-  HTTP, UI menampilkan kode HTTP persis + nama klien, URL buruk dibuang
-  dari cache, lalu resolve ulang klien cadangan dan putar lagi sekali
-  dari posisi terakhir.
-- Probe diperkeras: fetch gaya ExoPlayer (Range `bytes=0-`, UA
-  ExoPlayerLib, baca habis, wajib >1 MiB). Hasil lagu Bos persis
-  (Beautiful as You — Studio Life, aUb_JwoaF4s): client=VISIONOS,
-  itag 251, 206, 3.232.313 byte terbaca habis. Evaluasi — Hindia juga
-  206 file penuh 3.271.541 byte + seek ekor 206.
-- APK: `~/workspace/your_files/dengarku/Dengarku-tahap1-fix1.apk`,
-  34 MB debug, sha256
-  `1550c0ecc4bdaa5faa7312804b52f2480cc1f7e5877276c19b2a47ab4dd29f79`,
-  versionCode 3, versionName 0.2.1-tahap1-fix1.
-- Caveat saat itu: bunyi di POCO Bos belum teruji — kemudian Bos
-  mengonfirmasi fix1 sudah bisa memutar musik (16 Des 2026 01:02 WITA).
+- Every playback context (search results, a playlist, liked songs) is
+  followed by an automatically generated **related songs** tail — an
+  endless radio in the style of mainstream streaming apps.
+- The player shows the full **Up next** queue; tap any entry to jump to it.
+- When the queue runs low it refills itself from the last track, with
+  deduplication, so playback never just stops.
 
-## Status: Tahap 1 SELESAI terbangun (16 Des 2026) — cari lagu lalu bunyi
-Inti Rust kini klien InnerTube YouTube Music anonim: `searchSongs(query)`
-dan `resolveStream(videoId)` via UniFFI (Record `Song`/`StreamInfo`,
-error enum `CoreException`). Search memakai klien WEB_REMIX + filter lagu;
-resolve memakai VISIONOS 1.02 utama, cadangan ANDROID_VR 1.65.10
-lalu IOS 20.03.02 (lihat fix1 di atas), sesi
-anonim visitorData dari respons search, hanya format audio ber-URL
-langsung (signatureCipher tidak disentuh), URL stream di-cache di memori
-sampai 5 menit sebelum expiry. Tanpa login, tanpa DRM.
-Android: Media3 MediaSessionService (background, notifikasi, lockscreen,
-headset/Bluetooth), buffer 20–60 dtk untuk jaringan tidak stabil, UI Cari
-(auto-cari sesudah berhenti mengetik + Enter/tombol), daftar hasil
-thumbnail/judul/artis/durasi, tap = putar, antrean = daftar hasil dengan
-jendela player [sebelumnya, sekarang, berikutnya] yang diperluas saat lagu
-berganti, mini-player + layar player (artwork, seek, next/prev).
-Thumbnail Coil 2.7.0, ukuran URL ditulis ulang persis kebutuhan tampil
-(168px daftar, 144px mini, 1080px player) — dipilih karena cache
-memori+disk dan integrasi Compose matang; manual akan mengulang itu.
+**Playlists**
 
-Uji hidup dari wkmserver (binary `core/src/bin/probe.rs`,
-`cargo run --features probe --bin probe -- "hindia evaluasi"`):
-search 20 lagu, hasil pertama Evaluasi — Hindia (197 dtk);
-resolve itag 251 audio/webm opus bitrate 145630, expiresIn 21540 dtk;
-Range GET 0-65535 -> 206 Partial Content, content-type audio/webm,
-total 3.271.541 byte, header EBML valid; resolve kedua dari cache 17 µs.
-Caveat: IP wkmserver bisa diperlakukan YouTube beda dari HP Bos —
-bunyi di POCO Bos adalah bukti berikutnya, belum teruji.
-Catatan: tanpa visitorData, player dari IP wkmserver menjawab
-LOGIN_REQUIRED (cek bot); dengan visitorData sesi search, OK.
+- Create, rename, and delete playlists; add songs from search results or
+  the player; remove songs; duplicates are prevented.
+- A built-in **Liked Songs** playlist, filled via the heart button.
+- Play a playlist in order or shuffled. Playlists are stored locally as
+  JSON with atomic writes and a backup copy — no account, no server, and a
+  corrupted file cannot crash the app.
 
-APK: `~/workspace/your_files/dengarku/Dengarku-tahap1.apk` (VM Muse),
-34 MB debug, sha256 `4de9fdf329447f8cd5fdb8f7174859e24783e97faf2fcd5c7e30c72ae4ce8506`,
-versionCode 2, versionName 0.2.0-tahap1, minSdk 29, target/compileSdk 35.
-Di dalam APK: `lib/arm64-v8a/libdengarku_core.so` 2,8 MB (reqwest+rustls)
-+ `libjnidispatch.so`. Ukuran debug tanpa minify, bukan ukuran rilis.
+**Interface**
 
-## Tahap 0 (16 Des 2026)
-Bukti rantai build hibrida: APK debug, UI menampilkan teks dari fungsi
-Rust `greeting("Bos")` via UniFFI. APK tahap0 22 MB,
-sha256 `1e6331827c3f8f2a0d3d3913ba5f4f6c663b4c663bb7e052517123d5a1bc86a7`.
+- Dark Material 3 UI (Jetpack Compose), bottom navigation
+  (**Search | Playlists**), mini-player, and a full player screen with
+  artwork, progress, queue, shuffle/repeat, like, and add-to-playlist.
+- Thumbnails are requested at exactly their display size to save bandwidth
+  and memory.
 
-## Lokasi
-- Sumber utama + mesin build: wkmserver `~/wavelist` (user ict).
-- Cerminan sumber di VM Muse: `~/workspace/wavelist` (tanpa build output,
-  tanpa .so/binding hasil generate — keduanya dibuat ulang skrip build).
-- Toolchain wkmserver (semua user-level, tanpa sudo):
-  Rust `~/.cargo` (rustup), Android SDK `~/Android/Sdk`.
+## Architecture
 
-## Versi terpasang & terpin (terbukti build)
-| Komponen | Versi |
-|---|---|
-| rustc / cargo | 1.100.1 (stable, target aarch64-linux-android) |
-| cargo-ndk | 4.1.2 |
-| UniFFI | 0.28.3 (proc-macro, binding Kotlin via JNA) |
-| JNA | 5.14.0 (aar) |
-| Java (sistem wkmserver) | OpenJDK 21.0.13.1 — JDK 17 TIDAK diperlukan, terbukti |
-| Gradle (wrapper) | 8.9 |
-| Android Gradle Plugin | 8.7.3 |
-| Kotlin + Compose compiler | 2.0.21 |
-| Compose BOM | 2024.12.01 |
-| activity-compose / core-ktx | 1.9.3 / 1.15.0 |
-| Android cmdline-tools | 11076708 |
-| platform-tools | r37.0.3 (adb 1.0.41) |
-| platforms;android-35, build-tools | 35 / 35.0.0 |
-| NDK | 27.2.12479018 (r27c) |
-| Media3 (exoplayer + session) | 1.5.1 |
-| Coil (coil-compose) | 2.7.0 |
-| kotlinx-coroutines-android | 1.8.1 |
-| reqwest (blocking, rustls-webpki-roots) | 0.12.28 |
-| serde_json / thiserror | 1.0 / 2.0 |
+WaveList is deliberately split into a **thin Kotlin shell** and a **Rust
+core**, connected with [UniFFI](https://mozilla.github.io/uniffi-rs/):
 
-Catatan pin: sengaja memakai set yang kompatibel compileSdk 35, bukan yang
-terbaru (Compose BOM 2026.12 menuntut compileSdk 37 + AGP 9). Naik versi
-dilakukan sadar, satu set sekaligus, bukan campur.
+```mermaid
+flowchart LR
+    subgraph Android["Android app (Kotlin)"]
+        UI["Compose UI<br/>Search · Playlists · Player · Queue"]
+        MC["MediaController"]
+        SVC["PlaybackService<br/>MediaSessionService + ExoPlayer"]
+        STORE["PlaylistStore<br/>local JSON"]
+        UI --> MC --> SVC
+        UI --> STORE
+    end
 
-## Struktur
-- `app/` — modul Android: `MainActivity.kt` (UI Cari/Playlist +
-  mini-player + layar player/antrean, MediaController),
-  `PlaylistStore.kt` (playlist JSON persisten), `PlaybackService.kt`
-  (MediaSessionService pemilik ExoPlayer).
-- `core/` — crate Rust `wavelist-core` (lib `wavelist_core`), ekspor UniFFI
-  `search_songs`, `related_songs`, `resolve_stream`,
-  `resolve_stream_excluding`, `invalidate_stream`, `core_version`, `greeting`;
-  `src/bin/probe.rs` uji hidup (fitur `probe`), `uniffi.toml` package Kotlin.
-  Fitur cargo `cli` hanya untuk binary `uniffi-bindgen` di mesin build,
-  tidak ikut ke .so Android.
-- `scripts/build-rust.sh` — cargo test → build host → generate binding Kotlin
-  (wajib dijalankan dari dalam `core/`, kalau tidak uniffi-bindgen gagal
-  `error running cargo metadata`) → cross-compile arm64 release via cargo-ndk
-  (platform 29, RUSTFLAGS alignment halaman 16 KB) ke `app/src/main/jniLibs`.
-- `scripts/build.sh` — build-rust + `./gradlew assembleDebug`.
+    subgraph Core["Rust core (wavelist-core)"]
+        SEARCH["search_songs"]
+        RELATED["related_songs"]
+        RESOLVE["resolve_stream<br/>+ cache + client fallback"]
+    end
 
-## Build ulang persis (di wkmserver)
-```bash
-cd ~/wavelist
-./scripts/build.sh
-# hasil: app/build/outputs/apk/debug/app-debug.apk
-~/Android/Sdk/build-tools/35.0.0/aapt2 dump badging app/build/outputs/apk/debug/app-debug.apk
+    UI -- "UniFFI (JNA)" --> SEARCH
+    UI -- "UniFFI (JNA)" --> RELATED
+    UI -- "UniFFI (JNA)" --> RESOLVE
+    SEARCH --> YTM["YouTube Music<br/>InnerTube API (anonymous)"]
+    RELATED --> YTM
+    RESOLVE --> YTM
+    SVC --> CDN["Audio stream CDN"]
 ```
 
-## Install toolchain dari nol (user-level, tanpa sudo)
+**Why this split?**
+
+- The bottleneck in a music player is network latency, buffering, and
+  artwork — not UI code. Kotlin/Compose/Media3 is the mature path for
+  Android playback (notifications, lock screen, audio focus, Bluetooth),
+  so the shell stays thin and idiomatic.
+- Everything that talks to the network and parses responses lives in Rust:
+  one place for session handling, caching, retries, and client fallback,
+  with memory safety and no GC pauses on the hot path.
+- UniFFI generates the Kotlin bindings from the Rust API, so the boundary
+  is typed on both sides.
+
+## Project structure
+
+```
+.
+├── app/                        Android application module
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── java/com/ilwanlabs/wavelist/
+│       │   ├── MainActivity.kt     UI, queue logic, MediaController
+│       │   ├── PlaybackService.kt  MediaSessionService owning ExoPlayer
+│       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
+│       │   └── core/               UniFFI-generated Kotlin bindings
+│       │                           (generated at build time, not in Git)
+│       └── jniLibs/arm64-v8a/      libwavelist_core.so
+│                                   (generated at build time, not in Git)
+├── core/                       Rust crate `wavelist-core`
+│   ├── Cargo.toml
+│   ├── uniffi.toml             Kotlin binding package name
+│   └── src/
+│       ├── lib.rs              InnerTube client, cache, UniFFI exports
+│       └── bin/
+│           ├── probe.rs        Live smoke test (search → stream → related)
+│           └── uniffi-bindgen.rs
+├── gradle/libs.versions.toml   Pinned dependency versions
+└── scripts/
+    ├── build-rust.sh           Test → bindgen → cross-compile .so
+    └── build.sh                Full build: Rust + assembleDebug
+```
+
+## Core API
+
+The Rust core exports a small, blocking API through UniFFI. **All calls
+block** and must be made from an IO dispatcher/thread.
+
+| Function | Description |
+| --- | --- |
+| `searchSongs(query)` | Search YouTube Music (anonymous session). Returns up to ~20 songs. |
+| `relatedSongs(videoId)` | Related/radio songs for a track (automix panel, deduplicated, max 50). |
+| `resolveStream(videoId)` | Resolve the best direct audio stream URL. Cached in memory until shortly before expiry. |
+| `resolveStreamExcluding(videoId, client)` | Like `resolveStream`, but skips one InnerTube client — used to retry after an HTTP 403 from the player. |
+| `invalidateStream(videoId)` | Drop a cached stream URL so a bad one is never reused. |
+| `coreVersion()` | Rust crate version. |
+
+Types crossing the boundary:
+
+```kotlin
+data class Song(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val album: String?,
+    val durationSeconds: UInt,
+    val thumbnailUrl: String?,
+)
+
+data class StreamInfo(
+    val url: String,
+    val itag: Int,
+    val mimeType: String,
+    val bitrate: Long,
+    val expiresInSeconds: Long?,
+    val clientName: String,   // InnerTube client that produced this URL
+    val userAgent: String,    // User-Agent the player must send
+)
+```
+
+Errors are returned as a typed `CoreException` (`Network`, `Http`, `Parse`,
+`Rejected`, …) so the UI can show a precise message instead of a generic
+failure.
+
+## How playback works
+
+1. **Search** runs against the InnerTube `search` endpoint with a song
+   filter. The response also establishes an anonymous session
+   (`visitorData`) that later requests reuse — without it, the player
+   endpoint answers `LOGIN_REQUIRED` from some networks.
+2. **Related songs** come from the InnerTube `next` endpoint using the
+   automix playlist `RDAMVM<videoId>`. The queue panel is parsed into
+   `Song`s; the seed track and duplicates are removed.
+3. **Stream resolution** asks the InnerTube `player` endpoint for direct
+   audio formats only (no signature deciphering, no DRM circumvention).
+   Clients are tried in order — `VISIONOS` first, then `ANDROID_VR`, then
+   `IOS` — for reasons documented below. The chosen URL, its client name,
+   and the required User-Agent are handed to ExoPlayer.
+4. **Failure recovery:** if ExoPlayer reports an HTTP error (typically
+   403), the UI shows the exact status code and client, invalidates the
+   cached URL, re-resolves excluding that client, and resumes from the
+   last position.
+5. **Queue management** lives in the UI layer: a window of
+   previous/current/next media items is materialized in the player and
+   expanded as tracks change, while the full logical queue (context +
+   related tail) is kept as data. The next track is prefetched and the
+   one after it is cache-warmed with a delay so prefetching never starves
+   the track that is currently playing.
+
+## Getting started
+
+### Prerequisites
+
+| Component | Version used |
+| --- | --- |
+| JDK | 21 (17 target bytecode) |
+| Rust | stable, target `aarch64-linux-android` |
+| cargo-ndk | 4.1.2 |
+| Android SDK | platform 35, build-tools 35.0.0 |
+| Android NDK | 27.2.12479018 (r27c) |
+| Gradle | 8.9 (wrapper) |
+| Android Gradle Plugin | 8.7.3 |
+| Kotlin / Compose compiler | 2.0.21 |
+| Compose BOM | 2024.12.01 |
+| Media3 | 1.5.1 |
+| UniFFI | 0.28.3 |
+
+Versions are pinned in `gradle/libs.versions.toml` and `core/Cargo.toml`.
+The set is intentionally the newest combination that is mutually
+compatible with `compileSdk 35`; upgrade it as one set, not piecemeal.
+
+### Build
+
+```bash
+git clone https://github.com/iluser/WaveList.git
+cd WaveList
+./scripts/build.sh
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+`scripts/build.sh` runs the full pipeline: Rust unit tests → host build →
+UniFFI Kotlin binding generation → `cargo-ndk` cross-compile for
+`arm64-v8a` → `assembleDebug`.
+
+> **Note:** `gradle/wrapper/gradle-wrapper.jar` is a binary file and may be
+> absent from some source snapshots. If `./gradlew` fails to start,
+> regenerate the wrapper once with a local Gradle install:
+> `gradle wrapper --gradle-version 8.9`.
+
+### Install the toolchain from scratch (Linux, user-level, no sudo)
+
 ```bash
 curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal --no-modify-path
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup target add aarch64-linux-android
 cargo install cargo-ndk --locked
+
 mkdir -p ~/Android/Sdk/cmdline-tools
 curl -sSfL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 unzip -q /tmp/cmdtools.zip -d /tmp && mv /tmp/cmdline-tools ~/Android/Sdk/cmdline-tools/latest
@@ -246,15 +255,101 @@ yes | ~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=$HOME/Android
   "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 ```
 
-## Prinsip kecepatan (dari blueprint)
-Prefetch URL stream + awal lagu berikutnya, cache-dulu-untuk-search/home,
-thumbnail persis ukuran tampil, progress player terisolasi dari recompose,
-APK arm64 saja, buffer Media3 dituning jaringan tambang.
+The build scripts default to `~/Android/Sdk`; override with `ANDROID_HOME`
+and `ANDROID_NDK_HOME` if your SDK lives elsewhere.
 
-## Tahap berikutnya
-1. ~~Search → putar~~ SELESAI Tahap 1, terbukti bunyi di POCO Bos (fix1).
-2. ~~Antrean penuh/shuffle/repeat/radio + prefetch~~ SELESAI Tahap 2.
-3. ~~Playlist/suka~~ SELESAI Tahap 2; sisa: unduh offline + cache pintar.
-4. Lirik sinkron + Beranda + riwayat.
-5. Poles: widget, EQ, sleep timer, Android Auto, mode hemat kuota,
-   build release R8 + Baseline Profile + kunci signing sendiri.
+## Development
+
+**Run the Rust tests**
+
+```bash
+cargo test --manifest-path core/Cargo.toml
+```
+
+**Run the live probe** — an end-to-end smoke test against the real
+service: search → resolve → download the full stream the way ExoPlayer
+would (open-ended `Range` request, read to EOF, must exceed 1 MiB) →
+fetch related songs.
+
+```bash
+cd core
+cargo run --features probe --bin probe -- "hindia evaluasi"
+```
+
+The probe is intentionally strict. An earlier version only read the first
+64 KiB and passed while real playback failed on device — see below.
+
+**Inspect a built APK**
+
+```bash
+~/Android/Sdk/build-tools/35.0.0/aapt2 dump badging \
+  app/build/outputs/apk/debug/app-debug.apk
+```
+
+**Conventions**
+
+- Generated code is never committed: UniFFI bindings
+  (`app/src/main/java/com/ilwanlabs/wavelist/core/`) and native libraries
+  (`app/src/main/jniLibs/`) are produced by `scripts/build-rust.sh`.
+- UniFFI binding generation must run from inside `core/`; from the repo
+  root it fails with `error running cargo metadata`. The script already
+  handles this.
+- The `cli` Cargo feature exists only for the build-machine
+  `uniffi-bindgen` binary and is never compiled into the Android `.so`.
+- UI strings are in Indonesian; code identifiers and this README are in
+  English.
+
+## Design decisions and hard-won lessons
+
+**Stream URLs are client-specific in a non-obvious way.**
+URLs issued to the `ANDROID_VR` and `IOS` InnerTube clients only serve the
+first 1 MiB of the file. Small range requests inside that window return
+`206` with any User-Agent, but an open-ended range (`bytes=0-`, exactly
+what ExoPlayer sends) or any range past 1 MiB returns `403`. This was
+proven with controlled experiments varying client, range, and User-Agent
+independently; it is not a User-Agent or IP problem. URLs issued to the
+`VISIONOS` client serve the full file, including seeks. Hence the client
+order in `resolveStream`, the `clientName`/`userAgent` fields in
+`StreamInfo`, and the exclude-and-retry path on HTTP errors.
+
+**A media session needs an explicit session activity.**
+Without `MediaSession.Builder.setSessionActivity(...)`, tapping the media
+notification on some OEM skins (observed on MIUI) opens the stream URL —
+and therefore the YouTube app — instead of WaveList. `PlaybackService`
+sets an explicit `PendingIntent` to `MainActivity`
+(`FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP`), which Media3's
+default notification provider uses as its content intent.
+
+**Anonymous sessions need `visitorData`.**
+Search first, then reuse the session's `visitorData` for `player` and
+`next` requests. Skipping this yields `LOGIN_REQUIRED` from datacenter
+IPs even though the same request works from a phone.
+
+**Speed is a feature.**
+Prefetch the next stream URL and warm the one after it, request artwork at
+exact display size, keep progress updates from recomposing the whole
+player screen, ship `arm64-v8a` only, and buffer generously (20–60 s) so
+playback survives poor networks.
+
+## Roadmap
+
+- [x] Search → play (Rust core + Media3 player)
+- [x] Playlists + Liked Songs (local, persistent)
+- [x] Related-songs queue / endless radio, shuffle, repeat, prefetch
+- [ ] Offline downloads and a smarter stream cache
+- [ ] Synced lyrics, home/recommendations, listening history
+- [ ] Widget, equalizer, sleep timer, Android Auto, data-saver mode
+- [ ] Signed release build (R8, Baseline Profile)
+
+## Disclaimer
+
+WaveList is an independent, unofficial client. It is not affiliated with
+YouTube, YouTube Music, Spotify, or Google. It uses the InnerTube API
+anonymously, without accounts, and does not circumvent DRM or signature
+protection; only directly playable audio formats are used. Accessing
+YouTube Music through unofficial clients may violate YouTube's Terms of
+Service — use at your own risk, for personal use.
+
+## License
+
+Private project. No license is granted for redistribution at this time.
