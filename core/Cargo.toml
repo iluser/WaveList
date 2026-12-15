@@ -1,0 +1,38 @@
+[package]
+name = "wavelist-core"
+version = "0.2.2"
+edition = "2021"
+description = "Inti Rust WaveList — klien InnerTube anonim, cache stream, antrean"
+license = "MIT"
+
+[lib]
+name = "wavelist_core"
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+uniffi = "0.28.3"
+serde_json = "1.0"
+thiserror = "2.0"
+# rustls + webpki-roots: aman di Android (tidak bergantung store sertifikat OS/JNI).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots", "json"] }
+
+[features]
+# Hanya untuk binary uniffi-bindgen di mesin build; TIDAK ikut ke .so Android.
+cli = ["uniffi/cli"]
+# Binary uji hidup search+stream di mesin build; tidak ikut ke Android.
+probe = []
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "probe"
+path = "src/bin/probe.rs"
+required-features = ["probe"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3

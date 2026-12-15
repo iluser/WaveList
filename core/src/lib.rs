@@ -1,0 +1,613 @@
+//! Inti Rust WaveList.
+//! Tahap 1: klien InnerTube YouTube Music anonim (search + resolve stream),
+//! cache URL stream di memori. Tanpa login, tanpa DRM, tanpa token akun.
+//! Pola klien mengikuti pendekatan publik ekosistem InnerTube
+//! (WEB_REMIX untuk search; player VISIONOS utama, ANDROID_VR/IOS cadangan),
+//! implementasi sendiri.
+//!
+//! Temuan fix1 (16 Des 2026, eksperimen terkendali di wkmserver): URL stream
+//! ANDROID_VR/IOS hanya melayani 1 MiB pertama — Range terbuka (gaya
+//! ExoPlayer "bytes=0-") dan range apa pun yang melewati 1 MiB dibalas 403,
+//! dengan User-Agent apa pun. URL VISIONOS melayani file penuh + seek.
+//! Itulah sebabnya Tahap 1 gagal putar di HP Bos walau probe Range 64 KB
+//! lolos. Detail tabel bukti ada di README.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+uniffi::setup_scaffolding!();
+
+// ---------------------------------------------------------------------------
+// Tipe yang diekspor ke Kotlin
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Song {
+    pub video_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration_seconds: u32,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StreamInfo {
+    pub url: String,
+    pub itag: i32,
+    pub mime_type: String,
+    pub bitrate: i64,
+    pub expires_in_seconds: Option<i64>,
+    /// Klien InnerTube asal URL ini (mis. "VISIONOS"). Kotlin memakainya
+    /// untuk retry klien cadangan saat player kena HTTP 403.
+    pub client_name: String,
+    /// User-Agent klien asal; dipasang Kotlin di DataSource ExoPlayer.
+    pub user_agent: String,
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum CoreError {
+    #[error("jaringan: {0}")]
+    Network(String),
+    #[error("HTTP: {0}")]
+    Http(String),
+    #[error("respons tidak terbaca: {0}")]
+    Parse(String),
+    /// YouTube menolak anonim (mis. LOGIN_REQUIRED / cek bot).
+    #[error("ditolak YouTube: {0}")]
+    Blocked(String),
+    #[error("stream tidak tersedia: {0}")]
+    NoStream(String),
+}
+
+type CoreResult<T> = Result<T, CoreError>;
+
+// ---------------------------------------------------------------------------
+// HTTP + sesi anonim (visitorData)
+// ---------------------------------------------------------------------------
+
+const SEARCH_URL: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+const PLAYER_URL: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
+// Filter "Lagu" pada pencarian YouTube Music (parameter publik InnerTube).
+const SONGS_PARAMS: &str = "EgWKAQIIAWoKEAoQAxAEEAkQBQ==";
+
+fn http() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(25))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(4)
+            .build()
+            .expect("client HTTP gagal dibuat")
+    })
+}
+
+fn visitor_data() -> &'static Mutex<Option<String>> {
+    static VD: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    VD.get_or_init(|| Mutex::new(None))
+}
+
+fn remember_visitor(resp: &Value) {
+    if let Some(vd) = resp
+        .pointer("/responseContext/visitorData")
+        .and_then(|v| v.as_str())
+    {
+        if let Ok(mut slot) = visitor_data().lock() {
+            *slot = Some(vd.to_string());
+        }
+    }
+}
+
+fn current_visitor() -> Option<String> {
+    visitor_data().lock().ok().and_then(|s| s.clone())
+}
+
+struct ClientProfile {
+    name: &'static str,
+    version: &'static str,
+    client_id: &'static str,
+    user_agent: &'static str,
+}
+
+const WEB_REMIX: ClientProfile = ClientProfile {
+    name: "WEB_REMIX",
+    version: "1.20241202.01.00",
+    client_id: "67",
+    user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+};
+
+const ANDROID_VR: ClientProfile = ClientProfile {
+    name: "ANDROID_VR",
+    version: "1.65.10",
+    client_id: "28",
+    user_agent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+};
+
+/// Klien utama player sejak fix1: URL-nya melayani file penuh (terbukti
+/// eksperimen 16 Des 2026), tidak seperti ANDROID_VR/IOS yang berhenti
+/// di 1 MiB pertama.
+const VISIONOS: ClientProfile = ClientProfile {
+    name: "VISIONOS",
+    version: "1.02",
+    client_id: "101",
+    user_agent: "com.google.visionos.youtube/1.02 (Apple Vision Pro; U; CPU visionOS 2_2 like Mac OS X;)",
+};
+
+const IOS: ClientProfile = ClientProfile {
+    name: "IOS",
+    version: "20.03.02",
+    client_id: "5",
+    user_agent: "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)",
+};
+
+fn client_json(p: &ClientProfile) -> Value {
+    let mut c = json!({
+        "clientName": p.name,
+        "clientVersion": p.version,
+        "hl": "id",
+        "gl": "ID",
+        "utcOffsetMinutes": 540,
+    });
+    match p.name {
+        "ANDROID_VR" => {
+            c["deviceMake"] = json!("Oculus");
+            c["deviceModel"] = json!("Quest 3");
+            c["osName"] = json!("Android");
+            c["osVersion"] = json!("12L");
+            c["androidSdkVersion"] = json!(32);
+        }
+        "IOS" => {
+            c["deviceMake"] = json!("Apple");
+            c["deviceModel"] = json!("iPhone16,2");
+            c["osName"] = json!("iPhone");
+            c["osVersion"] = json!("18.2.1.22C161");
+        }
+        _ => {}
+    }
+    if let Some(vd) = current_visitor() {
+        c["visitorData"] = json!(vd);
+    }
+    c
+}
+
+fn post_innertube(url: &str, p: &ClientProfile, mut body: Value) -> CoreResult<Value> {
+    body["context"] = json!({ "client": client_json(p) });
+    let mut req = http()
+        .post(url)
+        .header("Content-Type", "application/json")
+        .header("User-Agent", p.user_agent)
+        .header("X-Goog-Api-Format-Version", "1")
+        .header("X-YouTube-Client-Name", p.client_id)
+        .header("X-YouTube-Client-Version", p.version)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/");
+    if let Some(vd) = current_visitor() {
+        req = req.header("X-Goog-Visitor-Id", vd);
+    }
+    let resp = req
+        .json(&body)
+        .send()
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| {
+        CoreError::Http(format!(
+            "status {status}, badan bukan JSON: {}",
+            text.chars().take(160).collect::<String>()
+        ))
+    })?;
+    remember_visitor(&value);
+    if !status.is_success() {
+        let msg = value
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("tanpa pesan");
+        return Err(CoreError::Http(format!("status {status}: {msg}")));
+    }
+    Ok(value)
+}
+
+/// Pastikan sesi anonim punya visitorData (diperlukan player agar tidak
+/// langsung kena cek bot di banyak jaringan). Diambil dari respons search
+/// ringan; hasil search pengguna juga mengisinya.
+fn ensure_visitor() -> CoreResult<()> {
+    if current_visitor().is_some() {
+        return Ok(());
+    }
+    let _ = post_innertube(
+        SEARCH_URL,
+        &WEB_REMIX,
+        json!({ "query": "musik", "params": SONGS_PARAMS }),
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+fn runs_text(col: &Value) -> String {
+    col.pointer("/musicResponsiveListItemFlexColumnRenderer/text/runs")
+        .and_then(|r| r.as_array())
+        .map(|runs| {
+            runs.iter()
+                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}
+
+/// "3:17" / "3.17" (format Indonesia) / "1:02:03" -> detik.
+fn parse_duration(s: &str) -> Option<u32> {
+    let s = s.trim();
+    let parts: Vec<&str> = if s.contains(':') {
+        s.split(':').collect()
+    } else {
+        s.split('.').collect()
+    };
+    if parts.len() < 2 || parts.len() > 3 {
+        return None;
+    }
+    let mut total: u32 = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        if i > 0 && part.len() != 2 {
+            return None;
+        }
+        total = total * 60 + part.parse::<u32>().ok()?;
+    }
+    Some(total)
+}
+
+fn parse_song_item(item: &Value) -> Option<Song> {
+    let video_id = item
+        .pointer("/playlistItemData/videoId")
+        .and_then(|v| v.as_str())?
+        .to_string();
+    let cols = item.get("flexColumns")?.as_array()?;
+    let title = runs_text(cols.first()?);
+    if title.is_empty() {
+        return None;
+    }
+    let meta = cols.get(1).map(runs_text).unwrap_or_default();
+    // "Artis • Album • 3.17" — pemisah bisa • atau · tergantung locale.
+    let segs: Vec<&str> = meta
+        .split(['•', '·'])
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut artist = String::new();
+    let mut album = None;
+    let mut duration = 0u32;
+    for seg in &segs {
+        if let Some(d) = parse_duration(seg) {
+            duration = d;
+        } else if artist.is_empty() {
+            artist = seg.to_string();
+        } else if album.is_none() {
+            album = Some(seg.to_string());
+        }
+    }
+    // Durasi kadang di fixedColumns.
+    if duration == 0 {
+        if let Some(fixed) = item.get("fixedColumns").and_then(|v| v.as_array()) {
+            for col in fixed {
+                let t = col
+                    .pointer("/musicResponsiveListItemFixedColumnRenderer/text/runs/0/text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if let Some(d) = parse_duration(t) {
+                    duration = d;
+                }
+            }
+        }
+    }
+    let thumbnail_url = item
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .max_by_key(|t| t.get("width").and_then(|w| w.as_u64()).unwrap_or(0))
+        })
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|u| u.to_string());
+    Some(Song {
+        video_id,
+        title,
+        artist,
+        album,
+        duration_seconds: duration,
+        thumbnail_url,
+    })
+}
+
+fn collect_songs(value: &Value, out: &mut Vec<Song>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(item) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(song) = parse_song_item(item) {
+                    if !out.iter().any(|s| s.video_id == song.video_id) {
+                        out.push(song);
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_songs(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_songs(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn search_impl(query: &str) -> CoreResult<Vec<Song>> {
+    let resp = post_innertube(
+        SEARCH_URL,
+        &WEB_REMIX,
+        json!({ "query": query, "params": SONGS_PARAMS }),
+    )?;
+    let mut songs = Vec::new();
+    collect_songs(&resp, &mut songs);
+    if songs.is_empty() {
+        return Err(CoreError::Parse(
+            "tidak ada lagu terbaca dari respons search".to_string(),
+        ));
+    }
+    Ok(songs)
+}
+
+// ---------------------------------------------------------------------------
+// Resolve stream
+// ---------------------------------------------------------------------------
+
+struct CachedStream {
+    info: StreamInfo,
+    valid_until: Instant,
+}
+
+fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedStream>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pick_best_audio(resp: &Value, profile: &ClientProfile) -> Option<StreamInfo> {
+    let formats = resp
+        .pointer("/streamingData/adaptiveFormats")?
+        .as_array()?;
+    let expires = resp
+        .pointer("/streamingData/expiresInSeconds")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<i64>().ok())
+        .or_else(|| {
+            resp.pointer("/streamingData/expiresInSeconds")
+                .and_then(|v| v.as_i64())
+        });
+    formats
+        .iter()
+        .filter(|f| {
+            f.get("mimeType")
+                .and_then(|m| m.as_str())
+                .map(|m| m.starts_with("audio/"))
+                .unwrap_or(false)
+        })
+        // Hanya URL langsung; format signatureCipher tidak disentuh.
+        .filter(|f| f.get("url").and_then(|u| u.as_str()).is_some())
+        .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0))
+        .map(|f| StreamInfo {
+            url: f["url"].as_str().unwrap_or_default().to_string(),
+            itag: f.get("itag").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            mime_type: f
+                .get("mimeType")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            bitrate: f.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0),
+            expires_in_seconds: expires,
+            client_name: profile.name.to_string(),
+            user_agent: profile.user_agent.to_string(),
+        })
+}
+
+fn resolve_with(p: &ClientProfile, video_id: &str) -> CoreResult<StreamInfo> {
+    let resp = post_innertube(
+        PLAYER_URL,
+        p,
+        json!({
+            "videoId": video_id,
+            "racyCheckOk": true,
+            "contentCheckOk": true,
+        }),
+    )?;
+    let status = resp
+        .pointer("/playabilityStatus/status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("?");
+    if status != "OK" {
+        let reason = resp
+            .pointer("/playabilityStatus/reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("tanpa alasan");
+        return Err(CoreError::Blocked(format!(
+            "{}: {status} — {reason}",
+            p.name
+        )));
+    }
+    pick_best_audio(&resp, p).ok_or_else(|| {
+        CoreError::NoStream(format!(
+            "{}: playability OK tapi tidak ada format audio ber-URL langsung",
+            p.name
+        ))
+    })
+}
+
+fn resolve_impl(video_id: &str, exclude_client: Option<&str>) -> CoreResult<StreamInfo> {
+    if let Ok(cache) = stream_cache().lock() {
+        if let Some(hit) = cache.get(video_id) {
+            // URL dari klien yang dikecualikan (terbukti 403 di player)
+            // tidak boleh disajikan lagi dari cache.
+            if hit.valid_until > Instant::now()
+                && Some(hit.info.client_name.as_str()) != exclude_client
+            {
+                return Ok(hit.info.clone());
+            }
+        }
+    }
+    ensure_visitor()?;
+    // VISIONOS utama (URL file penuh, terbukti fix1), lalu ANDROID_VR, IOS.
+    let mut errors: Vec<String> = Vec::new();
+    let mut info: Option<StreamInfo> = None;
+    for profile in [&VISIONOS, &ANDROID_VR, &IOS] {
+        if Some(profile.name) == exclude_client {
+            continue;
+        }
+        match resolve_with(profile, video_id) {
+            Ok(found) => {
+                info = Some(found);
+                break;
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    let info = info.ok_or_else(|| {
+        CoreError::Blocked(format!("semua klien gagal: {}", errors.join("; ")))
+    })?;
+    let ttl = info
+        .expires_in_seconds
+        .map(|e| (e - 300).max(60) as u64)
+        .unwrap_or(3600);
+    if let Ok(mut cache) = stream_cache().lock() {
+        cache.insert(
+            video_id.to_string(),
+            CachedStream {
+                info: info.clone(),
+                valid_until: Instant::now() + Duration::from_secs(ttl),
+            },
+        );
+    }
+    Ok(info)
+}
+
+// ---------------------------------------------------------------------------
+// Ekspor UniFFI
+// ---------------------------------------------------------------------------
+
+/// Versi inti Rust (dari Cargo.toml).
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Sapaan dari inti Rust (bukti jembatan Tahap 0, dipertahankan).
+#[uniffi::export]
+pub fn greeting(name: String) -> String {
+    format!("WaveList — inti Rust v{} menyapa {}", core_version(), name)
+}
+
+/// Cari lagu di YouTube Music (anonim). Blocking — panggil dari thread IO.
+#[uniffi::export]
+pub fn search_songs(query: String) -> CoreResult<Vec<Song>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    search_impl(q)
+}
+
+/// Resolve URL stream audio terbaik untuk videoId. Blocking — thread IO.
+/// Hasil di-cache di memori sampai mendekati expiry.
+#[uniffi::export]
+pub fn resolve_stream(video_id: String) -> CoreResult<StreamInfo> {
+    resolve_impl(video_id.trim(), None)
+}
+
+/// Seperti resolve_stream, tapi melewati satu klien (yang URL-nya terbukti
+/// ditolak player, mis. HTTP 403). Blocking — thread IO.
+#[uniffi::export]
+pub fn resolve_stream_excluding(
+    video_id: String,
+    excluded_client: String,
+) -> CoreResult<StreamInfo> {
+    resolve_impl(video_id.trim(), Some(excluded_client.trim()))
+}
+
+/// Buang URL stream ter-cache untuk videoId (mis. sesudah player kena 403,
+/// supaya URL buruk tidak dipakai ulang).
+#[uniffi::export]
+pub fn invalidate_stream(video_id: String) {
+    if let Ok(mut cache) = stream_cache().lock() {
+        cache.remove(video_id.trim());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn greeting_mentions_name_and_version() {
+        let g = greeting("Bos".to_string());
+        assert!(g.contains("Bos"));
+        assert!(g.contains(&core_version()));
+    }
+
+    #[test]
+    fn duration_formats() {
+        assert_eq!(parse_duration("3:17"), Some(197));
+        assert_eq!(parse_duration("3.17"), Some(197));
+        assert_eq!(parse_duration("1:02:03"), Some(3723));
+        assert_eq!(parse_duration("Hindia"), None);
+        assert_eq!(parse_duration("104 jt pemutaran"), None);
+    }
+
+    #[test]
+    fn parse_song_fixture() {
+        let item = json!({
+            "playlistItemData": {"videoId": "_BJpBN9ZReQ"},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Evaluasi"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                    {"text": "Hindia"}, {"text": " • "}, {"text": "Evaluasi"},
+                    {"text": " • "}, {"text": "3.17"}
+                ]}}}
+            ],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://img/small", "width": 60},
+                {"url": "https://img/big", "width": 544}
+            ]}}}
+        });
+        let song = parse_song_item(&item).expect("lagu terbaca");
+        assert_eq!(song.title, "Evaluasi");
+        assert_eq!(song.artist, "Hindia");
+        assert_eq!(song.album.as_deref(), Some("Evaluasi"));
+        assert_eq!(song.duration_seconds, 197);
+        assert_eq!(song.thumbnail_url.as_deref(), Some("https://img/big"));
+    }
+
+    #[test]
+    fn pick_best_audio_ignores_cipher_and_video() {
+        let resp = json!({"streamingData": {"expiresInSeconds": "21540", "adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 131099, "url": "https://x/140"},
+            {"itag": 999, "mimeType": "audio/webm", "bitrate": 999999, "signatureCipher": "s=abc"},
+            {"itag": 137, "mimeType": "video/mp4", "bitrate": 4000000, "url": "https://x/137"}
+        ]}});
+        let best = pick_best_audio(&resp, &VISIONOS).expect("ada stream");
+        assert_eq!(best.itag, 251);
+        assert_eq!(best.expires_in_seconds, Some(21540));
+        assert_eq!(best.client_name, "VISIONOS");
+        assert!(best.user_agent.contains("visionos"));
+    }
+}

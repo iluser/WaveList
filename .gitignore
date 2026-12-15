@@ -1,0 +1,8 @@
+.gradle/
+local.properties
+app/build/
+core/target/
+app/src/main/jniLibs/
+# binding Kotlin hasil generate UniFFI (dibuat ulang scripts/build-rust.sh)
+app/src/main/java/com/ilwanlabs/wavelist/core/
+*.apk

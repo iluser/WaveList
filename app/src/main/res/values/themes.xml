@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.WaveList" parent="android:Theme.Material.NoActionBar" />
+</resources>
