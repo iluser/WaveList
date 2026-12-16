@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
-    Moon, Gear, Sliders,
+    Moon, Gear, Sliders, ChevronDown,
 }
 
 @Composable
@@ -343,6 +343,12 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     drawLine(tint, Offset(w * 0.16f, h * y), Offset(w * 0.84f, h * y), sw, StrokeCap.Round)
                     drawCircle(tint, radius = w * 0.11f, center = Offset(w * x, h * y))
                 }
+            }
+            Glyph.ChevronDown -> {
+                drawLine(tint, Offset(w * 0.22f, h * 0.36f), Offset(w * 0.5f, h * 0.64f),
+                    strokeWidth = w * 0.12f, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.78f, h * 0.36f), Offset(w * 0.5f, h * 0.64f),
+                    strokeWidth = w * 0.12f, cap = StrokeCap.Round)
             }
             Glyph.List -> {
                 val sw = w * 0.11f
@@ -576,6 +582,7 @@ fun WaveListApp() {
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showPlayer by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
     var windowJob by remember { mutableStateOf<Job?>(null) }
     var suppressHistoryOnce by remember { mutableStateOf(false) }
@@ -1188,7 +1195,8 @@ fun WaveListApp() {
         }
     }
 
-    BackHandler(enabled = showPlayer) { showPlayer = false }
+    BackHandler(enabled = showLyrics) { showLyrics = false }
+    BackHandler(enabled = showPlayer && !showLyrics) { showPlayer = false }
     BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
         selectedPlaylistId = null
@@ -1201,7 +1209,7 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }} · Tahap 5",
+                            "inti Rust v${remember { coreVersion() }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1486,9 +1494,7 @@ fun WaveListApp() {
                     downloadedIds = downloads.keys,
                     downloadState = { downloadStateFor(it) },
                     onDownloadSong = { enqueueDownloads(listOf(it)) },
-                    lyrics = currentLyrics,
-                    lyricsLoading = lyricsLoading,
-                    lyricsError = lyricsError,
+                    onOpenLyrics = { showLyrics = true },
                     sleepLabel = sleepLabel,
                     onSleepTimer = { showSleepDialog = true },
                     onOpenSettings = { showSettings = true },
@@ -1508,6 +1514,26 @@ fun WaveListApp() {
                 )
             }
         }
+    }
+
+    if (showLyrics && currentSong != null) {
+        LyricsScreen(
+            song = currentSong,
+            lyrics = currentLyrics,
+            lyricsLoading = lyricsLoading,
+            lyricsError = lyricsError,
+            liked = isLiked(currentSong),
+            isPlaying = isPlaying,
+            buffering = buffering || resolvingVideoId != null,
+            durationMs = durationMs,
+            positionProvider = { positionMs },
+            onClose = { showLyrics = false },
+            onToggle = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
+            onNext = { next() },
+            onPrev = { prev() },
+            onSeek = { controller?.seekTo(it) },
+            onToggleLike = { toggleLike(currentSong) },
+        )
     }
 
     if (showSleepDialog) {
@@ -2396,26 +2422,13 @@ fun PlayerScreen(
     downloadedIds: Set<String> = emptySet(),
     downloadState: (Song) -> DownloadState? = { null },
     onDownloadSong: (Song) -> Unit = {},
-    lyrics: Lyrics? = null,
-    lyricsLoading: Boolean = false,
-    lyricsError: String? = null,
+    onOpenLyrics: () -> Unit = {},
     sleepLabel: String? = null,
     onSleepTimer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
-    var showLyrics by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    // Baris lirik aktif = baris sinkron terakhir yang timestamp-nya lewat.
-    val activeLyricIndex = if (lyrics?.synced == true) {
-        lyrics.lines.indexOfLast { it.startMs in 0..positionMs }
-    } else -1
-    LaunchedEffect(showLyrics, activeLyricIndex) {
-        if (showLyrics && activeLyricIndex >= 0) {
-            // item 0 = player, item 1 = tab Antrean/Lirik, lirik mulai item 2.
-            runCatching { listState.animateScrollToItem(2 + activeLyricIndex) }
-        }
-    }
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2585,93 +2598,25 @@ fun PlayerScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (showLyrics) {
-                        OutlinedButton(
-                            onClick = { showLyrics = false },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            GlyphIcon(Glyph.List, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Antrean")
-                        }
-                        Button(onClick = {}, modifier = Modifier.weight(1f)) {
-                            GlyphIcon(
-                                Glyph.Lyrics, Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Lirik")
-                        }
-                    } else {
-                        Button(onClick = {}, modifier = Modifier.weight(1f)) {
-                            GlyphIcon(
-                                Glyph.List, Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Antrean")
-                        }
-                        OutlinedButton(
-                            onClick = { showLyrics = true },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            GlyphIcon(Glyph.Lyrics, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Lirik")
-                        }
+                    Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                        GlyphIcon(
+                            Glyph.List, Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Antrean")
                     }
-                }
-                if (showLyrics) {
-                    when {
-                        lyricsLoading -> Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text("Memuat lirik…", style = MaterialTheme.typography.bodyMedium, color = muted)
-                        }
-                        lyrics != null -> Text(
-                            if (lyrics.synced) "Lirik sinkron · sumber ${lyrics.source} · ketuk baris untuk lompat"
-                            else "Lirik · sumber ${lyrics.source}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = muted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                        else -> Text(
-                            lyricsError ?: "Lirik tidak tersedia untuk lagu ini.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = muted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
+                    OutlinedButton(
+                        onClick = onOpenLyrics,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        GlyphIcon(Glyph.Lyrics, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Lirik")
                     }
                 }
             }
 
-            if (showLyrics && lyrics != null) {
-                itemsIndexed(
-                    lyrics.lines,
-                    key = { index, line -> "lyric-$index-${line.startMs}" },
-                ) { index, line ->
-                    val active = index == activeLyricIndex
-                    Text(
-                        line.text,
-                        style = if (active) MaterialTheme.typography.titleLarge
-                        else MaterialTheme.typography.titleMedium,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                        color = if (active) primary else muted,
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(enabled = lyrics.synced && line.startMs >= 0) {
-                                onSeek(line.startMs)
-                            }
-                            .padding(horizontal = 24.dp, vertical = 7.dp),
-                    )
-                }
-                item { Spacer(Modifier.height(24.dp)) }
-            }
-
-            if (!showLyrics) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -2741,7 +2686,6 @@ fun PlayerScreen(
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
-            }
         }
     }
 }

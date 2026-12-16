@@ -1,0 +1,702 @@
+package com.ilwanlabs.wavelist
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import coil.Coil
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.ilwanlabs.wavelist.core.Lyrics
+import com.ilwanlabs.wavelist.core.Song
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Layar lirik imersif ala Spotify/Apple Music: layar penuh di atas semua
+ * tab (tanpa header aplikasi dan bottom nav), latar gradasi warna dominan
+ * artwork, baris aktif besar di tengah layar, kontrol player tetap di
+ * bawah. Lirik sinkron per baris (LRCLIB) — bukan per kata; efek sapuan
+ * pada baris aktif hanya mengikuti progres durasi baris itu.
+ */
+@Composable
+fun LyricsScreen(
+    song: Song,
+    lyrics: Lyrics?,
+    lyricsLoading: Boolean,
+    lyricsError: String?,
+    liked: Boolean,
+    isPlaying: Boolean,
+    buffering: Boolean,
+    durationMs: Long,
+    // Posisi dibaca lewat lambda supaya layar ini tidak recompose 4x/detik;
+    // hanya baris aktif + kontrol bawah yang mengikuti posisi.
+    positionProvider: () -> Long,
+    onClose: () -> Unit,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleLike: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
+    // --- Warna dominan artwork -------------------------------------------
+    var dominant by remember { mutableStateOf(Color(0xFF0B2E2A)) }
+    LaunchedEffect(song.videoId) {
+        val url = thumbAt(song.thumbnailUrl, 360) ?: return@LaunchedEffect
+        val color = runCatching {
+            val result = Coil.imageLoader(context).execute(
+                ImageRequest.Builder(context).data(url)
+                    .size(96).allowHardware(false).build()
+            )
+            result.drawable?.toBitmap(96, 96)?.let { dominantColor(it) }
+        }.getOrNull()
+        if (color != null) dominant = color
+    }
+    val animatedDominant by animateColorAsState(
+        targetValue = dominant, animationSpec = tween(900), label = "lyricsBg",
+    )
+
+    // --- Baris aktif -------------------------------------------------------
+    val synced = lyrics?.synced == true
+    var activeIndex by remember(song.videoId, lyrics) { mutableIntStateOf(-1) }
+    LaunchedEffect(song.videoId, lyrics) {
+        if (!synced) {
+            activeIndex = -1
+            return@LaunchedEffect
+        }
+        val lines = lyrics!!.lines
+        snapshotFlow { positionProvider() }.collect { pos ->
+            val idx = lines.indexOfLast { it.startMs in 0..pos }
+            if (idx != activeIndex) activeIndex = idx
+        }
+    }
+
+    // Intro instrumental panjang: titik-titik bernapas sebelum baris pertama.
+    val firstStartMs = lyrics?.lines?.firstOrNull()?.startMs ?: -1L
+    val showIntroDots = synced && firstStartMs > 8_000
+    val itemOffset = if (showIntroDots) 1 else 0
+
+    // --- Scroll manual vs auto-scroll --------------------------------------
+    var browsing by remember(song.videoId) { mutableStateOf(false) }
+    var resumeJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is DragInteraction.Start -> {
+                    resumeJob?.cancel()
+                    browsing = true
+                }
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    resumeJob?.cancel()
+                    resumeJob = scope.launch {
+                        // Beri waktu membaca; sesudah itu kembali mengikuti lagu.
+                        delay(5_000)
+                        browsing = false
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun scrollToActive(animate: Boolean) {
+        val target = when {
+            !synced -> return
+            activeIndex >= 0 -> itemOffset + activeIndex
+            showIntroDots -> 0
+            else -> return
+        }
+        val viewport = listState.layoutInfo.viewportSize.height
+        val itemSize = listState.layoutInfo.visibleItemsInfo
+            .firstOrNull { it.index == target }?.size ?: 140
+        // Baris aktif di sekitar tengah area lirik, bukan menempel di atas.
+        val offset = -(viewport * 0.44f - itemSize / 2f).toInt()
+        runCatching {
+            if (animate) listState.animateScrollToItem(target, offset)
+            else listState.scrollToItem(target, offset)
+        }
+    }
+
+    // Lompat langsung saat lirik baru termuat / lagu berganti, lalu animasi
+    // halus tiap baris aktif berganti (kecuali Bos sedang scroll manual).
+    var positionedFor by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(song.videoId, lyrics) {
+        if (lyrics != null) {
+            browsing = false
+            scrollToActive(animate = false)
+            positionedFor = song.videoId
+        }
+    }
+    LaunchedEffect(activeIndex, browsing) {
+        if (!browsing && positionedFor == song.videoId) {
+            scrollToActive(animate = true)
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Latar: gradasi warna dominan + artwork redup + scrim gelap.
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        animatedDominant,
+                        animatedDominant.copy(alpha = 0.82f),
+                        Color(0xFF050807),
+                    ),
+                )
+            )
+        )
+        AsyncImage(
+            model = thumbAt(song.thumbnailUrl, 540),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.26f },
+        )
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.34f),
+                        Color.Black.copy(alpha = 0.52f),
+                        Color.Black.copy(alpha = 0.86f),
+                    ),
+                )
+            )
+        )
+
+        Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+            // Header ramping: tutup + sumber lirik.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onClose) {
+                    GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = Color.White)
+                }
+                Text(
+                    "Lirik",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                if (lyrics != null) {
+                    Text(
+                        if (synced) "Sinkron · ${lyrics.source}" else lyrics.source,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.65f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 12.dp),
+                    )
+                }
+            }
+
+            // Area lirik.
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    lyricsLoading && lyrics == null -> Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            "Memuat lirik…",
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                    lyrics == null -> Column(
+                        modifier = Modifier.align(Alignment.Center)
+                            .padding(horizontal = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        GlyphIcon(
+                            Glyph.Lyrics, Modifier.size(44.dp),
+                            tint = Color.White.copy(alpha = 0.55f),
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            lyricsError ?: "Lirik tidak tersedia untuk lagu ini.",
+                            color = Color.White.copy(alpha = 0.9f),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Musik tetap jalan — tutup layar ini untuk kembali ke player.",
+                            color = Color.White.copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 28.dp, end = 28.dp, top = 48.dp, bottom = 120.dp,
+                        ),
+                    ) {
+                        if (showIntroDots) {
+                            item(key = "intro-dots") {
+                                IntroDots(
+                                    active = activeIndex < 0,
+                                    positionProvider = positionProvider,
+                                    firstStartMs = firstStartMs,
+                                )
+                            }
+                        }
+                        itemsIndexed(
+                            lyrics.lines,
+                            key = { index, line -> "lyric-$index-${line.startMs}" },
+                        ) { index, line ->
+                            val nextStart = lyrics.lines.getOrNull(index + 1)?.startMs
+                                ?.takeIf { it > line.startMs }
+                                ?: durationMs.takeIf { it > line.startMs }
+                                ?: (line.startMs + 4_000)
+                            LyricLineRow(
+                                text = line.text,
+                                synced = synced,
+                                active = synced && index == activeIndex,
+                                distance = if (synced && activeIndex >= 0) {
+                                    index - activeIndex
+                                } else 0,
+                                startMs = line.startMs,
+                                nextStartMs = nextStart,
+                                positionProvider = positionProvider,
+                                onClick = if (synced && line.startMs >= 0) {
+                                    {
+                                        browsing = false
+                                        resumeJob?.cancel()
+                                        onSeek(line.startMs)
+                                    }
+                                } else null,
+                            )
+                        }
+                    }
+                }
+
+                // Tombol sinkronkan lagi saat Bos scroll manual.
+                if (browsing && synced) {
+                    Row(
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = 14.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .clickable {
+                                browsing = false
+                                resumeJob?.cancel()
+                                scope.launch { scrollToActive(animate = true) }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GlyphIcon(Glyph.Lyrics, Modifier.size(17.dp), tint = Color.White)
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "Kembali ke baris aktif",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            // Kontrol player tetap di bawah, tanpa keluar dari lirik.
+            LyricsControls(
+                song = song,
+                liked = liked,
+                isPlaying = isPlaying,
+                buffering = buffering,
+                durationMs = durationMs,
+                positionProvider = positionProvider,
+                onToggle = onToggle,
+                onNext = onNext,
+                onPrev = onPrev,
+                onSeek = onSeek,
+                onToggleLike = onToggleLike,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricLineRow(
+    text: String,
+    synced: Boolean,
+    active: Boolean,
+    distance: Int,
+    startMs: Long,
+    nextStartMs: Long,
+    positionProvider: () -> Long,
+    onClick: (() -> Unit)?,
+) {
+    // Baris kosong di data lirik = jeda instrumental: tampilkan titik redup.
+    if (text.isBlank()) {
+        Box(
+            modifier = Modifier.fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .padding(vertical = 12.dp),
+        ) {
+            Text(
+                "•••",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White.copy(alpha = if (active) 0.95f else 0.3f),
+            )
+        }
+        return
+    }
+
+    val targetAlpha = when {
+        !synced -> 0.94f
+        active -> 1f
+        distance == -1 -> 0.42f
+        distance == 1 -> 0.58f
+        distance == -2 -> 0.3f
+        distance == 2 -> 0.4f
+        distance < 0 -> 0.2f
+        else -> 0.26f
+    }
+    val alpha by animateFloatAsState(
+        targetValue = targetAlpha, animationSpec = tween(450), label = "lyricAlpha",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (active) 1f else 0.94f,
+        animationSpec = tween(450), label = "lyricScale",
+    )
+
+    // Sapuan karaoke sebatas durasi baris (data hanya per baris, bukan
+    // per kata): hanya baris aktif yang mengikuti posisi.
+    var fraction by remember(startMs) { mutableStateOf(0f) }
+    LaunchedEffect(active, startMs, nextStartMs) {
+        if (!active) return@LaunchedEffect
+        snapshotFlow { positionProvider() }.collect { pos ->
+            val span = (nextStartMs - startMs).coerceAtLeast(1L)
+            fraction = ((pos - startMs).toFloat() / span).coerceIn(0f, 1f)
+        }
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (active) fraction else 0f,
+        animationSpec = tween(240, easing = LinearEasing), label = "lyricSweep",
+    )
+
+    val baseStyle = TextStyle(
+        fontSize = 28.sp,
+        lineHeight = 36.sp,
+        fontWeight = if (active || !synced) FontWeight.ExtraBold else FontWeight.Bold,
+        color = Color.White,
+    )
+    val style = if (active) {
+        baseStyle.copy(
+            brush = Brush.horizontalGradient(
+                colorStops = arrayOf(
+                    0f to Color.White,
+                    (animatedFraction - 0.12f).coerceIn(0f, 1f) to Color.White,
+                    (animatedFraction + 0.12f).coerceIn(0f, 1f) to
+                        Color.White.copy(alpha = 0.62f),
+                    1f to Color.White.copy(alpha = 0.62f),
+                ),
+            ),
+        )
+    } else baseStyle
+
+    Text(
+        text = text,
+        style = style,
+        modifier = Modifier.fillMaxWidth()
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(0f, 0.5f)
+            }
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 11.dp),
+    )
+}
+
+@Composable
+private fun IntroDots(
+    active: Boolean,
+    positionProvider: () -> Long,
+    firstStartMs: Long,
+) {
+    var fraction by remember(firstStartMs) { mutableStateOf(0f) }
+    LaunchedEffect(active, firstStartMs) {
+        if (!active) return@LaunchedEffect
+        snapshotFlow { positionProvider() }.collect { pos ->
+            fraction = (pos.toFloat() / firstStartMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+        }
+    }
+    val transition = rememberInfiniteTransition(label = "introDots")
+    Row(
+        modifier = Modifier.padding(vertical = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        repeat(3) { i ->
+            val pulse by transition.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(700, delayMillis = i * 180),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "introDot$i",
+            )
+            val filled = fraction >= (i + 1) / 3f
+            Box(
+                modifier = Modifier.size(13.dp).clip(CircleShape).background(
+                    Color.White.copy(
+                        alpha = when {
+                            !active -> 0.22f
+                            filled -> 0.95f
+                            else -> 0.3f + 0.45f * pulse
+                        },
+                    ),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsControls(
+    song: Song,
+    liked: Boolean,
+    isPlaying: Boolean,
+    buffering: Boolean,
+    durationMs: Long,
+    positionProvider: () -> Long,
+    onToggle: () -> Unit,
+    onNext: () -> Unit,
+    onPrev: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleLike: () -> Unit,
+) {
+    var positionMs by remember { mutableLongStateOf(positionProvider()) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { positionProvider() }.collect { positionMs = it }
+    }
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
+    val accent = MaterialTheme.colorScheme.primary
+
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = thumbAt(song.thumbnailUrl, 168),
+                contentDescription = song.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.12f)),
+            )
+            Spacer(Modifier.width(13.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    song.title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOf(song.artist, song.album)
+                        .filter { !it.isNullOrBlank() }.joinToString(" • "),
+                    color = Color.White.copy(alpha = 0.68f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onToggleLike) {
+                GlyphIcon(
+                    if (liked) Glyph.Heart else Glyph.HeartOutline,
+                    Modifier.size(27.dp),
+                    tint = if (liked) accent else Color.White.copy(alpha = 0.85f),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Slider(
+            value = if (durationMs > 0) {
+                (shownPosition.toFloat() / durationMs).coerceIn(0f, 1f)
+            } else 0f,
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let { onSeek((it * durationMs).toLong()) }
+                dragging = null
+            },
+            enabled = durationMs > 0,
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = Color.White,
+                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+            ),
+            modifier = Modifier.fillMaxWidth().height(28.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                fmtTime(shownPosition / 1000),
+                color = Color.White.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                "-" + fmtTime(((durationMs - shownPosition).coerceAtLeast(0)) / 1000),
+                color = Color.White.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            IconButton(onClick = onPrev, modifier = Modifier.size(60.dp)) {
+                GlyphIcon(Glyph.Prev, Modifier.size(36.dp), tint = Color.White)
+            }
+            Spacer(Modifier.width(18.dp))
+            Box(
+                modifier = Modifier.size(68.dp).clip(CircleShape)
+                    .background(Color.White)
+                    .clickable(onClick = onToggle),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (buffering) {
+                    CircularProgressIndicator(
+                        Modifier.size(30.dp), strokeWidth = 3.dp, color = Color.Black,
+                    )
+                } else {
+                    GlyphIcon(
+                        if (isPlaying) Glyph.Pause else Glyph.Play,
+                        Modifier.size(36.dp), tint = Color.Black,
+                    )
+                }
+            }
+            Spacer(Modifier.width(18.dp))
+            IconButton(onClick = onNext, modifier = Modifier.size(60.dp)) {
+                GlyphIcon(Glyph.Next, Modifier.size(36.dp), tint = Color.White)
+            }
+        }
+    }
+}
+
+/**
+ * Warna dominan artwork tanpa dependency Palette: rata-rata piksel yang
+ * dibobot kejenuhan warna (area abu/putih/hitam tidak mendominasi), lalu
+ * digelapkan supaya teks putih selalu terbaca di atasnya.
+ */
+private fun dominantColor(bitmap: Bitmap): Color {
+    var rSum = 0.0
+    var gSum = 0.0
+    var bSum = 0.0
+    var weightSum = 0.0
+    val stepX = (bitmap.width / 32).coerceAtLeast(1)
+    val stepY = (bitmap.height / 32).coerceAtLeast(1)
+    var y = 0
+    while (y < bitmap.height) {
+        var x = 0
+        while (x < bitmap.width) {
+            val pixel = bitmap.getPixel(x, y)
+            val hsv = FloatArray(3)
+            AndroidColor.colorToHSV(pixel, hsv)
+            // Bobot: warna jenuh dan tidak terlalu gelap/terang menang.
+            val weight = 0.15 + hsv[1] * hsv[1] * 2.2 +
+                (if (hsv[2] in 0.18f..0.92f) 0.35 else 0.0)
+            rSum += AndroidColor.red(pixel) * weight
+            gSum += AndroidColor.green(pixel) * weight
+            bSum += AndroidColor.blue(pixel) * weight
+            weightSum += weight
+            x += stepX
+        }
+        y += stepY
+    }
+    if (weightSum == 0.0) return Color(0xFF0B2E2A)
+    val hsv = FloatArray(3)
+    AndroidColor.colorToHSV(
+        AndroidColor.rgb(
+            (rSum / weightSum).toInt(),
+            (gSum / weightSum).toInt(),
+            (bSum / weightSum).toInt(),
+        ),
+        hsv,
+    )
+    // Jaga kesan warna artwork, tapi paksa cukup gelap untuk teks putih.
+    hsv[1] = hsv[1].coerceIn(0.38f, 0.85f)
+    hsv[2] = hsv[2].coerceIn(0.16f, 0.42f)
+    val darkened = AndroidColor.HSVToColor(hsv)
+    return Color(
+        red = AndroidColor.red(darkened),
+        green = AndroidColor.green(darkened),
+        blue = AndroidColor.blue(darkened),
+    )
+}

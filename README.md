@@ -19,7 +19,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.0`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.6.1`). Android only, `arm64-v8a` only.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
@@ -94,8 +94,14 @@ and inside the app.
 
 **Lyrics**
 
-- Synced lyrics in the player: the active line is highlighted and
-  auto-scrolls with playback, and tapping a line seeks to it. Synced
+- Immersive full-screen lyrics (Spotify/Apple Music style): a gradient
+  background derived from the artwork's dominant color, large typography
+  with the active line centered and neighboring lines fading by distance,
+  smooth auto-scroll that yields while you scroll manually (with a
+  "back to active line" pill), tap-a-line-to-seek, breathing dots during
+  long instrumental intros, and full player controls pinned at the
+  bottom. Sync is per line (the data source has no word timestamps); a
+  subtle sweep across the active line follows that line's duration. Synced
   lyrics come from the public [LRCLIB](https://lrclib.net) API, matched by
   title/artist/duration; plain lyrics from YouTube Music (anonymous
   InnerTube) are the fallback, then plain LRCLIB lyrics. Lyrics are never
@@ -142,7 +148,7 @@ and inside the app.
 
 - Dark Material 3 UI (Jetpack Compose), bottom navigation
   (**Home | Search | Playlists | Downloads**), mini-player, a full
-  player screen with artwork, progress, queue/lyrics tabs,
+  player screen with artwork, progress, queue, immersive lyrics,
   shuffle/repeat, like, add-to-playlist, and sleep timer, plus a
   **Settings** screen (stream quality, equalizer, sleep timer).
 - Thumbnails are requested at exactly their display size to save bandwidth
