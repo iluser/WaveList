@@ -19,7 +19,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.4`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.6.5`). Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents

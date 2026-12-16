@@ -20,9 +20,9 @@ echo "== generate binding Kotlin =="
   --language kotlin --no-format \
   --out-dir ../app/src/main/java)
 
-echo "== cross-compile arm64-v8a (release) =="
-(cd core && cargo ndk -t arm64-v8a --platform 29 \
+echo "== cross-compile arm64-v8a + armeabi-v7a (release) =="
+(cd core && cargo ndk -t arm64-v8a -t armeabi-v7a --platform 24 \
   -o ../app/src/main/jniLibs \
   build --release)
 
-ls -lh app/src/main/jniLibs/arm64-v8a/
+ls -lh app/src/main/jniLibs/arm64-v8a/ app/src/main/jniLibs/armeabi-v7a/

@@ -462,6 +462,9 @@ class DownloadService : Service() {
     }
 
     private fun ensureChannel() {
+        // NotificationChannel baru ada di API 26; di Android 7 notifikasi
+        // cukup dibangun NotificationCompat tanpa channel.
+        if (Build.VERSION.SDK_INT < 26) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(

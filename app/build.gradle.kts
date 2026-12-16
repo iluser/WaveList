@@ -14,13 +14,10 @@ android {
 
     defaultConfig {
         applicationId = "com.ilwanlabs.wavelist"
-        minSdk = 29
+        minSdk = 24 // Android 7.0+: Redmi 6A (8.1/9/10) dan sejenisnya bisa pasang
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.6.4-player"
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
+        versionCode = 13
+        versionName = "0.6.5-compat"
     }
 
     // Signing rilis: keystore + kredensial di LUAR repo
@@ -41,6 +38,14 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -50,6 +55,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -67,6 +73,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))

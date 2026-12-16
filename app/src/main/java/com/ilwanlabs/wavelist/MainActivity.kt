@@ -168,15 +168,20 @@ class MainActivity : ComponentActivity() {
         // Cache thumbnail eksplisit + terbatas: memori 25% heap aplikasi,
         // disk 64 MB di cacheDir. Sampul lagu yang pernah tampil tidak
         // diunduh ulang (hemat kuota, buka playlist terasa instan).
+        // HP RAM kecil (mis. Redmi 6A 2 GB): cache gambar dipangkas
+        // supaya tidak menekan heap dan memicu aplikasi dibunuh MIUI.
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        val lowRam = am?.isLowRamDevice == true || (am?.memoryClass ?: 256) <= 128
         Coil.setImageLoader(
             ImageLoader.Builder(this)
                 .memoryCache {
-                    MemoryCache.Builder(this).maxSizePercent(0.25).build()
+                    MemoryCache.Builder(this)
+                        .maxSizePercent(if (lowRam) 0.12 else 0.25).build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(File(cacheDir, "image_cache"))
-                        .maxSizeBytes(64L * 1024 * 1024)
+                        .maxSizeBytes((if (lowRam) 32L else 64L) * 1024 * 1024)
                         .build()
                 }
                 .respectCacheHeaders(false)
