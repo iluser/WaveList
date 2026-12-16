@@ -551,12 +551,11 @@ private fun LyricsControls(
             .padding(horizontal = 24.dp, vertical = 10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(
-                model = thumbAt(song.thumbnailUrl, 168),
-                contentDescription = song.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
+            ArtworkImage(
+                song.thumbnailUrl, 168,
+                Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
                     .background(Color.White.copy(alpha = 0.12f)),
+                contentDescription = song.title,
             )
             Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -575,13 +574,10 @@ private fun LyricsControls(
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onToggleLike) {
-                GlyphIcon(
-                    if (liked) Glyph.Heart else Glyph.HeartOutline,
-                    Modifier.size(27.dp),
-                    tint = if (liked) accent else Color.White.copy(alpha = 0.85f),
-                )
-            }
+            HeartButton(
+                liked = liked, onToggle = onToggleLike, iconSize = 27.dp,
+                likedTint = accent, unlikedTint = Color.White.copy(alpha = 0.85f),
+            )
         }
         Spacer(Modifier.height(6.dp))
         Slider(
@@ -636,9 +632,8 @@ private fun LyricsControls(
                         Modifier.size(30.dp), strokeWidth = 3.dp, color = Color.Black,
                     )
                 } else {
-                    GlyphIcon(
-                        if (isPlaying) Glyph.Pause else Glyph.Play,
-                        Modifier.size(36.dp), tint = Color.Black,
+                    AnimatedPlayPauseIcon(
+                        isPlaying, Modifier.size(36.dp), tint = Color.Black,
                     )
                 }
             }
@@ -655,7 +650,7 @@ private fun LyricsControls(
  * dibobot kejenuhan warna (area abu/putih/hitam tidak mendominasi), lalu
  * digelapkan supaya teks putih selalu terbaca di atasnya.
  */
-private fun dominantColor(bitmap: Bitmap): Color {
+internal fun dominantColor(bitmap: Bitmap): Color {
     var rSum = 0.0
     var gSum = 0.0
     var bSum = 0.0

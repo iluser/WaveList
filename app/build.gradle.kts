@@ -16,8 +16,8 @@ android {
         applicationId = "com.ilwanlabs.wavelist"
         minSdk = 29
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.6.1-lirik"
+        versionCode = 10
+        versionName = "0.6.2-mulus"
         ndk {
             abiFilters += "arm64-v8a"
         }

@@ -19,7 +19,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.1`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.6.2`). Android only, `arm64-v8a` only.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
@@ -67,9 +67,16 @@ and inside the app.
 **Offline downloads**
 
 - Download any song from search results, a playlist, or the player, or
-  download a whole playlist at once. Downloads run one at a time so they
-  never compete with the track that is playing, with per-song progress,
-  queued/failed states, and one-tap retry.
+  download a whole playlist at once. Downloads run one at a time in a
+  **foreground service** with a progress notification (percent, speed,
+  ETA, cancel), so they keep going with the UI closed and survive
+  Doze/OEM battery killers. The queue — including failed items with a
+  human-readable reason and one-tap retry — is persistent across app
+  restarts; a failed download is never silently dropped. Network drops
+  retry automatically with backoff and **resume from the `.part` file**
+  via HTTP Range instead of restarting from zero, which matters on
+  slow/unstable connections. Progress rings and bars show the true
+  byte percentage with live speed and ETA.
 - Downloaded songs play from local files — no resolving, no data usage,
   and they keep playing in airplane mode. A dedicated **Downloads** tab
   lists them with total size, play-all/shuffle, and delete (single or all).
@@ -106,8 +113,18 @@ and inside the app.
   title/artist/duration; plain lyrics from YouTube Music (anonymous
   InnerTube) are the fallback, then plain LRCLIB lyrics. Lyrics are never
   invented — unavailable means an honest "not available" state.
-- Lyrics are cached on disk per song (bounded, LRU), so downloaded songs
-  keep their lyrics offline. A lyrics failure never interrupts playback.
+- Lyrics are cached on disk per song (bounded, LRU). Downloaded songs
+  additionally get a **permanent per-song lyrics file** fetched in
+  parallel with the audio (older downloads are backfilled when online),
+  so a downloaded track always has its lyrics offline; deleting the
+  download deletes its lyrics. A lyrics failure never interrupts
+  playback or the audio download.
+- Motion follows Apple Music conventions throughout the app: spring
+  transitions between tabs, playlist list/detail, mini-player → player
+  (shared-element artwork), player → immersive lyrics, animated
+  play/pause and like buttons, artwork crossfades, a player background
+  that follows the artwork color, and staggered list entrances — UI
+  layer only, no per-frame list recomposition.
 
 **Home and history**
 
@@ -218,7 +235,8 @@ flowchart LR
 │       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
 │       │   ├── HistoryStore.kt     Persistent listening history (JSON)
 │       │   ├── LyricsCache.kt      On-disk lyrics cache (JSON, LRU)
-│       │   ├── DownloadStore.kt    Offline downloads (files + JSON metadata)
+│       │   ├── DownloadStore.kt    Offline downloads, resume, persistent queue
+│       │   ├── DownloadService.kt  Download engine + foreground service
 │       │   ├── MetadataCache.kt    Bounded search/related metadata cache
 │       │   └── core/               UniFFI-generated Kotlin bindings
 │       │                           (generated at build time, not in Git)

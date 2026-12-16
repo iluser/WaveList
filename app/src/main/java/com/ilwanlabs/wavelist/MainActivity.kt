@@ -8,6 +8,27 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,6 +87,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -88,6 +111,8 @@ import androidx.media3.session.SessionToken
 import coil.Coil
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.core.graphics.drawable.toBitmap
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.google.common.util.concurrent.MoreExecutors
@@ -484,17 +509,153 @@ data class QueueEntry(val song: Song, val related: Boolean = false)
 /** Permintaan buat playlist; [song] terisi bila sekalian menambah lagu. */
 data class CreatePlaylistRequest(val song: Song? = null)
 
+
+// ---------------------------------------------------------------------------
+// Bahasa gerak ala Apple Music: spring lembut, tidak lebay, hanya lapisan
+// UI (tidak ada recompose daftar tiap frame).
+// ---------------------------------------------------------------------------
+
+/** Spring utama transisi layar/kartu. */
+fun <T> appleSpring() = spring<T>(
+    dampingRatio = 0.86f,
+    stiffness = Spring.StiffnessMediumLow,
+)
+
+/** Spring pop untuk hati/tombol. */
+fun <T> popSpring() = spring<T>(
+    dampingRatio = 0.55f,
+    stiffness = Spring.StiffnessMedium,
+)
+
+/** Ikon play/pause yang berubah beranimasi (skala + fade), bukan ganti kasar. */
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+fun AnimatedPlayPauseIcon(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    AnimatedContent(
+        targetState = isPlaying,
+        transitionSpec = {
+            (fadeIn(tween(160)) + scaleIn(popSpring(), initialScale = 0.6f))
+                .togetherWith(fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.6f))
+        },
+        label = "playPause",
+    ) { playing ->
+        GlyphIcon(if (playing) Glyph.Pause else Glyph.Play, modifier, tint = tint)
+    }
+}
+
+/** Tombol hati dengan pop spring saat disukai. */
+@Composable
+fun HeartButton(
+    liked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconSize: androidx.compose.ui.unit.Dp = 22.dp,
+    likedTint: Color = MaterialTheme.colorScheme.primary,
+    unlikedTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val scale = remember { Animatable(1f) }
+    var first by remember { mutableStateOf(true) }
+    LaunchedEffect(liked) {
+        if (first) {
+            first = false
+        } else if (liked) {
+            scale.snapTo(1.45f)
+            scale.animateTo(1f, popSpring())
+        } else {
+            scale.snapTo(0.8f)
+            scale.animateTo(1f, appleSpring())
+        }
+    }
+    IconButton(onClick = onToggle, modifier = modifier) {
+        GlyphIcon(
+            if (liked) Glyph.Heart else Glyph.HeartOutline,
+            Modifier.size(iconSize).graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+            tint = if (liked) likedTint else unlikedTint,
+        )
+    }
+}
+
+/** Artwork dengan crossfade halus saat gambar/lagu berganti. */
+@Composable
+fun ArtworkImage(
+    url: String?,
+    px: Int,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val context = LocalContext.current
+    AsyncImage(
+        model = remember(url, px) {
+            ImageRequest.Builder(context)
+                .data(thumbAt(url, px))
+                .crossfade(320)
+                .build()
+        },
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = ContentScale.Crop,
+    )
+}
+
+/** Ikon navigasi bawah yang membesar halus saat tab terpilih. */
+@Composable
+fun NavGlyph(glyph: Glyph, selected: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.18f else 1f,
+        animationSpec = popSpring(),
+        label = "navIcon",
+    )
+    GlyphIcon(
+        glyph,
+        Modifier.size(24.dp).graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
+    )
+}
+
+// Baris yang sudah pernah masuk layar tidak dianimasikan ulang saat scroll.
+private val enteredRowKeys = mutableSetOf<String>()
+
+/** Masuk halus berjenjang (stagger ringan) untuk item daftar. */
+@Composable
+fun Modifier.entrance(key: String, index: Int): Modifier {
+    val seen = remember(key) { key in enteredRowKeys }
+    val progress = remember(key) { Animatable(if (seen) 1f else 0f) }
+    LaunchedEffect(key) {
+        if (!seen) {
+            enteredRowKeys.add(key)
+            delay((index.coerceAtMost(8) * 35).toLong())
+            progress.animateTo(1f, appleSpring())
+        }
+    }
+    return this.graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * 28f
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Aplikasi
 // ---------------------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class,
+    ExperimentalAnimationApi::class)
 @Composable
 fun WaveListApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { PlaylistStore(context) }
-    val downloadStore = remember { DownloadStore(context) }
+    // Mesin unduhan hidup di foreground service + antrean persisten;
+    // UI hanya membaca keadaannya (lihat DownloadService.kt).
+    LaunchedEffect(Unit) { DownloadEngine.init(context) }
     val metadataCache = remember { MetadataCache(context) }
     val historyStore = remember { HistoryStore(context) }
     val lyricsCache = remember { LyricsCache(context) }
@@ -539,12 +700,14 @@ fun WaveListApp() {
     var deleteTarget by remember { mutableStateOf<Playlist?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
 
-    // Unduhan offline: record terunduh utuh + keadaan antrean/proses/gagal.
-    var downloads by remember { mutableStateOf(downloadStore.load()) }
-    val downloadStates = remember { mutableStateMapOf<String, DownloadState>() }
-    val downloadQueue = remember { mutableStateListOf<Song>() }
-    var downloadWorkerRunning by remember { mutableStateOf(false) }
+    // Unduhan offline dari DownloadEngine (persisten + foreground service).
+    val downloads = DownloadEngine.records
+    val downloadStates = DownloadEngine.states
     var deleteAllDownloadsTarget by remember { mutableStateOf(false) }
+    // Toast dari mesin unduhan (selesai/gagal/batal) tampil di UI.
+    LaunchedEffect(DownloadEngine.event) {
+        DownloadEngine.event?.let { toast = it.second }
+    }
 
     // Riwayat putar persisten + rekomendasi Beranda + lirik lagu berjalan.
     var playHistory by remember { mutableStateOf(historyStore.load()) }
@@ -641,100 +804,26 @@ fun WaveListApp() {
         else "Playlist \"$clean\" dibuat"
     }
 
-    // --- Unduhan offline ----------------------------------------------------
-    fun localFileFor(song: Song): File? =
-        downloads[song.videoId]?.let { downloadStore.fileFor(it) }
-            ?.takeIf { it.exists() && it.length() > 0 }
+    // --- Unduhan offline (DownloadEngine + foreground service) -------------
+    fun localFileFor(song: Song): File? = DownloadEngine.localFileFor(song)
 
     fun downloadStateFor(song: Song): DownloadState? = downloadStates[song.videoId]
 
-    fun persistDownloads(new: Map<String, DownloadRecord>) {
-        downloads = new
-        scope.launch(Dispatchers.IO) { downloadStore.save(new) }
-    }
-
-    fun runDownloadWorker() {
-        if (downloadWorkerRunning) return
-        downloadWorkerRunning = true
-        scope.launch {
-            try {
-                // Satu per satu: sopan ke jaringan, tidak berebut dengan
-                // lagu yang sedang bunyi.
-                while (downloadQueue.isNotEmpty()) {
-                    val song = downloadQueue.first()
-                    if (downloads.containsKey(song.videoId)) {
-                        downloadQueue.removeAt(0)
-                        downloadStates.remove(song.videoId)
-                        continue
-                    }
-                    downloadStates[song.videoId] = DownloadState.Downloading(null)
-                    try {
-                        val record = downloadSong(song, downloadStore.downloadsDir, streamQuality) { pct ->
-                            scope.launch {
-                                if (downloadStates[song.videoId] is DownloadState.Downloading) {
-                                    downloadStates[song.videoId] =
-                                        DownloadState.Downloading(pct)
-                                }
-                            }
-                        }
-                        persistDownloads(downloads + (song.videoId to record))
-                        downloadStates.remove(song.videoId)
-                        toast = "\"${song.title}\" terunduh (${fmtBytes(record.sizeBytes)})"
-                    } catch (e: Exception) {
-                        downloadStates[song.videoId] = DownloadState.Failed(
-                            e.message ?: e.javaClass.simpleName
-                        )
-                        toast = "Unduhan \"${song.title}\" gagal — ketuk lagi untuk coba ulang"
-                    }
-                    downloadQueue.remove(song)
-                    delay(400) // jeda sopan antar-unduhan
-                }
-            } finally {
-                downloadWorkerRunning = false
-            }
-        }
-    }
-
     fun enqueueDownloads(songs: List<Song>) {
-        var added = 0
-        for (song in songs.distinctBy { it.videoId }) {
-            if (downloads.containsKey(song.videoId)) continue
-            if (downloadQueue.any { it.videoId == song.videoId }) continue
-            downloadQueue.add(song)
-            downloadStates[song.videoId] = DownloadState.Queued
-            added++
-        }
-        if (added > 0) {
-            toast = if (added == 1) "Mengunduh 1 lagu…"
-            else "Mengunduh $added lagu (antre satu per satu)…"
-            runDownloadWorker()
-        } else if (songs.isNotEmpty()) {
-            toast = "Semua lagu ini sudah terunduh"
-        }
+        DownloadEngine.enqueue(context, songs, streamQuality)
     }
 
     fun deleteDownload(song: Song) {
-        val record = downloads[song.videoId] ?: return
         if (currentSong?.videoId == song.videoId && isPlaying) {
             toast = "Lagu ini sedang diputar — jeda dulu sebelum menghapus unduhannya"
             return
         }
-        scope.launch(Dispatchers.IO) { downloadStore.fileFor(record).delete() }
-        persistDownloads(downloads - song.videoId)
-        downloadStates.remove(song.videoId)
-        toast = "Unduhan \"${song.title}\" dihapus"
+        DownloadEngine.deleteDownload(song)
     }
 
     fun deleteAllDownloads() {
         val keepId = currentSong?.videoId?.takeIf { isPlaying }
-        val toDelete = downloads.values.filter { it.song.videoId != keepId }
-        scope.launch(Dispatchers.IO) {
-            toDelete.forEach { downloadStore.fileFor(it).delete() }
-        }
-        persistDownloads(downloads.filterKeys { it == keepId })
-        toast = if (keepId != null && downloads.containsKey(keepId))
-            "Unduhan dihapus (lagu yang sedang diputar dipertahankan)"
-        else "Semua unduhan dihapus"
+        DownloadEngine.deleteAllDownloads(keepId)
     }
 
     // --- Antrean ------------------------------------------------------------
@@ -1144,6 +1233,12 @@ fun WaveListApp() {
         lyricsForVideoId = song.videoId
         currentLyrics = null
         lyricsError = null
+        // Lagu terunduh: lirik permanennya selalu ada offline.
+        val saved = DownloadEngine.savedLyrics(song.videoId)
+        if (saved != null) {
+            if (lyricsForVideoId == song.videoId) currentLyrics = saved
+            return@LaunchedEffect
+        }
         val cached = withContext(Dispatchers.IO) { lyricsCache.get(song.videoId) }
         if (cached != null) {
             if (lyricsForVideoId == song.videoId) currentLyrics = cached
@@ -1158,6 +1253,9 @@ fun WaveListApp() {
                 )
             }
             withContext(Dispatchers.IO) { lyricsCache.put(song.videoId, fresh) }
+            if (downloads.containsKey(song.videoId)) {
+                DownloadEngine.saveLyricsForDownload(song.videoId, fresh)
+            }
             if (lyricsForVideoId == song.videoId) currentLyrics = fresh
         } catch (e: Exception) {
             if (lyricsForVideoId == song.videoId) {
@@ -1202,6 +1300,8 @@ fun WaveListApp() {
         selectedPlaylistId = null
     }
 
+    SharedTransitionLayout {
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -1242,19 +1342,30 @@ fun WaveListApp() {
         },
         bottomBar = {
             Column {
-                toast?.let { msg ->
+                AnimatedVisibility(
+                    visible = toast != null,
+                    enter = slideInVertically(appleSpring()) { it } + fadeIn(tween(220)),
+                    exit = slideOutVertically(appleSpring()) { it } + fadeOut(tween(180)),
+                ) {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
                         Text(
-                            msg,
+                            toast ?: "",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                         )
                     }
                 }
-                if (currentSong != null && !showPlayer) {
+                AnimatedVisibility(
+                    visible = currentSong != null && !showPlayer,
+                    enter = slideInVertically(appleSpring()) { it } + fadeIn(tween(240)),
+                    exit = slideOutVertically(appleSpring()) { it } + fadeOut(tween(200)),
+                ) {
+                  currentSong?.let { miniSong ->
                     MiniPlayer(
-                        song = currentSong,
+                        song = miniSong,
+                        sharedTransitionScope = this@SharedTransitionLayout,
+                        animatedVisibilityScope = this,
                         isPlaying = isPlaying,
                         buffering = buffering || resolvingVideoId != null,
                         positionMs = positionMs,
@@ -1265,30 +1376,31 @@ fun WaveListApp() {
                         onNext = { next() },
                         onOpen = { showPlayer = true },
                     )
+                  }
                 }
                 NavigationBar {
                     NavigationBarItem(
                         selected = tab == 0,
                         onClick = { tab = 0; selectedPlaylistId = null },
-                        icon = { GlyphIcon(Glyph.Home, Modifier.size(24.dp)) },
+                        icon = { NavGlyph(Glyph.Home, selected = tab == 0) },
                         label = { Text("Beranda") },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        icon = { GlyphIcon(Glyph.Search, Modifier.size(24.dp)) },
+                        icon = { NavGlyph(Glyph.Search, selected = tab == 1) },
                         label = { Text("Cari") },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
-                        icon = { GlyphIcon(Glyph.List, Modifier.size(24.dp)) },
+                        icon = { NavGlyph(Glyph.List, selected = tab == 2) },
                         label = { Text("Playlist") },
                     )
                     NavigationBarItem(
                         selected = tab == 3,
                         onClick = { tab = 3 },
-                        icon = { GlyphIcon(Glyph.Download, Modifier.size(24.dp)) },
+                        icon = { NavGlyph(Glyph.Download, selected = tab == 3) },
                         label = { Text("Unduhan") },
                     )
                 }
@@ -1296,7 +1408,19 @@ fun WaveListApp() {
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (tab == 0) {
+          AnimatedContent(
+            targetState = tab,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (slideInHorizontally(appleSpring()) { dir * it / 6 } + fadeIn(tween(260)))
+                    .togetherWith(
+                        slideOutHorizontally(appleSpring()) { -dir * it / 6 } +
+                            fadeOut(tween(200))
+                    )
+            },
+            label = "tab",
+          ) { currentTab ->
+            if (currentTab == 0) {
                 HomeScreen(
                     history = playHistory,
                     playlists = playlists,
@@ -1322,7 +1446,7 @@ fun WaveListApp() {
                     },
                     onClearHistory = { clearHistoryTarget = true },
                 )
-            } else if (tab == 1) {
+            } else if (currentTab == 1) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -1383,6 +1507,8 @@ fun WaveListApp() {
                         else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                             itemsIndexed(results, key = { _, s -> s.videoId }) { index, song ->
                                 SongRow(
+                                    modifier = Modifier.animateItem()
+                                        .entrance("search-" + song.videoId, index),
                                     song = song,
                                     isCurrent = currentSong?.videoId == song.videoId,
                                     isPlaying = isPlaying,
@@ -1399,11 +1525,11 @@ fun WaveListApp() {
                         }
                     }
                 }
-            } else if (tab == 3) {
+            } else if (currentTab == 3) {
                 DownloadsScreen(
                     records = downloads.values.sortedByDescending { it.downloadedAt },
                     downloadStates = downloadStates,
-                    queuedSongs = downloadQueue.toList(),
+                    queuedSongs = DownloadEngine.items.map { it.song },
                     currentVideoId = currentSong?.videoId,
                     isPlaying = isPlaying,
                     resolvingVideoId = resolvingVideoId,
@@ -1414,13 +1540,29 @@ fun WaveListApp() {
                     },
                     onToggleLike = { toggleLike(it) },
                     onAddToPlaylist = { addToPlaylistSong = it },
-                    onRetryDownload = { enqueueDownloads(listOf(it)) },
+                    onRetryDownload = { DownloadEngine.retry(it) },
+                    onCancelDownload = { DownloadEngine.cancel(it) },
+                    lyricsSavedIds = DownloadEngine.lyricsSavedIds,
                     onDelete = { deleteDownload(it) },
                     onDeleteAll = { deleteAllDownloadsTarget = true },
                     onGoSearch = { tab = 1 },
                 )
             } else {
-                val detail = selectedPlaylist
+                AnimatedContent(
+                    targetState = selectedPlaylistId,
+                    transitionSpec = {
+                        val opening = targetState != null
+                        (slideInHorizontally(appleSpring()) { if (opening) it / 5 else -it / 5 } +
+                            fadeIn(tween(260)))
+                            .togetherWith(
+                                slideOutHorizontally(appleSpring()) {
+                                    if (opening) -it / 5 else it / 5
+                                } + fadeOut(tween(200))
+                            )
+                    },
+                    label = "playlistDetail",
+                ) { playlistId ->
+                val detail = playlists.firstOrNull { it.id == playlistId }
                 if (detail == null) {
                     PlaylistListScreen(
                         playlists = playlists,
@@ -1461,11 +1603,20 @@ fun WaveListApp() {
                         onDownloadAll = { enqueueDownloads(detail.songs) },
                     )
                 }
+                } // AnimatedContent playlistDetail
             }
+          } // AnimatedContent tab
 
-            if (showPlayer && currentSong != null) {
+            AnimatedVisibility(
+                visible = showPlayer && currentSong != null,
+                enter = slideInVertically(appleSpring()) { it / 3 } + fadeIn(tween(280)),
+                exit = slideOutVertically(appleSpring()) { it / 3 } + fadeOut(tween(220)),
+            ) {
+              currentSong?.let { playerSong ->
                 PlayerScreen(
-                    song = currentSong,
+                    song = playerSong,
+                    sharedTransitionScope = this@SharedTransitionLayout,
+                    animatedVisibilityScope = this,
                     queue = queue,
                     queueLabel = queueLabel,
                     currentIndex = currentIndex,
@@ -1473,7 +1624,7 @@ fun WaveListApp() {
                     relatedError = relatedError,
                     shuffleOn = shuffleOn,
                     repeatMode = repeatMode,
-                    liked = isLiked(currentSong),
+                    liked = isLiked(playerSong),
                     isLiked = { isLiked(it) },
                     isPlaying = isPlaying,
                     buffering = buffering || resolvingVideoId != null,
@@ -1486,9 +1637,9 @@ fun WaveListApp() {
                     onSeek = { controller?.seekTo(it) },
                     onToggleShuffle = { toggleShuffle() },
                     onCycleRepeat = { cycleRepeat() },
-                    onToggleLike = { toggleLike(currentSong) },
+                    onToggleLike = { toggleLike(playerSong) },
                     onToggleLikeSong = { toggleLike(it) },
-                    onAddToPlaylist = { addToPlaylistSong = currentSong },
+                    onAddToPlaylist = { addToPlaylistSong = playerSong },
                     onAddSongToPlaylist = { addToPlaylistSong = it },
                     onJump = { index -> if (index != currentIndex) playAt(index) },
                     downloadedIds = downloads.keys,
@@ -1499,8 +1650,13 @@ fun WaveListApp() {
                     onSleepTimer = { showSleepDialog = true },
                     onOpenSettings = { showSettings = true },
                 )
+              }
             }
-            if (showSettings) {
+            AnimatedVisibility(
+                visible = showSettings,
+                enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
+                exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
+            ) {
                 SettingsScreen(
                     quality = streamQuality,
                     onQualityChange = { quality ->
@@ -1516,13 +1672,18 @@ fun WaveListApp() {
         }
     }
 
-    if (showLyrics && currentSong != null) {
+    AnimatedVisibility(
+        visible = showLyrics && currentSong != null,
+        enter = slideInVertically(appleSpring()) { it / 5 } + fadeIn(tween(320)),
+        exit = slideOutVertically(appleSpring()) { it / 5 } + fadeOut(tween(240)),
+    ) {
+      currentSong?.let { lyricsSong ->
         LyricsScreen(
-            song = currentSong,
+            song = lyricsSong,
             lyrics = currentLyrics,
             lyricsLoading = lyricsLoading,
             lyricsError = lyricsError,
-            liked = isLiked(currentSong),
+            liked = isLiked(lyricsSong),
             isPlaying = isPlaying,
             buffering = buffering || resolvingVideoId != null,
             durationMs = durationMs,
@@ -1532,9 +1693,12 @@ fun WaveListApp() {
             onNext = { next() },
             onPrev = { prev() },
             onSeek = { controller?.seekTo(it) },
-            onToggleLike = { toggleLike(currentSong) },
+            onToggleLike = { toggleLike(lyricsSong) },
         )
+      }
     }
+    } // Box SharedTransition
+    } // SharedTransitionLayout
 
     if (showSleepDialog) {
         SleepTimerDialog(
@@ -1821,8 +1985,12 @@ fun HomeScreen(
     val hasLibrary = playlists.any { it.songs.isNotEmpty() } || downloadsCount > 0
 
     @Composable
-    fun songRow(song: Song, songs: List<Song>, index: Int, label: String) {
+    fun songRow(
+        song: Song, songs: List<Song>, index: Int, label: String,
+        modifier: Modifier = Modifier,
+    ) {
         SongRow(
+            modifier = modifier,
             song = song,
             isCurrent = currentVideoId == song.videoId,
             isPlaying = isPlaying,
@@ -1905,7 +2073,8 @@ fun HomeScreen(
                 }
             }
             itemsIndexed(recent, key = { _, e -> "recent-" + e.song.videoId }) { index, entry ->
-                songRow(entry.song, recent.map { it.song }, index, "Terakhir diputar")
+                songRow(entry.song, recent.map { it.song }, index, "Terakhir diputar",
+                    Modifier.animateItem().entrance("recent-" + entry.song.videoId, index))
             }
         }
 
@@ -1913,7 +2082,8 @@ fun HomeScreen(
             item { HomeSectionHeader("Sering diputar") }
             itemsIndexed(mostPlayed, key = { _, e -> "most-" + e.song.videoId }) { index, entry ->
                 Column {
-                    songRow(entry.song, mostPlayed.map { it.song }, index, "Sering diputar")
+                    songRow(entry.song, mostPlayed.map { it.song }, index, "Sering diputar",
+                        Modifier.animateItem().entrance("most-" + entry.song.videoId, index))
                     Text(
                         "diputar ${entry.playCount}×",
                         style = MaterialTheme.typography.bodySmall,
@@ -1936,7 +2106,8 @@ fun HomeScreen(
                 }
             }
             itemsIndexed(recommendations, key = { _, s -> "rec-" + s.videoId }) { index, song ->
-                songRow(song, recommendations, index, "Untuk Bos")
+                songRow(song, recommendations, index, "Untuk Bos",
+                    Modifier.animateItem().entrance("rec-" + song.videoId, index))
             }
         }
 
@@ -2022,12 +2193,7 @@ fun PlaylistCover(playlist: Playlist, modifier: Modifier = Modifier) {
                 tint = MaterialTheme.colorScheme.onPrimary,
             )
         } else if (first != null) {
-            AsyncImage(
-                model = thumbAt(first.thumbnailUrl, 168),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
+            ArtworkImage(first.thumbnailUrl, 168, Modifier.fillMaxSize())
         } else {
             GlyphIcon(
                 Glyph.Note, Modifier.size(26.dp),
@@ -2062,9 +2228,11 @@ fun PlaylistListScreen(
             }
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(playlists, key = { it.id }) { pl ->
+            itemsIndexed(playlists, key = { _, pl -> pl.id }) { index, pl ->
                 Row(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.animateItem()
+                        .entrance("playlist-" + pl.id, index)
+                        .fillMaxWidth()
                         .clickable { onOpen(pl) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2202,6 +2370,8 @@ fun PlaylistDetailScreen(
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 itemsIndexed(playlist.songs, key = { _, s -> s.videoId }) { index, song ->
                     SongRow(
+                        modifier = Modifier.animateItem()
+                            .entrance("pl-" + song.videoId, index),
                         song = song,
                         isCurrent = currentVideoId == song.videoId,
                         isPlaying = isPlaying,
@@ -2251,6 +2421,7 @@ fun EmptyState(title: String, body: String, actionLabel: String? = null, onActio
 @Composable
 fun SongRow(
     song: Song,
+    modifier: Modifier = Modifier,
     isCurrent: Boolean,
     isPlaying: Boolean,
     resolving: Boolean,
@@ -2263,13 +2434,17 @@ fun SongRow(
     onDownload: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val rowBg by animateColorAsState(
+        targetValue = if (isCurrent) MaterialTheme.colorScheme.surfaceVariant
+        else Color.Transparent,
+        animationSpec = tween(350),
+        label = "songRowBg",
+    )
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .background(
-                if (isCurrent) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
-            )
+            .background(rowBg)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2278,16 +2453,10 @@ fun SongRow(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = thumbAt(song.thumbnailUrl, 168),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-            )
+            ArtworkImage(song.thumbnailUrl, 168, Modifier.fillMaxSize())
             if (resolving) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-            else if (isCurrent) GlyphIcon(
-                if (isPlaying) Glyph.Pause else Glyph.Play,
-                Modifier.size(26.dp),
+            else if (isCurrent) AnimatedPlayPauseIcon(
+                isPlaying, Modifier.size(26.dp),
                 tint = MaterialTheme.colorScheme.primary,
             )
         }
@@ -2308,21 +2477,18 @@ fun SongRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                fmtTime(song.durationSeconds.toLong()) +
-                    if (downloaded) " · terunduh, bisa offline" else "",
+                fmtTime(song.durationSeconds.toLong()) + when {
+                    downloaded && DownloadEngine.hasSavedLyrics(song.videoId) ->
+                        " · terunduh · lirik tersimpan, bisa offline"
+                    downloaded -> " · terunduh, bisa offline"
+                    else -> ""
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (downloaded) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        IconButton(onClick = onToggleLike, modifier = Modifier.size(40.dp)) {
-            GlyphIcon(
-                if (liked) Glyph.Heart else Glyph.HeartOutline,
-                Modifier.size(22.dp),
-                tint = if (liked) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(40.dp))
         IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(40.dp)) {
             GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2343,17 +2509,25 @@ fun SongRow(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalAnimationApi::class)
 @Composable
 fun MiniPlayer(
     song: Song, isPlaying: Boolean, buffering: Boolean,
     positionMs: Long, durationMs: Long,
     onToggle: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 4.dp) {
         Column {
             if (durationMs > 0) {
+                val miniProgress by animateFloatAsState(
+                    targetValue = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f),
+                    animationSpec = tween(300),
+                    label = "miniProgress",
+                )
                 LinearProgressIndicator(
-                    progress = { (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) },
+                    progress = { miniProgress },
                     modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
             }
@@ -2362,26 +2536,48 @@ fun MiniPlayer(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AsyncImage(
-                    model = thumbAt(song.thumbnailUrl, 144),
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                    contentScale = ContentScale.Crop,
+                // Artwork membesar mulus jadi artwork player (shared element).
+                val artworkModifier = if (sharedTransitionScope != null &&
+                    animatedVisibilityScope != null
+                ) {
+                    with(sharedTransitionScope) {
+                        Modifier.sharedElement(
+                            rememberSharedContentState(key = "artwork-${song.videoId}"),
+                            animatedVisibilityScope,
+                        )
+                    }
+                } else Modifier
+                ArtworkImage(
+                    song.thumbnailUrl, 144,
+                    artworkModifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
                 )
                 Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(song.title, style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(song.artist, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AnimatedContent(
+                    targetState = song,
+                    transitionSpec = {
+                        (slideInVertically(appleSpring()) { it / 2 } + fadeIn(tween(240)))
+                            .togetherWith(
+                                slideOutVertically(appleSpring()) { -it / 2 } +
+                                    fadeOut(tween(180))
+                            )
+                    },
+                    label = "miniSong",
+                    modifier = Modifier.weight(1f),
+                ) { shown ->
+                    Column {
+                        Text(shown.title, style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(shown.artist, style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 if (buffering) {
                     CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                 }
                 IconButton(onClick = onToggle) {
-                    GlyphIcon(if (isPlaying) Glyph.Pause else Glyph.Play, Modifier.size(30.dp))
+                    AnimatedPlayPauseIcon(isPlaying, Modifier.size(30.dp))
                 }
                 IconButton(onClick = onNext) {
                     GlyphIcon(Glyph.Next, Modifier.size(28.dp))
@@ -2391,9 +2587,12 @@ fun MiniPlayer(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalAnimationApi::class)
 @Composable
 fun PlayerScreen(
     song: Song,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
     queue: List<QueueEntry>,
     queueLabel: String,
     currentIndex: Int,
@@ -2432,8 +2631,34 @@ fun PlayerScreen(
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
     val primary = MaterialTheme.colorScheme.primary
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val context = LocalContext.current
+    // Latar mengikuti warna dominan artwork, berganti halus antar lagu.
+    var dominant by remember { mutableStateOf(Color(0xFF0C1210)) }
+    LaunchedEffect(song.videoId) {
+        val url = thumbAt(song.thumbnailUrl, 360) ?: return@LaunchedEffect
+        val color = runCatching {
+            val result = Coil.imageLoader(context).execute(
+                ImageRequest.Builder(context).data(url)
+                    .size(96).allowHardware(false).build()
+            )
+            result.drawable?.toBitmap(96, 96)?.let { dominantColor(it) }
+        }.getOrNull()
+        if (color != null) dominant = color
+    }
+    val animatedDominant by animateColorAsState(
+        targetValue = dominant, animationSpec = tween(900), label = "playerBg",
+    )
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    animatedDominant.copy(alpha = 0.85f),
+                    MaterialTheme.colorScheme.background,
+                ),
+            )
+        )
+    ) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             item {
                 Column(
@@ -2478,38 +2703,67 @@ fun PlayerScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    AsyncImage(
-                        model = thumbAt(song.thumbnailUrl, 1080),
-                        contentDescription = song.title,
-                        modifier = Modifier.fillMaxWidth(0.92f).aspectRatio(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentScale = ContentScale.Crop,
-                    )
+                    val artworkModifier = if (sharedTransitionScope != null &&
+                        animatedVisibilityScope != null
+                    ) {
+                        with(sharedTransitionScope) {
+                            Modifier.sharedElement(
+                                rememberSharedContentState(key = "artwork-${song.videoId}"),
+                                animatedVisibilityScope,
+                            )
+                        }
+                    } else Modifier
+                    AnimatedContent(
+                        targetState = song,
+                        transitionSpec = {
+                            (fadeIn(tween(420)) + scaleIn(appleSpring(), initialScale = 0.96f))
+                                .togetherWith(fadeOut(tween(300)))
+                        },
+                        label = "playerArtwork",
+                    ) { shown ->
+                        ArtworkImage(
+                            shown.thumbnailUrl, 1080,
+                            artworkModifier.fillMaxWidth(0.92f).aspectRatio(1f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentDescription = shown.title,
+                        )
+                    }
                     Spacer(Modifier.height(20.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(song.title, style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOf(song.artist, song.album)
-                                    .filter { !it.isNullOrBlank() }.joinToString(" • "),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = muted,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
+                        AnimatedContent(
+                            targetState = song,
+                            transitionSpec = {
+                                (slideInVertically(appleSpring()) { it / 3 } +
+                                    fadeIn(tween(300)))
+                                    .togetherWith(
+                                        slideOutVertically(appleSpring()) { -it / 3 } +
+                                            fadeOut(tween(200))
+                                    )
+                            },
+                            label = "playerTitle",
+                            modifier = Modifier.weight(1f),
+                        ) { shown ->
+                            Column {
+                                Text(shown.title, style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    listOf(shown.artist, shown.album)
+                                        .filter { !it.isNullOrBlank() }.joinToString(" • "),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = muted,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        IconButton(onClick = onToggleLike) {
-                            GlyphIcon(
-                                if (liked) Glyph.Heart else Glyph.HeartOutline,
-                                Modifier.size(28.dp),
-                                tint = if (liked) primary else muted,
-                            )
-                        }
+                        HeartButton(
+                            liked = liked, onToggle = onToggleLike,
+                            iconSize = 28.dp, unlikedTint = muted,
+                        )
                         IconButton(onClick = onAddToPlaylist) {
                             GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
                         }
@@ -2554,8 +2808,18 @@ fun PlayerScreen(
                         IconButton(onClick = onPrev, modifier = Modifier.size(60.dp)) {
                             GlyphIcon(Glyph.Prev, Modifier.size(36.dp))
                         }
+                        val playScale = remember { Animatable(1f) }
+                        LaunchedEffect(isPlaying) {
+                            playScale.snapTo(0.9f)
+                            playScale.animateTo(1f, popSpring())
+                        }
                         Box(
-                            modifier = Modifier.size(76.dp).clip(RoundedCornerShape(38.dp))
+                            modifier = Modifier.size(76.dp)
+                                .graphicsLayer {
+                                    scaleX = playScale.value
+                                    scaleY = playScale.value
+                                }
+                                .clip(RoundedCornerShape(38.dp))
                                 .background(primary)
                                 .clickable(onClick = onToggle),
                             contentAlignment = Alignment.Center,
@@ -2564,9 +2828,8 @@ fun PlayerScreen(
                                 Modifier.size(34.dp), strokeWidth = 3.dp,
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
-                            else GlyphIcon(
-                                if (isPlaying) Glyph.Pause else Glyph.Play,
-                                Modifier.size(40.dp),
+                            else AnimatedPlayPauseIcon(
+                                isPlaying, Modifier.size(40.dp),
                                 tint = MaterialTheme.colorScheme.onPrimary,
                             )
                         }
@@ -2672,6 +2935,9 @@ fun PlayerScreen(
                     )
                 }
                 SongRow(
+                    modifier = Modifier.animateItem().entrance(
+                        "queue-" + entry.song.videoId, index,
+                    ),
                     song = entry.song,
                     isCurrent = index == currentIndex,
                     isPlaying = isPlaying,
@@ -2695,7 +2961,8 @@ fun PlayerScreen(
 // Unduhan offline
 // ---------------------------------------------------------------------------
 
-/** Tombol unduh per lagu: panah / antre / persen / gagal-coba-lagi / centang. */
+/** Tombol unduh per lagu: panah / antre / ring persen asli / gagal / centang. */
+@OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun DownloadButton(
     downloaded: Boolean,
@@ -2704,53 +2971,83 @@ fun DownloadButton(
     size: androidx.compose.ui.unit.Dp = 40.dp,
     iconSize: androidx.compose.ui.unit.Dp = 21.dp,
 ) {
-    when {
-        downloaded -> Box(
-            modifier = Modifier.size(size),
-            contentAlignment = Alignment.Center,
-        ) {
-            GlyphIcon(
-                Glyph.Check, Modifier.size(iconSize),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-        state is DownloadState.Downloading -> Box(
-            modifier = Modifier.size(size),
-            contentAlignment = Alignment.Center,
-        ) {
-            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            state.percent?.let { pct ->
-                Text(
-                    "$pct",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
+    // Ring mengikuti persen ASLI byte terunduh (dulu ring indeterminate
+    // berputar terus sehingga angka persen terbaca seperti detik).
+    val percent = (state as? DownloadState.Downloading)?.progress?.percent
+    val animatedPercent by animateFloatAsState(
+        targetValue = (percent ?: 0).toFloat(),
+        animationSpec = tween(500),
+        label = "downloadPercent",
+    )
+    AnimatedContent(
+        targetState = when {
+            downloaded -> "done"
+            state is DownloadState.Downloading -> "downloading"
+            state is DownloadState.Queued -> "queued"
+            state is DownloadState.Failed -> "failed"
+            else -> "idle"
+        },
+        transitionSpec = {
+            (fadeIn(tween(200)) + scaleIn(popSpring(), initialScale = 0.7f))
+                .togetherWith(fadeOut(tween(150)) + scaleOut(tween(180), targetScale = 0.7f))
+        },
+        label = "downloadButton",
+    ) { mode ->
+        when (mode) {
+            "done" -> Box(
+                modifier = Modifier.size(size),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon(
+                    Glyph.Check, Modifier.size(iconSize),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
             }
-        }
-        state is DownloadState.Queued -> Box(
-            modifier = Modifier.size(size),
-            contentAlignment = Alignment.Center,
-        ) {
-            GlyphIcon(
-                Glyph.Download, Modifier.size(iconSize),
-                tint = MaterialTheme.colorScheme.secondary,
-            )
-        }
-        state is DownloadState.Failed -> IconButton(
-            onClick = onDownload, modifier = Modifier.size(size),
-        ) {
-            Text(
-                "!",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        else -> IconButton(onClick = onDownload, modifier = Modifier.size(size)) {
-            GlyphIcon(
-                Glyph.Download, Modifier.size(iconSize),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            "downloading" -> Box(
+                modifier = Modifier.size(size),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (percent != null) {
+                    CircularProgressIndicator(
+                        progress = { (animatedPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.size(30.dp),
+                        strokeWidth = 3.dp,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                    Text(
+                        "${animatedPercent.toInt()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                }
+            }
+            "queued" -> Box(
+                modifier = Modifier.size(size),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlyphIcon(
+                    Glyph.Download, Modifier.size(iconSize),
+                    tint = MaterialTheme.colorScheme.secondary,
+                )
+            }
+            "failed" -> IconButton(
+                onClick = onDownload, modifier = Modifier.size(size),
+            ) {
+                Text(
+                    "!",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            else -> IconButton(onClick = onDownload, modifier = Modifier.size(size)) {
+                GlyphIcon(
+                    Glyph.Download, Modifier.size(iconSize),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -2769,13 +3066,17 @@ fun DownloadsScreen(
     onToggleLike: (Song) -> Unit,
     onAddToPlaylist: (Song) -> Unit,
     onRetryDownload: (Song) -> Unit,
+    onCancelDownload: (Song) -> Unit,
+    lyricsSavedIds: Set<String>,
     onDelete: (Song) -> Unit,
     onDeleteAll: () -> Unit,
     onGoSearch: () -> Unit,
 ) {
     val songs = records.map { it.song }
     val totalBytes = records.sumOf { it.sizeBytes }
-    val active = queuedSongs.filter { it.videoId !in records.map { r -> r.song.videoId }.toSet() }
+    val recordIds = records.map { it.song.videoId }.toSet()
+    val active = queuedSongs.filter { it.videoId !in recordIds }
+    val failedCount = active.count { downloadStates[it.videoId] is DownloadState.Failed }
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
@@ -2784,8 +3085,14 @@ fun DownloadsScreen(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                if (records.isEmpty()) "Belum ada lagu terunduh"
-                else "${records.size} lagu · ${fmtBytes(totalBytes)} · bisa diputar offline, tanpa kuota",
+                when {
+                    records.isEmpty() && active.isEmpty() -> "Belum ada lagu terunduh"
+                    records.isEmpty() ->
+                        "${active.size} lagu sedang diunduh/antre" +
+                            if (failedCount > 0) " · $failedCount gagal, bisa coba lagi" else ""
+                    else -> "${records.size} lagu · ${fmtBytes(totalBytes)} · bisa diputar offline, tanpa kuota" +
+                        if (active.isNotEmpty()) " · ${active.size} dalam antrean" else ""
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -2824,7 +3131,7 @@ fun DownloadsScreen(
                 title = "Dengarkan tanpa internet",
                 body = "Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist " +
                     "sekaligus. Lagu terunduh diputar dari file di HP ini — " +
-                    "mode pesawat pun tetap bunyi.",
+                    "mode pesawat pun tetap bunyi. Liriknya ikut tersimpan.",
                 actionLabel = "Cari lagu",
                 onAction = onGoSearch,
             )
@@ -2842,24 +3149,135 @@ fun DownloadsScreen(
                             ),
                         )
                     }
-                    items(active, key = { "dl-" + it.videoId }) { song ->
-                        SongRow(
-                            song = song,
-                            isCurrent = currentVideoId == song.videoId,
-                            isPlaying = isPlaying,
-                            resolving = resolvingVideoId == song.videoId,
-                            liked = isLiked(song),
-                            onToggleLike = { onToggleLike(song) },
-                            onAddToPlaylist = { onAddToPlaylist(song) },
-                            downloaded = false,
-                            downloadState = downloadStates[song.videoId],
-                            onDownload = { onRetryDownload(song) },
-                            onClick = { },
-                        )
+                    itemsIndexed(active, key = { _, s -> "dl-" + s.videoId }) { index, song ->
+                        val state = downloadStates[song.videoId]
+                        Column(
+                            modifier = Modifier.animateItem()
+                                .entrance("dl-" + song.videoId, index),
+                        ) {
+                            SongRow(
+                                song = song,
+                                isCurrent = currentVideoId == song.videoId,
+                                isPlaying = isPlaying,
+                                resolving = resolvingVideoId == song.videoId,
+                                liked = isLiked(song),
+                                onToggleLike = { onToggleLike(song) },
+                                onAddToPlaylist = { onAddToPlaylist(song) },
+                                downloaded = false,
+                                downloadState = state,
+                                onDownload = { onRetryDownload(song) },
+                                onClick = { },
+                            )
+                            // Status jujur di bawah baris: persen + kecepatan +
+                            // sisa waktu, atau alasan gagal + tombol coba lagi.
+                            // Dulu lagu gagal hilang dari layar ini sama sekali.
+                            when (state) {
+                                is DownloadState.Downloading -> {
+                                    val prog = state.progress
+                                    val pct = prog?.percent
+                                    val animatedPct by animateFloatAsState(
+                                        targetValue = (pct ?: 0).toFloat(),
+                                        animationSpec = tween(500),
+                                        label = "dlBar",
+                                    )
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .padding(start = 84.dp, end = 16.dp, bottom = 8.dp),
+                                    ) {
+                                        if (pct != null) {
+                                            LinearProgressIndicator(
+                                                progress = {
+                                                    (animatedPct / 100f).coerceIn(0f, 1f)
+                                                },
+                                                modifier = Modifier.fillMaxWidth().height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp)),
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                buildString {
+                                                    if (pct != null) append("$pct%")
+                                                    if (prog != null && prog.totalBytes != null) {
+                                                        if (isNotEmpty()) append(" · ")
+                                                        append(
+                                                            "${fmtBytes(prog.downloadedBytes)} dari " +
+                                                                fmtBytes(prog.totalBytes)
+                                                        )
+                                                    }
+                                                    if (prog != null && prog.speedBps > 0) {
+                                                        if (isNotEmpty()) append(" · ")
+                                                        append(fmtSpeed(prog.speedBps))
+                                                    }
+                                                    prog?.etaSeconds?.let {
+                                                        if (isNotEmpty()) append(" · ")
+                                                        append(fmtEta(it))
+                                                    }
+                                                    prog?.note?.let {
+                                                        if (isNotEmpty()) append(" · ")
+                                                        append(it)
+                                                    }
+                                                    if (isEmpty()) append("Menyiapkan…")
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(onClick = { onCancelDownload(song) }) {
+                                                Text("Batalkan")
+                                            }
+                                        }
+                                    }
+                                }
+                                is DownloadState.Queued -> Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(start = 84.dp, end = 16.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "Antre — jalan otomatis, tetap lanjut walau aplikasi ditutup",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { onCancelDownload(song) }) {
+                                        Text("Batalkan")
+                                    }
+                                }
+                                is DownloadState.Failed -> Column(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(start = 84.dp, end = 16.dp, bottom = 8.dp),
+                                ) {
+                                    Text(
+                                        "Gagal" +
+                                            (state.percent?.let { " di $it%" } ?: "") +
+                                            ": ${state.message}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Row {
+                                        Button(onClick = { onRetryDownload(song) }) {
+                                            Text(
+                                                if (state.percent != null && state.percent > 0)
+                                                    "Coba lagi (lanjut dari ${state.percent}%)"
+                                                else "Coba lagi"
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        TextButton(onClick = { onCancelDownload(song) }) {
+                                            Text("Buang")
+                                        }
+                                    }
+                                }
+                                null -> Unit
+                            }
+                        }
                     }
                 }
                 itemsIndexed(records, key = { _, r -> r.song.videoId }) { index, record ->
                     SongRow(
+                        modifier = Modifier.animateItem()
+                            .entrance("rec-" + record.song.videoId, index),
                         song = record.song,
                         isCurrent = currentVideoId == record.song.videoId,
                         isPlaying = isPlaying,
@@ -2876,9 +3294,10 @@ fun DownloadsScreen(
                 }
                 item {
                     Text(
-                        "Lagu terunduh diputar dari file lokal, jadi tidak memakai kuota " +
-                            "dan tetap jalan saat offline. Lagu terkait sesudahnya " +
-                            "butuh internet; tanpa internet antrean unduhan tetap lanjut.",
+                        "Lagu terunduh diputar dari file lokal beserta liriknya, jadi " +
+                            "tidak memakai kuota dan tetap jalan saat offline. Unduhan " +
+                            "tetap jalan di latar belakang dan melanjutkan dari bagian " +
+                            "yang sudah terunduh bila koneksi putus.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),

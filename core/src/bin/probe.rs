@@ -228,5 +228,127 @@ fn main() {
             }
         }
     }
+
+    // 0.6.2: resume unduhan — unduh 67% ke .part, putus, lanjutkan
+    // dengan Range dari byte terakhir, file akhir harus utuh dan sama
+    // persis (hash) dengan unduhan penuh. Ini jalur yang dipakai
+    // aplikasi saat koneksi Bos putus di tengah unduhan.
+    println!("== resume download: {} ({})", first.video_id, first.title);
+    let resume_dir = std::env::temp_dir().join("wavelist-probe-resume");
+    std::fs::create_dir_all(&resume_dir).expect("mkdir probe resume");
+    let part_path = resume_dir.join(format!("{}.{}.part", first.video_id, ext));
+    let resumed_path = resume_dir.join(format!("{}.{}", first.video_id, ext));
+    let total = content_length.expect("content-length untuk resume");
+    let cut = total * 67 / 100;
+    let t0 = std::time::Instant::now();
+    {
+        use std::io::Write;
+        let mut resp = dl_client
+            .get(&info.url)
+            .header("User-Agent", &info.user_agent)
+            .header("Range", format!("bytes=0-{}", cut - 1))
+            .send()
+            .expect("request parsial");
+        assert!(resp.status().is_success(), "parsial: {}", resp.status());
+        let mut out = std::fs::File::create(&part_path).expect("create .part resume");
+        let mut buf = [0u8; 128 * 1024];
+        let mut got: u64 = 0;
+        loop {
+            let n = resp.read(&mut buf).expect("read parsial");
+            if n == 0 { break; }
+            out.write_all(&buf[..n]).expect("write parsial");
+            got += n as u64;
+        }
+        assert_eq!(got, cut, "byte parsial tidak sesuai");
+    }
+    let part_size = std::fs::metadata(&part_path).expect("meta .part").len();
+    {
+        use std::io::Write;
+        let mut resp = dl_client
+            .get(&info.url)
+            .header("User-Agent", &info.user_agent)
+            .header("Range", format!("bytes={part_size}-"))
+            .send()
+            .expect("request resume");
+        let st = resp.status();
+        let crange = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-")
+            .to_string();
+        println!("  resume dari {part_size} byte: status={st} content-range={crange}");
+        if st.as_u16() != 206 {
+            eprintln!("VERIFIKASI RESUME GAGAL: server tidak menjawab 206");
+            std::process::exit(9);
+        }
+        let mut out = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .expect("append .part");
+        let mut buf = [0u8; 128 * 1024];
+        loop {
+            let n = resp.read(&mut buf).expect("read resume");
+            if n == 0 { break; }
+            out.write_all(&buf[..n]).expect("write resume");
+        }
+    }
+    std::fs::rename(&part_path, &resumed_path).expect("rename resumed");
+    let resumed = std::fs::read(&resumed_path).expect("read resumed");
+    // Hash sederhana FNV-1a untuk membandingkan dengan unduhan penuh.
+    fn fnv(data: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in data {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    }
+    let full = std::fs::read(&final_path).expect("read full download");
+    println!(
+        "  resume selesai: {} byte (total {}), hash sama dengan unduhan penuh={}, waktu {:?}",
+        resumed.len(),
+        total,
+        fnv(&resumed) == fnv(&full),
+        t0.elapsed()
+    );
+    if resumed.len() as u64 != total || fnv(&resumed) != fnv(&full) {
+        eprintln!("VERIFIKASI RESUME GAGAL: file akhir tidak utuh/berbeda");
+        std::process::exit(9);
+    }
+
+    // 0.6.2: lirik ikut unduhan — simpan lirik ke file permanen per lagu
+    // (format JSON sama dengan DownloadLyricsStore di aplikasi), lalu
+    // baca kembali dari file saja (simulasi offline, tanpa jaringan).
+    println!("== lirik permanen unduhan: {} — {}", first.title, first.artist);
+    let lyrics_path = resume_dir.join(format!("{}.lyrics.json", first.video_id));
+    let lines_json: Vec<serde_json::Value> = lyr
+        .lines
+        .iter()
+        .map(|l| serde_json::json!({"startMs": l.start_ms, "text": l.text}))
+        .collect();
+    let doc = serde_json::json!({
+        "synced": lyr.synced,
+        "source": lyr.source,
+        "lines": lines_json,
+    });
+    std::fs::write(&lyrics_path, doc.to_string()).expect("tulis lirik permanen");
+    let read_back: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&lyrics_path).expect("baca lirik"))
+            .expect("parse lirik permanen");
+    let back_lines = read_back["lines"].as_array().expect("lines array");
+    println!(
+        "  lirik tersimpan: {} baris, synced={}, baris pertama dari file: [{} ms] {}",
+        back_lines.len(),
+        read_back["synced"],
+        back_lines[0]["startMs"],
+        back_lines[0]["text"].as_str().unwrap_or("-")
+    );
+    if back_lines.len() != lyr.lines.len()
+        || back_lines[0]["text"].as_str() != Some(lyr.lines[0].text.as_str())
+    {
+        eprintln!("VERIFIKASI LIRIK PERMANEN GAGAL");
+        std::process::exit(10);
+    }
     println!("PROBE OK");
 }
