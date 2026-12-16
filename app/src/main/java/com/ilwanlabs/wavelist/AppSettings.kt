@@ -1,0 +1,140 @@
+package com.ilwanlabs.wavelist
+
+import android.content.Context
+import android.os.SystemClock
+import com.ilwanlabs.wavelist.core.AudioQuality
+
+/**
+ * Kualitas stream (mode hemat kuota, Tahap 5). Berlaku untuk resolve
+ * berikutnya dan unduhan baru; lagu yang sudah terunduh tidak diubah.
+ */
+enum class StreamQuality(
+    val label: String,
+    val description: String,
+    val core: AudioQuality,
+) {
+    HIGH(
+        "Tinggi",
+        "Kualitas terbaik (~160 kbps). Perilaku bawaan WaveList.",
+        AudioQuality.HIGH,
+    ),
+    SAVER(
+        "Hemat",
+        "Sekitar 70 kbps — kuota kira-kira separuh, suara tetap jernih.",
+        AudioQuality.SAVER,
+    ),
+    ULTRA_SAVER(
+        "Sangat hemat",
+        "Sekitar 48 kbps — untuk jaringan/kuota paling ketat.",
+        AudioQuality.ULTRA_SAVER,
+    ),
+}
+
+/** Pengaturan equalizer yang disimpan persisten. */
+data class EqSettings(
+    val enabled: Boolean = false,
+    /** Indeks preset perangkat; -1 = manual (slider band). */
+    val presetIndex: Int = -1,
+    /** Level per band dalam miliBel, urutan band perangkat. */
+    val bandLevelsMb: List<Int> = emptyList(),
+    val bassEnabled: Boolean = false,
+    /** Kekuatan bass boost 0..1000 (skala BassBoost Android). */
+    val bassStrength: Int = 500,
+)
+
+/**
+ * Pengaturan aplikasi (SharedPreferences): kualitas stream + equalizer.
+ * Kecil dan dibaca sinkron saat service mulai, jadi bukan JSON file
+ * seperti playlist/unduhan.
+ */
+class SettingsStore(context: Context) {
+    private val prefs =
+        context.getSharedPreferences("wavelist_settings", Context.MODE_PRIVATE)
+
+    var quality: StreamQuality
+        get() = runCatching {
+            StreamQuality.valueOf(prefs.getString(KEY_QUALITY, null) ?: "")
+        }.getOrDefault(StreamQuality.HIGH)
+        set(value) {
+            prefs.edit().putString(KEY_QUALITY, value.name).apply()
+        }
+
+    fun loadEq(): EqSettings = EqSettings(
+        enabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
+        presetIndex = prefs.getInt(KEY_EQ_PRESET, -1),
+        bandLevelsMb = prefs.getString(KEY_EQ_BANDS, null)
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?: emptyList(),
+        bassEnabled = prefs.getBoolean(KEY_BASS_ENABLED, false),
+        bassStrength = prefs.getInt(KEY_BASS_STRENGTH, 500),
+    )
+
+    fun saveEq(eq: EqSettings) {
+        prefs.edit()
+            .putBoolean(KEY_EQ_ENABLED, eq.enabled)
+            .putInt(KEY_EQ_PRESET, eq.presetIndex)
+            .putString(KEY_EQ_BANDS, eq.bandLevelsMb.joinToString(","))
+            .putBoolean(KEY_BASS_ENABLED, eq.bassEnabled)
+            .putInt(KEY_BASS_STRENGTH, eq.bassStrength)
+            .apply()
+    }
+
+    private companion object {
+        const val KEY_QUALITY = "stream_quality"
+        const val KEY_EQ_ENABLED = "eq_enabled"
+        const val KEY_EQ_PRESET = "eq_preset"
+        const val KEY_EQ_BANDS = "eq_bands_mb"
+        const val KEY_BASS_ENABLED = "bass_enabled"
+        const val KEY_BASS_STRENGTH = "bass_strength"
+    }
+}
+
+/**
+ * Sleep timer (Tahap 5). Keadaan dipegang objek ini; yang mengeksekusi
+ * (hitung mundur, fade volume, pause) adalah PlaybackService, jadi
+ * timer tetap jalan walau UI ditutup — service foreground tetap hidup
+ * selama musik bunyi. UI dan service satu proses, jadi keadaan dibaca
+ * langsung tanpa IPC.
+ */
+object SleepTimer {
+    /** Waktu habis (elapsedRealtime); 0 = tidak ada timer berdurasi. */
+    @Volatile
+    var endAtElapsedMs: Long = 0L
+        private set
+
+    /** Berhenti di akhir lagu yang sedang diputar. */
+    @Volatile
+    var endOfTrack: Boolean = false
+        private set
+
+    val active: Boolean
+        get() = endOfTrack || endAtElapsedMs > SystemClock.elapsedRealtime()
+
+    fun remainingMs(): Long =
+        (endAtElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
+    fun armMinutes(minutes: Int) {
+        endOfTrack = false
+        endAtElapsedMs = SystemClock.elapsedRealtime() + minutes * 60_000L
+        PlaybackService.instance?.refreshSleepTimer()
+    }
+
+    fun armEndOfTrack() {
+        endAtElapsedMs = 0L
+        endOfTrack = true
+        PlaybackService.instance?.refreshSleepTimer()
+    }
+
+    fun cancel() {
+        endAtElapsedMs = 0L
+        endOfTrack = false
+        PlaybackService.instance?.refreshSleepTimer()
+    }
+
+    /** Dipanggil service saat timer benar-benar habis. */
+    fun clearFromService() {
+        endAtElapsedMs = 0L
+        endOfTrack = false
+    }
+}

@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -13,17 +16,37 @@ android {
         applicationId = "com.ilwanlabs.wavelist"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.0-tahap4"
+        versionCode = 8
+        versionName = "0.6.0-tahap5"
         ndk {
             abiFilters += "arm64-v8a"
         }
     }
 
+    // Signing rilis: keystore + kredensial di LUAR repo
+    // (~/wavelist-signing.properties di mesin build, mode 600).
+    // Tanpa file itu assembleRelease menghasilkan APK unsigned.
+    val signingPropsFile = File(System.getProperty("user.home"), "wavelist-signing.properties")
+    val signingProps = Properties().apply {
+        if (signingPropsFile.exists()) signingPropsFile.inputStream().use { load(it) }
+    }
+    signingConfigs {
+        if (signingPropsFile.exists()) {
+            create("release") {
+                storeFile = File(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
     compileOptions {
@@ -54,4 +77,5 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.profileinstaller)
 }

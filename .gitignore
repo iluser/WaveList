@@ -6,3 +6,8 @@ app/src/main/jniLibs/
 # binding Kotlin hasil generate UniFFI (dibuat ulang scripts/build-rust.sh)
 app/src/main/java/com/ilwanlabs/wavelist/core/
 *.apk
+
+# signing rilis tidak pernah masuk repo
+*.keystore
+*.jks
+wavelist-signing.properties

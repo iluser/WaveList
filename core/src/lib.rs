@@ -1,6 +1,7 @@
 //! Inti Rust WaveList.
 //! Tahap 1: klien InnerTube YouTube Music anonim (search + resolve stream),
 //! Tahap 2: + lagu terkait (radio RDAMVM endpoint next, anonim),
+//! Tahap 5: + pilihan kualitas stream (hemat kuota) di resolve,
 //! cache URL stream di memori. Tanpa login, tanpa DRM, tanpa token akun.
 //! Pola klien mengikuti pendekatan publik ekosistem InnerTube
 //! (WEB_REMIX untuk search; player VISIONOS utama, ANDROID_VR/IOS cadangan),
@@ -47,6 +48,34 @@ pub struct StreamInfo {
     pub client_name: String,
     /// User-Agent klien asal; dipasang Kotlin di DataSource ExoPlayer.
     pub user_agent: String,
+}
+
+/// Kualitas stream (mode hemat kuota). Target bitrate pendekatan:
+/// High = format audio terbaik yang tersedia (~160 kbps Opus),
+/// Saver ~70 kbps, UltraSaver ~48 kbps. Inti memilih format ber-URL
+/// langsung terdekat di bawah/di sekitar target dari yang tersedia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AudioQuality {
+    High,
+    Saver,
+    UltraSaver,
+}
+
+impl AudioQuality {
+    fn target_bitrate(self) -> Option<i64> {
+        match self {
+            AudioQuality::High => None,
+            AudioQuality::Saver => Some(70_000),
+            AudioQuality::UltraSaver => Some(48_000),
+        }
+    }
+    fn cache_tag(self) -> &'static str {
+        match self {
+            AudioQuality::High => "high",
+            AudioQuality::Saver => "saver",
+            AudioQuality::UltraSaver => "ultra",
+        }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -853,7 +882,7 @@ fn stream_cache() -> &'static Mutex<HashMap<String, CachedStream>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn pick_best_audio(resp: &Value, profile: &ClientProfile) -> Option<StreamInfo> {
+fn pick_audio(resp: &Value, profile: &ClientProfile, quality: AudioQuality) -> Option<StreamInfo> {
     let formats = resp
         .pointer("/streamingData/adaptiveFormats")?
         .as_array()?;
@@ -865,7 +894,8 @@ fn pick_best_audio(resp: &Value, profile: &ClientProfile) -> Option<StreamInfo> 
             resp.pointer("/streamingData/expiresInSeconds")
                 .and_then(|v| v.as_i64())
         });
-    formats
+    let bitrate_of = |f: &Value| f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0);
+    let candidates: Vec<&Value> = formats
         .iter()
         .filter(|f| {
             f.get("mimeType")
@@ -875,8 +905,26 @@ fn pick_best_audio(resp: &Value, profile: &ClientProfile) -> Option<StreamInfo> 
         })
         // Hanya URL langsung; format signatureCipher tidak disentuh.
         .filter(|f| f.get("url").and_then(|u| u.as_str()).is_some())
-        .max_by_key(|f| f.get("bitrate").and_then(|b| b.as_i64()).unwrap_or(0))
-        .map(|f| StreamInfo {
+        .collect();
+    let chosen = match quality.target_bitrate() {
+        // Tinggi: perilaku lama, bitrate terbesar.
+        None => candidates.iter().max_by_key(|f| bitrate_of(f)).copied(),
+        Some(target) => {
+            // Format terdekat di sekitar target: yang terbesar tapi tidak
+            // melewati target +25% (mis. Saver 70k menerima itag 250 ~70k,
+            // menolak 140 ~128k). Bila semua di atas itu (klien hanya
+            // memberi format besar), ambil yang terkecil yang ada —
+            // tetap yang paling hemat dari pilihan yang tersedia.
+            let cap = target * 5 / 4;
+            candidates
+                .iter()
+                .filter(|f| bitrate_of(f) <= cap)
+                .max_by_key(|f| bitrate_of(f))
+                .or_else(|| candidates.iter().min_by_key(|f| bitrate_of(f)))
+                .copied()
+        }
+    };
+    chosen.map(|f| StreamInfo {
             url: f["url"].as_str().unwrap_or_default().to_string(),
             itag: f.get("itag").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
             mime_type: f
@@ -886,12 +934,12 @@ fn pick_best_audio(resp: &Value, profile: &ClientProfile) -> Option<StreamInfo> 
                 .to_string(),
             bitrate: f.get("bitrate").and_then(|v| v.as_i64()).unwrap_or(0),
             expires_in_seconds: expires,
-            client_name: profile.name.to_string(),
-            user_agent: profile.user_agent.to_string(),
-        })
+        client_name: profile.name.to_string(),
+        user_agent: profile.user_agent.to_string(),
+    })
 }
 
-fn resolve_with(p: &ClientProfile, video_id: &str) -> CoreResult<StreamInfo> {
+fn resolve_with(p: &ClientProfile, video_id: &str, quality: AudioQuality) -> CoreResult<StreamInfo> {
     let resp = post_innertube(
         PLAYER_URL,
         p,
@@ -915,7 +963,7 @@ fn resolve_with(p: &ClientProfile, video_id: &str) -> CoreResult<StreamInfo> {
             p.name
         )));
     }
-    pick_best_audio(&resp, p).ok_or_else(|| {
+    pick_audio(&resp, p, quality).ok_or_else(|| {
         CoreError::NoStream(format!(
             "{}: playability OK tapi tidak ada format audio ber-URL langsung",
             p.name
@@ -923,9 +971,16 @@ fn resolve_with(p: &ClientProfile, video_id: &str) -> CoreResult<StreamInfo> {
     })
 }
 
-fn resolve_impl(video_id: &str, exclude_client: Option<&str>) -> CoreResult<StreamInfo> {
+fn resolve_impl(
+    video_id: &str,
+    exclude_client: Option<&str>,
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    // Cache per kualitas: URL hemat tidak boleh disajikan untuk mode
+    // tinggi dan sebaliknya.
+    let cache_key = format!("{}|{}", video_id, quality.cache_tag());
     if let Ok(cache) = stream_cache().lock() {
-        if let Some(hit) = cache.get(video_id) {
+        if let Some(hit) = cache.get(&cache_key) {
             // URL dari klien yang dikecualikan (terbukti 403 di player)
             // tidak boleh disajikan lagi dari cache.
             if hit.valid_until > Instant::now()
@@ -943,7 +998,7 @@ fn resolve_impl(video_id: &str, exclude_client: Option<&str>) -> CoreResult<Stre
         if Some(profile.name) == exclude_client {
             continue;
         }
-        match resolve_with(profile, video_id) {
+        match resolve_with(profile, video_id, quality) {
             Ok(found) => {
                 info = Some(found);
                 break;
@@ -960,7 +1015,7 @@ fn resolve_impl(video_id: &str, exclude_client: Option<&str>) -> CoreResult<Stre
         .unwrap_or(3600);
     if let Ok(mut cache) = stream_cache().lock() {
         cache.insert(
-            video_id.to_string(),
+            cache_key,
             CachedStream {
                 info: info.clone(),
                 valid_until: Instant::now() + Duration::from_secs(ttl),
@@ -1025,7 +1080,17 @@ pub fn lyrics(
 /// Hasil di-cache di memori sampai mendekati expiry.
 #[uniffi::export]
 pub fn resolve_stream(video_id: String) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), None)
+    resolve_impl(video_id.trim(), None, AudioQuality::High)
+}
+
+/// Seperti resolve_stream, tapi memilih format sesuai kualitas
+/// (mode hemat kuota). Blocking — thread IO.
+#[uniffi::export]
+pub fn resolve_stream_quality(
+    video_id: String,
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    resolve_impl(video_id.trim(), None, quality)
 }
 
 /// Seperti resolve_stream, tapi melewati satu klien (yang URL-nya terbukti
@@ -1035,7 +1100,17 @@ pub fn resolve_stream_excluding(
     video_id: String,
     excluded_client: String,
 ) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), Some(excluded_client.trim()))
+    resolve_impl(video_id.trim(), Some(excluded_client.trim()), AudioQuality::High)
+}
+
+/// Seperti resolve_stream_excluding, dengan pilihan kualitas.
+#[uniffi::export]
+pub fn resolve_stream_excluding_quality(
+    video_id: String,
+    excluded_client: String,
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    resolve_impl(video_id.trim(), Some(excluded_client.trim()), quality)
 }
 
 /// Buang URL stream ter-cache untuk videoId (mis. sesudah player kena 403,
@@ -1043,7 +1118,8 @@ pub fn resolve_stream_excluding(
 #[uniffi::export]
 pub fn invalidate_stream(video_id: String) {
     if let Ok(mut cache) = stream_cache().lock() {
-        cache.remove(video_id.trim());
+        let prefix = format!("{}|", video_id.trim());
+        cache.retain(|key, _| !key.starts_with(&prefix));
     }
 }
 
@@ -1174,10 +1250,36 @@ mod tests {
             {"itag": 999, "mimeType": "audio/webm", "bitrate": 999999, "signatureCipher": "s=abc"},
             {"itag": 137, "mimeType": "video/mp4", "bitrate": 4000000, "url": "https://x/137"}
         ]}});
-        let best = pick_best_audio(&resp, &VISIONOS).expect("ada stream");
+        let best = pick_audio(&resp, &VISIONOS, AudioQuality::High).expect("ada stream");
         assert_eq!(best.itag, 251);
         assert_eq!(best.expires_in_seconds, Some(21540));
         assert_eq!(best.client_name, "VISIONOS");
         assert!(best.user_agent.contains("visionos"));
+    }
+
+    #[test]
+    fn pick_audio_quality_modes() {
+        // Set format khas VISIONOS: 249 ~50k, 250 ~70k, 251 ~160k Opus,
+        // 139 ~48k + 140 ~128k AAC.
+        let resp = json!({"streamingData": {"expiresInSeconds": "21540", "adaptiveFormats": [
+            {"itag": 249, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 49634, "url": "https://x/249"},
+            {"itag": 250, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 70057, "url": "https://x/250"},
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48190, "url": "https://x/139"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 131099, "url": "https://x/140"}
+        ]}});
+        let high = pick_audio(&resp, &VISIONOS, AudioQuality::High).unwrap();
+        assert_eq!(high.itag, 251);
+        let saver = pick_audio(&resp, &VISIONOS, AudioQuality::Saver).unwrap();
+        assert_eq!(saver.itag, 250);
+        let ultra = pick_audio(&resp, &VISIONOS, AudioQuality::UltraSaver).unwrap();
+        assert_eq!(ultra.itag, 249);
+        // Klien yang hanya memberi format besar: hemat = yang terkecil ada.
+        let big_only = json!({"streamingData": {"adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 140, "mimeType": "audio/mp4", "bitrate": 131099, "url": "https://x/140"}
+        ]}});
+        let saver_big = pick_audio(&big_only, &VISIONOS, AudioQuality::Saver).unwrap();
+        assert_eq!(saver_big.itag, 140);
     }
 }

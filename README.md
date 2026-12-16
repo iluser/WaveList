@@ -10,7 +10,8 @@ WaveList searches and streams music, builds an endless queue of related songs
 while you listen, and keeps your playlists on-device — no account required.
 The interface follows familiar streaming-app patterns (search, playlists,
 liked songs, queue, shuffle, repeat, offline downloads, synced lyrics,
-and a home screen with listening history), while the networking and
+a home screen with listening history, a home-screen widget, equalizer,
+sleep timer, Android Auto, and a data-saver mode), while the networking and
 parsing work lives in a native Rust library so the UI stays responsive.
 
 The logo — three waveform bars flowing into a play triangle on a deep
@@ -18,8 +19,8 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.5.0`). Android only, `arm64-v8a` only.
-> Debug builds; no signed release yet.
+> **Status:** early development (`0.6.0`). Android only, `arm64-v8a` only.
+> Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
 
@@ -40,7 +41,7 @@ and inside the app.
 
 - Search songs with debounced auto-search; tap a result to play instantly.
 - Background playback with media notification, lock-screen controls, and
-  headset/Bluetooth support via a Media3 `MediaSessionService`.
+  headset/Bluetooth support via a Media3 `MediaLibraryService`.
 - Seek, next/previous, shuffle, and repeat (off / all / one).
 - Next-track prefetching so skipping feels instant, with a playback buffer
   tuned for unstable networks.
@@ -113,12 +114,37 @@ and inside the app.
   max 200 entries, consecutive duplicates merged) and can be cleared from
   Home. Only tracks that actually started playing are recorded.
 
+**Widget, sleep timer, equalizer, Android Auto, data saver**
+
+- A resizable **home-screen widget** (artwork, title/artist,
+  previous/play-pause/next; tap opens the app). It follows playback state
+  from the service and shows the logo with a "tap to play" prompt when
+  nothing has played yet.
+- **Sleep timer** in the player and Settings: 5/10/15/30/45/60 minutes or
+  end of the current track, with a live countdown and a short volume fade
+  before pausing. The service executes it, so it keeps working with the
+  UI closed.
+- **Equalizer** on the player's audio session: device presets, manual
+  per-band sliders, and bass boost. Settings persist and are re-applied
+  when the service starts; devices without an equalizer get an honest
+  message instead of a broken screen.
+- **Android Auto**: WaveList declares itself as a media app and exposes a
+  browse tree (Recently played / Liked Songs / Playlists / Downloads)
+  through `MediaLibraryService`. Selecting a track resolves it (local
+  download when available) plus the next few tracks from the same list,
+  so next works in the car. Voice search is not implemented.
+- **Data-saver quality** in Settings: High (best format, ~160 kbps),
+  Saver (~70 kbps), or Ultra saver (~48 kbps). The Rust core picks the
+  direct-URL audio format closest to the target; the choice applies to
+  the next resolve and to new downloads, never to existing download files.
+
 **Interface**
 
 - Dark Material 3 UI (Jetpack Compose), bottom navigation
-  (**Home | Search | Playlists | Downloads**), mini-player, and a full
+  (**Home | Search | Playlists | Downloads**), mini-player, a full
   player screen with artwork, progress, queue/lyrics tabs,
-  shuffle/repeat, like, and add-to-playlist.
+  shuffle/repeat, like, add-to-playlist, and sleep timer, plus a
+  **Settings** screen (stream quality, equalizer, sleep timer).
 - Thumbnails are requested at exactly their display size to save bandwidth
   and memory.
 
@@ -178,17 +204,21 @@ flowchart LR
 │       ├── AndroidManifest.xml
 │       ├── java/com/ilwanlabs/wavelist/
 │       │   ├── MainActivity.kt     UI (Home/Search/Playlists/Downloads/
-│       │   │                       Player/Lyrics), queue logic, MediaController
-│       │   ├── PlaybackService.kt  MediaSessionService owning ExoPlayer
+│       │   │                       Player/Lyrics/Settings), queue logic
+│       │   ├── PlaybackService.kt  MediaLibraryService: ExoPlayer, Android
+│       │   │                       Auto browse, EQ, sleep timer, widget
+│       │   ├── AppSettings.kt      Stream quality + EQ settings, sleep state
+│       │   ├── WaveListWidget.kt   Home-screen widget (RemoteViews)
 │       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
 │       │   ├── HistoryStore.kt     Persistent listening history (JSON)
 │       │   ├── LyricsCache.kt      On-disk lyrics cache (JSON, LRU)
-│       │   ├── DownloadStore.kt    Offline downloads + metadata
-│       │   ├── MetadataCache.kt    Search/related metadata cache
 │       │   ├── DownloadStore.kt    Offline downloads (files + JSON metadata)
 │       │   ├── MetadataCache.kt    Bounded search/related metadata cache
 │       │   └── core/               UniFFI-generated Kotlin bindings
 │       │                           (generated at build time, not in Git)
+│       ├── res/                    Widget layout/drawables, Android Auto
+│       │                           declaration, adaptive icon
+│       ├── baselineProfiles/       Hand-written Baseline Profile rules
 │       └── jniLibs/arm64-v8a/      libwavelist_core.so
 │                                   (generated at build time, not in Git)
 ├── core/                       Rust crate `wavelist-core`
@@ -203,7 +233,8 @@ flowchart LR
 ├── gradle/libs.versions.toml   Pinned dependency versions
 └── scripts/
     ├── build-rust.sh           Test → bindgen → cross-compile .so
-    └── build.sh                Full build: Rust + assembleDebug
+    ├── build.sh                Full build: Rust + assembleDebug
+    └── build-release.sh        Debug + signed release (R8)
 ```
 
 ## Core API
@@ -218,6 +249,8 @@ block** and must be made from an IO dispatcher/thread.
 | `lyrics(videoId, title, artist, durationSeconds)` | Synced lyrics from LRCLIB (matched by title/artist/duration), else plain lyrics from YouTube Music, else plain LRCLIB. Errors when unavailable. |
 | `resolveStream(videoId)` | Resolve the best direct audio stream URL. Cached in memory until shortly before expiry. |
 | `resolveStreamExcluding(videoId, client)` | Like `resolveStream`, but skips one InnerTube client — used to retry after an HTTP 403 from the player. |
+| `resolveStreamQuality(videoId, quality)` | Like `resolveStream`, but picks the format closest to the quality target (`HIGH` best, `SAVER` ~70 kbps, `ULTRA_SAVER` ~48 kbps). Cached per quality. |
+| `resolveStreamExcludingQuality(videoId, client, quality)` | Quality-aware variant of `resolveStreamExcluding`. |
 | `invalidateStream(videoId)` | Drop a cached stream URL so a bad one is never reused. |
 | `coreVersion()` | Rust crate version. |
 
@@ -245,6 +278,8 @@ data class StreamInfo(
 ```
 
 ```kotlin
+enum class AudioQuality { HIGH, SAVER, ULTRA_SAVER }
+
 data class LyricLine(val startMs: Long, val text: String) // startMs = -1 when plain
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String)
 ```
@@ -276,7 +311,12 @@ failure.
    sourced from Musixmatch — verified experimentally), so synced lines
    come from LRCLIB's public API with duration-aware matching; the
    InnerTube plain text is the fallback.
-6. **Queue management** lives in the UI layer: a window of
+6. **Stream quality** (data saver) is chosen in the core: `HIGH` takes the
+   highest-bitrate direct format; `SAVER`/`ULTRA_SAVER` take the largest
+   format at or below target +25% (~70/~48 kbps), or the smallest
+   available when a client only offers large formats. URLs are cached per
+   quality, so switching modes never serves the wrong rendition.
+7. **Queue management** lives in the UI layer: a window of
    previous/current/next media items is materialized in the player and
    expanded as tracks change, while the full logical queue (context +
    related tail) is kept as data. The next track is prefetched and the
@@ -318,6 +358,37 @@ cd WaveList
 UniFFI Kotlin binding generation → `cargo-ndk` cross-compile for
 `arm64-v8a` → `assembleDebug`.
 
+### Release build
+
+```bash
+./scripts/build-release.sh
+# APKs: app/build/outputs/apk/debug/app-debug.apk
+#       app/build/outputs/apk/release/app-release.apk
+```
+
+The release build uses R8 minification + resource shrinking and a
+hand-written Baseline Profile (`app/src/main/baselineProfiles/`, installed
+via ProfileInstaller). UniFFI/JNA keep rules in `app/proguard-rules.pro`
+are deliberately conservative — the generated bindings are reached via
+reflection/JNI and must not be obfuscated.
+
+Signing credentials live **outside the repository**: create
+`~/wavelist-signing.properties` (mode `600`) on the build machine pointing
+at your keystore:
+
+```properties
+storeFile=/home/you/wavelist-release.keystore
+storePassword=…
+keyAlias=wavelist
+keyPassword=…
+```
+
+Without that file, `assembleRelease` produces an unsigned APK. **Back up
+the keystore**: losing it means future releases cannot upgrade the
+installed app in place. Note that a release-signed APK also cannot
+install over a debug-signed one (different certificate) — uninstall the
+debug build first, which removes its on-device playlists/downloads.
+
 > **Note:** `gradle/wrapper/gradle-wrapper.jar` is a binary file and may be
 > absent from some source snapshots. If `./gradlew` fails to start,
 > regenerate the wrapper once with a local Gradle install:
@@ -355,7 +426,9 @@ service: search → resolve → read the full stream the way ExoPlayer would
 (open-ended `Range` request, read to EOF, must exceed 1 MiB) → fetch
 related songs → download the track exactly like the app does (full GET
 with the resolved User-Agent, `.part` file, size verified against
-`Content-Length`, valid WebM/M4A header).
+`Content-Length`, valid WebM/M4A header) → lyrics → the itag/bitrate
+chosen per stream-quality mode, with the saver renditions read back
+ExoPlayer-style.
 
 ```bash
 cd core
@@ -424,8 +497,8 @@ playback survives poor networks.
 - [x] Related-songs queue / endless radio, shuffle, repeat, prefetch
 - [x] Offline downloads and a smarter metadata/artwork cache
 - [x] Synced lyrics, home/recommendations, listening history, app logo
-- [ ] Widget, equalizer, sleep timer, Android Auto, data-saver mode
-- [ ] Signed release build (R8, Baseline Profile)
+- [x] Widget, equalizer, sleep timer, Android Auto, data-saver mode
+- [x] Signed release build (R8, Baseline Profile)
 
 ## Disclaimer
 

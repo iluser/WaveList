@@ -43,7 +43,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,8 +99,8 @@ import com.ilwanlabs.wavelist.core.coreVersion
 import com.ilwanlabs.wavelist.core.invalidateStream
 import com.ilwanlabs.wavelist.core.lyrics as fetchLyrics
 import com.ilwanlabs.wavelist.core.relatedSongs
-import com.ilwanlabs.wavelist.core.resolveStream
-import com.ilwanlabs.wavelist.core.resolveStreamExcluding
+import com.ilwanlabs.wavelist.core.resolveStreamExcludingQuality
+import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import com.ilwanlabs.wavelist.core.searchSongs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -164,6 +166,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
+    Moon, Gear, Sliders,
 }
 
 @Composable
@@ -306,6 +309,41 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                 drawLine(tint, Offset(w * 0.58f, h * 0.52f), Offset(w * 0.88f, h * 0.52f), sw, StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.58f, h * 0.74f), Offset(w * 0.78f, h * 0.74f), sw, StrokeCap.Round)
             }
+            Glyph.Moon -> {
+                // Bulan sabit: lingkaran besar dipotong lingkaran offset
+                // (path even-odd sederhana lewat dua busur).
+                drawPath(Path().apply {
+                    moveTo(w * 0.72f, h * 0.14f)
+                    cubicTo(w * 0.42f, h * 0.2f, w * 0.24f, h * 0.42f, w * 0.24f, h * 0.56f)
+                    cubicTo(w * 0.24f, h * 0.74f, w * 0.4f, h * 0.86f, w * 0.62f, h * 0.88f)
+                    cubicTo(w * 0.48f, h * 0.78f, w * 0.4f, h * 0.66f, w * 0.42f, h * 0.5f)
+                    cubicTo(w * 0.44f, h * 0.32f, w * 0.56f, h * 0.2f, w * 0.72f, h * 0.14f)
+                    close()
+                }, tint)
+            }
+            Glyph.Gear -> {
+                val sw = w * 0.11f
+                drawCircle(tint, radius = w * 0.16f, center = Offset(w * 0.5f, h * 0.5f),
+                    style = Stroke(width = sw))
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    drawLine(
+                        tint,
+                        Offset(w * (0.5f + 0.26f * kotlin.math.cos(a).toFloat()),
+                            h * (0.5f + 0.26f * kotlin.math.sin(a).toFloat())),
+                        Offset(w * (0.5f + 0.38f * kotlin.math.cos(a).toFloat()),
+                            h * (0.5f + 0.38f * kotlin.math.sin(a).toFloat())),
+                        sw, StrokeCap.Round,
+                    )
+                }
+            }
+            Glyph.Sliders -> {
+                val sw = w * 0.1f
+                for ((y, x) in listOf(0.28f to 0.62f, 0.5f to 0.34f, 0.72f to 0.7f)) {
+                    drawLine(tint, Offset(w * 0.16f, h * y), Offset(w * 0.84f, h * y), sw, StrokeCap.Round)
+                    drawCircle(tint, radius = w * 0.11f, center = Offset(w * x, h * y))
+                }
+            }
             Glyph.List -> {
                 val sw = w * 0.11f
                 for (y in listOf(0.28f, 0.5f, 0.72f)) {
@@ -388,6 +426,7 @@ suspend fun mediaItemFor(
     song: Song,
     excludeClient: String? = null,
     localFile: File? = null,
+    quality: StreamQuality = StreamQuality.HIGH,
 ): Pair<MediaItem, StreamInfo?> {
     if (localFile != null && localFile.exists() && localFile.length() > 0) {
         val item = MediaItem.Builder()
@@ -405,8 +444,8 @@ suspend fun mediaItemFor(
         return item to null
     }
     val stream = withContext(Dispatchers.IO) {
-        if (excludeClient == null) resolveStream(song.videoId)
-        else resolveStreamExcluding(song.videoId, excludeClient)
+        if (excludeClient == null) resolveStreamQuality(song.videoId, quality.core)
+        else resolveStreamExcludingQuality(song.videoId, excludeClient, quality.core)
     }
     val item = MediaItem.Builder()
         .setMediaId(song.videoId)
@@ -453,6 +492,28 @@ fun WaveListApp() {
     val metadataCache = remember { MetadataCache(context) }
     val historyStore = remember { HistoryStore(context) }
     val lyricsCache = remember { LyricsCache(context) }
+    val settingsStore = remember { SettingsStore(context) }
+    var streamQuality by remember { mutableStateOf(settingsStore.quality) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    // Denyut 1 detik untuk label hitung mundur sleep timer.
+    var sleepNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            sleepNowMs = System.currentTimeMillis()
+            delay(1_000)
+        }
+    }
+    val sleepActive = SleepTimer.active
+    val sleepLabel = when {
+        SleepTimer.endOfTrack -> "akhir lagu"
+        sleepActive -> {
+            val totalSec = (SleepTimer.remainingMs() + 999) / 1000
+            if (totalSec >= 3600) "%d:%02d:%02d".format(totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
+            else "%d:%02d".format(totalSec / 60, totalSec % 60)
+        }
+        else -> null
+    }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var tab by remember { mutableIntStateOf(0) } // 0 Beranda, 1 Cari, 2 Playlist, 3 Unduhan
@@ -601,7 +662,7 @@ fun WaveListApp() {
                     }
                     downloadStates[song.videoId] = DownloadState.Downloading(null)
                     try {
-                        val record = downloadSong(song, downloadStore.downloadsDir) { pct ->
+                        val record = downloadSong(song, downloadStore.downloadsDir, streamQuality) { pct ->
                             scope.launch {
                                 if (downloadStates[song.videoId] is DownloadState.Downloading) {
                                     downloadStates[song.videoId] =
@@ -711,7 +772,7 @@ fun WaveListApp() {
             runCatching {
                 if (needPrev && wantPrev != null) {
                     val song = queue.getOrNull(wantPrev)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
                     if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && wantPrev !in windowIndices) {
                         c.addMediaItem(0, item)
@@ -720,7 +781,7 @@ fun WaveListApp() {
                 }
                 if (needNext && wantNext != null) {
                     val song = queue.getOrNull(wantNext)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
                     if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && plannedNext == wantNext &&
                         wantNext !in windowIndices
@@ -737,7 +798,7 @@ fun WaveListApp() {
             val afterSong = after?.let { queue.getOrNull(it)?.song }
             // Lagu terunduh tidak perlu dipanaskan resolve-nya (hemat kuota).
             if (gen == generation && afterSong != null && localFileFor(afterSong) == null) {
-                runCatching { withContext(Dispatchers.IO) { resolveStream(afterSong.videoId) } }
+                runCatching { withContext(Dispatchers.IO) { resolveStreamQuality(afterSong.videoId, streamQuality.core) } }
             }
         }
     }
@@ -800,7 +861,7 @@ fun WaveListApp() {
         playerError = null
         scope.launch {
             try {
-                val (item, info) = mediaItemFor(song, localFile = localFileFor(song))
+                val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
                 if (info != null) streamClientByVideo[song.videoId] = info.clientName
                 else streamClientByVideo.remove(song.videoId)
                 if (gen != generation) return@launch
@@ -982,7 +1043,7 @@ fun WaveListApp() {
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) { invalidateStream(song.videoId) }
-                            val (item, info) = mediaItemFor(song, excludeClient = failedClient)
+                            val (item, info) = mediaItemFor(song, excludeClient = failedClient, quality = streamQuality)
                             if (gen != generation) return@launch
                             if (info != null) {
                                 streamClientByVideo[song.videoId] = info.clientName
@@ -1128,6 +1189,7 @@ fun WaveListApp() {
     }
 
     BackHandler(enabled = showPlayer) { showPlayer = false }
+    BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
         selectedPlaylistId = null
     }
@@ -1139,12 +1201,35 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }} · Tahap 4",
+                            "inti Rust v${remember { coreVersion() }} · Tahap 5",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                }
+                },
+                actions = {
+                    if (sleepLabel != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.clickable { showSleepDialog = true }
+                                .padding(end = 4.dp),
+                        ) {
+                            GlyphIcon(
+                                Glyph.Moon, Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                sleepLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    IconButton(onClick = { showSettings = true }) {
+                        GlyphIcon(Glyph.Gear, Modifier.size(24.dp))
+                    }
+                },
             )
         },
         bottomBar = {
@@ -1404,9 +1489,47 @@ fun WaveListApp() {
                     lyrics = currentLyrics,
                     lyricsLoading = lyricsLoading,
                     lyricsError = lyricsError,
+                    sleepLabel = sleepLabel,
+                    onSleepTimer = { showSleepDialog = true },
+                    onOpenSettings = { showSettings = true },
+                )
+            }
+            if (showSettings) {
+                SettingsScreen(
+                    quality = streamQuality,
+                    onQualityChange = { quality ->
+                        streamQuality = quality
+                        settingsStore.quality = quality
+                        toast = "Kualitas stream: ${quality.label} (berlaku lagu berikutnya)"
+                    },
+                    sleepLabel = sleepLabel,
+                    onSleepTimer = { showSleepDialog = true },
+                    onClose = { showSettings = false },
                 )
             }
         }
+    }
+
+    if (showSleepDialog) {
+        SleepTimerDialog(
+            activeLabel = sleepLabel,
+            onDismiss = { showSleepDialog = false },
+            onPickMinutes = { minutes ->
+                SleepTimer.armMinutes(minutes)
+                showSleepDialog = false
+                toast = "Sleep timer $minutes menit — musik berhenti sendiri"
+            },
+            onPickEndOfTrack = {
+                SleepTimer.armEndOfTrack()
+                showSleepDialog = false
+                toast = "Sleep timer: berhenti di akhir lagu ini"
+            },
+            onCancelTimer = {
+                SleepTimer.cancel()
+                showSleepDialog = false
+                toast = "Sleep timer dibatalkan"
+            },
+        )
     }
 
     // --- Dialog -------------------------------------------------------------
@@ -2276,6 +2399,9 @@ fun PlayerScreen(
     lyrics: Lyrics? = null,
     lyricsLoading: Boolean = false,
     lyricsError: String? = null,
+    sleepLabel: String? = null,
+    onSleepTimer: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -2309,7 +2435,7 @@ fun PlayerScreen(
                         IconButton(onClick = onClose) {
                             GlyphIcon(Glyph.Back, Modifier.size(26.dp))
                         }
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("Sedang diputar",
                                 style = MaterialTheme.typography.titleMedium)
                             if (queueLabel.isNotBlank()) {
@@ -2320,6 +2446,22 @@ fun PlayerScreen(
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                        if (sleepLabel != null) {
+                            Text(
+                                sleepLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = primary,
+                            )
+                        }
+                        IconButton(onClick = onSleepTimer) {
+                            GlyphIcon(
+                                Glyph.Moon, Modifier.size(24.dp),
+                                tint = if (sleepLabel != null) primary else muted,
+                            )
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            GlyphIcon(Glyph.Sliders, Modifier.size(24.dp), tint = muted)
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -2800,5 +2942,393 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pengaturan + sleep timer (Tahap 5)
+// ---------------------------------------------------------------------------
+
+@Composable
+fun SleepTimerDialog(
+    activeLabel: String?,
+    onDismiss: () -> Unit,
+    onPickMinutes: (Int) -> Unit,
+    onPickEndOfTrack: () -> Unit,
+    onCancelTimer: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                if (activeLabel != null) {
+                    Text(
+                        "Aktif: berhenti dalam $activeLabel. Pilih lagi untuk mengganti.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                } else {
+                    Text(
+                        "Musik memudar lalu berhenti sendiri. Timer tetap jalan " +
+                            "walau aplikasi ditutup.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                for (minutes in listOf(5, 10, 15, 30, 45, 60)) {
+                    TextButton(
+                        onClick = { onPickMinutes(minutes) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("$minutes menit", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                TextButton(
+                    onClick = onPickEndOfTrack,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Akhir lagu ini", modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            if (activeLabel != null) {
+                TextButton(onClick = onCancelTimer) {
+                    Text("Batalkan timer", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
+        },
+    )
+}
+
+private fun fmtFreqHz(hz: Int): String =
+    if (hz >= 1000) {
+        val khz = hz / 1000.0
+        if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else "%.1f kHz".format(khz)
+    } else "$hz Hz"
+
+/**
+ * Layar Pengaturan: kualitas stream (hemat kuota), equalizer + bass
+ * boost perangkat, sleep timer. EQ diterapkan langsung ke audio
+ * session player lewat PlaybackService dan disimpan persisten.
+ */
+@Composable
+fun SettingsScreen(
+    quality: StreamQuality,
+    onQualityChange: (StreamQuality) -> Unit,
+    sleepLabel: String?,
+    onSleepTimer: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val settingsStore = remember { SettingsStore(context) }
+    var eq by remember { mutableStateOf(settingsStore.loadEq()) }
+    var eqInfo by remember { mutableStateOf<EqInfo?>(null) }
+    var eqChecked by remember { mutableStateOf(false) }
+    // Service bisa belum hidup sesaat sesudah aplikasi dibuka.
+    LaunchedEffect(Unit) {
+        repeat(12) {
+            val info = PlaybackService.instance?.eqInfo()
+            if (info != null) {
+                eqInfo = info
+                eqChecked = true
+                return@LaunchedEffect
+            }
+            delay(400)
+        }
+        eqChecked = true
+    }
+    fun updateEq(new: EqSettings) {
+        eq = new
+        val service = PlaybackService.instance
+        if (service != null) service.applyEqSettings(new)
+        else settingsStore.saveEq(new)
+    }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val primary = MaterialTheme.colorScheme.primary
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        GlyphIcon(Glyph.Back, Modifier.size(26.dp))
+                    }
+                    Column {
+                        Text(
+                            "Pengaturan",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "WaveList · inti Rust v${remember { coreVersion() }}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                }
+            }
+
+            item {
+                SettingsHeader("Kualitas stream", "Mode hemat kuota untuk putar + unduhan baru")
+                for (option in StreamQuality.entries) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { onQualityChange(option) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = quality == option,
+                            onClick = { onQualityChange(option) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(option.label, fontWeight = FontWeight.Bold)
+                            Text(
+                                option.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Berlaku untuk lagu berikutnya dan unduhan baru. " +
+                        "Lagu yang sudah terunduh tidak berubah.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader("Sleep timer", "Berhenti sendiri sesudah durasi / akhir lagu")
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable(onClick = onSleepTimer)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(
+                        Glyph.Moon, Modifier.size(26.dp),
+                        tint = if (sleepLabel != null) primary else muted,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (sleepLabel != null) "Aktif — $sleepLabel lagi"
+                            else "Atur sleep timer",
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "5–60 menit atau akhir lagu ini, dengan fade volume.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                    Text("Pilih", color = primary, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader("Equalizer", "Preset + band manual + bass boost perangkat")
+                val info = eqInfo
+                when {
+                    info == null && !eqChecked -> Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Memeriksa equalizer perangkat…", color = muted)
+                    }
+                    info == null -> Text(
+                        "Perangkat ini tidak menyediakan equalizer untuk aplikasi, " +
+                            "atau pemutar belum siap. Putar lagu dulu lalu buka lagi " +
+                            "pengaturan ini.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = muted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Equalizer aktif", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "${info.bandFreqHz.size} band · " +
+                                        "${info.minLevelMb / 100} sampai +${info.maxLevelMb / 100} dB",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                )
+                            }
+                            Switch(
+                                checked = eq.enabled,
+                                onCheckedChange = { updateEq(eq.copy(enabled = it)) },
+                            )
+                        }
+                        if (info.presets.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(info.presets) { index, name ->
+                                    if (eq.presetIndex == index) {
+                                        Button(onClick = {}) { Text(name) }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = {
+                                                updateEq(
+                                                    eq.copy(enabled = true, presetIndex = index)
+                                                )
+                                            }
+                                        ) { Text(name) }
+                                    }
+                                }
+                            }
+                            if (eq.presetIndex >= 0) {
+                                Text(
+                                    "Preset \"${info.presets.getOrNull(eq.presetIndex) ?: ""}\" " +
+                                        "dipakai. Geser slider band untuk manual.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        }
+                        info.bandFreqHz.forEachIndexed { band, freq ->
+                            val level = eq.bandLevelsMb.getOrNull(band) ?: 0
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    fmtFreqHz(freq),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                    modifier = Modifier.width(64.dp),
+                                )
+                                Slider(
+                                    value = level.toFloat(),
+                                    onValueChange = { value ->
+                                        val levels = MutableList(info.bandFreqHz.size) { i ->
+                                            eq.bandLevelsMb.getOrNull(i) ?: 0
+                                        }
+                                        levels[band] = value.toInt()
+                                        // Manual: lepas preset, terapkan saat geser selesai
+                                        // (state lokal dulu supaya slider mulus).
+                                        eq = eq.copy(
+                                            enabled = true,
+                                            presetIndex = -1,
+                                            bandLevelsMb = levels,
+                                        )
+                                    },
+                                    onValueChangeFinished = { updateEq(eq) },
+                                    valueRange = info.minLevelMb.toFloat()..info.maxLevelMb.toFloat(),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    "%+d dB".format(level / 100),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                    modifier = Modifier.width(52.dp),
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Bass boost", fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Menebalkan frekuensi rendah.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = muted,
+                                )
+                            }
+                            Switch(
+                                checked = eq.bassEnabled,
+                                onCheckedChange = { updateEq(eq.copy(bassEnabled = it)) },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Kekuatan",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                                modifier = Modifier.width(64.dp),
+                            )
+                            Slider(
+                                value = eq.bassStrength.toFloat(),
+                                onValueChange = { value ->
+                                    eq = eq.copy(
+                                        bassEnabled = true,
+                                        bassStrength = value.toInt(),
+                                    )
+                                },
+                                onValueChangeFinished = { updateEq(eq) },
+                                valueRange = 0f..1000f,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${eq.bassStrength / 10}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                                modifier = Modifier.width(52.dp),
+                            )
+                        }
+                        Text(
+                            "Pengaturan EQ tersimpan dan diterapkan lagi setiap " +
+                                "WaveList mulai memutar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(28.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsHeader(title: String, subtitle: String) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

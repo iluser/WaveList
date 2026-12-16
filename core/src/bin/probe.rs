@@ -191,5 +191,42 @@ fn main() {
         eprintln!("VERIFIKASI LYRICS GAGAL");
         std::process::exit(7);
     }
+    // Tahap 5: mode hemat kuota — itag/bitrate terpilih per kualitas
+    // untuk lagu nyata yang sama, dan URL hemat benar-benar melayani
+    // file penuh gaya ExoPlayer (bukan cuma 1 MiB pertama).
+    println!("== kualitas stream: {} ({})", first.video_id, first.title);
+    for (label, quality) in [
+        ("tinggi", wavelist_core::AudioQuality::High),
+        ("hemat", wavelist_core::AudioQuality::Saver),
+        ("sangat hemat", wavelist_core::AudioQuality::UltraSaver),
+    ] {
+        let q = match wavelist_core::resolve_stream_quality(first.video_id.clone(), quality) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("KUALITAS {label} GAGAL: {e}");
+                std::process::exit(8);
+            }
+        };
+        println!(
+            "  {label}: client={} itag={} mime={} bitrate={}",
+            q.client_name, q.itag, q.mime_type, q.bitrate
+        );
+        if label != "tinggi" {
+            let mut r = client
+                .get(&q.url)
+                .header("Range", "bytes=0-")
+                .header("User-Agent", "ExoPlayerLib/1.5.1 (Linux;Android 14) ExoPlayerLib/1.5.1")
+                .send()
+                .expect("request stream hemat");
+            let st = r.status();
+            let mut b = Vec::new();
+            let n = r.read_to_end(&mut b).unwrap_or(0);
+            println!("    GET gaya ExoPlayer: status={st} byte_terbaca={n}");
+            if !(st.is_success() && n > 0) {
+                eprintln!("VERIFIKASI STREAM HEMAT GAGAL");
+                std::process::exit(8);
+            }
+        }
+    }
     println!("PROBE OK");
 }

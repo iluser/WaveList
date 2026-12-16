@@ -4,8 +4,8 @@ import android.content.Context
 import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.StreamInfo
 import com.ilwanlabs.wavelist.core.invalidateStream
-import com.ilwanlabs.wavelist.core.resolveStream
-import com.ilwanlabs.wavelist.core.resolveStreamExcluding
+import com.ilwanlabs.wavelist.core.resolveStreamExcludingQuality
+import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -160,13 +160,19 @@ private fun safeBase(videoId: String): String =
 suspend fun downloadSong(
     song: Song,
     downloadsDir: File,
+    quality: StreamQuality = StreamQuality.HIGH,
     onProgress: (Int?) -> Unit,
 ): DownloadRecord = withContext(Dispatchers.IO) {
     var lastError: Exception? = null
     var excludeClient: String? = null
     repeat(2) { attempt ->
-        val info: StreamInfo = if (excludeClient == null) resolveStream(song.videoId)
-        else resolveStreamExcluding(song.videoId, excludeClient!!)
+        // Unduhan baru mengikuti mode kualitas (hemat kuota); file lama
+        // yang sudah terunduh tidak pernah diubah.
+        val info: StreamInfo = if (excludeClient == null) {
+            resolveStreamQuality(song.videoId, quality.core)
+        } else {
+            resolveStreamExcludingQuality(song.videoId, excludeClient!!, quality.core)
+        }
         try {
             return@withContext downloadFrom(song, info, downloadsDir, onProgress)
         } catch (e: DownloadHttpException) {
