@@ -1,7 +1,9 @@
 package com.ilwanlabs.wavelist
 
 import android.app.PendingIntent
+import android.app.Service
 import android.content.Intent
+import android.os.Bundle
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.net.Uri
@@ -17,10 +19,13 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -127,6 +132,23 @@ class PlaybackService : MediaLibraryService() {
         mediaSession = MediaLibrarySession.Builder(this, exoPlayer, libraryCallback)
             .setSessionActivity(sessionActivity)
             .build()
+        // Tombol stop di notifikasi media (di samping prev/play/next):
+        // menghentikan total, bukan jeda. Perintah kustomnya ditangani
+        // onCustomCommand di libraryCallback.
+        mediaSession?.setCustomLayout(
+            listOf(
+                CommandButton.Builder(CommandButton.ICON_STOP)
+                    .setDisplayName("Hentikan")
+                    .setSessionCommand(
+                        SessionCommand(ACTION_STOP, Bundle.EMPTY)
+                    )
+                    .setSlots(
+                        CommandButton.SLOT_FORWARD_SECONDARY,
+                        CommandButton.SLOT_OVERFLOW,
+                    )
+                    .build()
+            )
+        )
         updateWidget()
         refreshSleepTimer()
         mainHandler.post(snapshotTick)
@@ -134,6 +156,30 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         mediaSession
+
+    /**
+     * Hentikan musik total (bukan jeda): player stop + antrean player
+     * dibersihkan, posisi kembali 0, notifikasi hilang, service lepas
+     * foreground, widget kembali ke keadaan kosong, sleep timer
+     * dibatalkan. Service sendiri TIDAK dimatikan supaya Android Auto
+     * browse tetap hidup dan lagu berikutnya bisa langsung diputar;
+     * foreground diambil lagi otomatis saat play berikutnya.
+     * Unduhan hidup di DownloadService terpisah — tidak disentuh.
+     */
+    fun stopPlaybackAndForeground() {
+        SleepTimer.clearFromService()
+        mainHandler.removeCallbacks(sleepTick)
+        sleepTickScheduled = false
+        player?.let { p ->
+            p.volume = 1f
+            p.stop()
+            p.clearMediaItems()
+        }
+        streamingOnline = false
+        bufferedAheadSeconds = Long.MAX_VALUE
+        updateWidget()
+        stopForeground(Service.STOP_FOREGROUND_REMOVE)
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Aplikasi di-swipe dari recents: berhenti total, jangan yatim di background.
@@ -349,6 +395,42 @@ class PlaybackService : MediaLibraryService() {
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
 
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            // Izinkan perintah kustom stop untuk semua controller
+            // (notifikasi, Android Auto, UI) di samping perintah bawaan.
+            val sessionCommands =
+                MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                    .buildUpon()
+                    .add(SessionCommand(ACTION_STOP, Bundle.EMPTY))
+                    .build()
+            return MediaSession.ConnectionResult.accept(
+                sessionCommands,
+                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS,
+            )
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_STOP) {
+                // Sama persis dengan stop dari UI; UI menyelaraskan
+                // antreannya lewat transisi item -> null.
+                stopPlaybackAndForeground()
+                return Futures.immediateFuture(
+                    SessionResult(SessionResult.RESULT_SUCCESS)
+                )
+            }
+            return Futures.immediateFuture(
+                SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED)
+            )
+        }
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -553,6 +635,9 @@ class PlaybackService : MediaLibraryService() {
         @Volatile
         var instance: PlaybackService? = null
             private set
+
+        /** Perintah kustom tombol stop notifikasi/Android Auto. */
+        const val ACTION_STOP = "com.ilwanlabs.wavelist.action.STOP"
 
         private const val ID_ROOT = "root"
         private const val ID_RECENT = "recent"

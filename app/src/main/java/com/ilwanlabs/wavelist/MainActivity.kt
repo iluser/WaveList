@@ -32,6 +32,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,7 +98,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -189,7 +195,7 @@ class MainActivity : ComponentActivity() {
 // ---------------------------------------------------------------------------
 
 enum class Glyph {
-    Play, Pause, Next, Prev, Search, Close, Back, Note,
+    Play, Pause, Stop, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
     Moon, Gear, Sliders, ChevronDown,
 }
@@ -215,6 +221,15 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
             Glyph.Pause -> {
                 drawRect(tint, Offset(w * 0.26f, h * 0.2f), androidx.compose.ui.geometry.Size(w * 0.16f, h * 0.6f))
                 drawRect(tint, Offset(w * 0.58f, h * 0.2f), androidx.compose.ui.geometry.Size(w * 0.16f, h * 0.6f))
+            }
+            Glyph.Stop -> {
+                // Kotak stop klasik: beda jelas dari dua batang jeda.
+                drawRoundRect(
+                    tint,
+                    Offset(w * 0.24f, h * 0.24f),
+                    androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.52f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.08f),
+                )
             }
             Glyph.Next -> {
                 drawPath(tri(0.14f, 0.62f), tint)
@@ -1077,6 +1092,62 @@ fun WaveListApp() {
         }
     }
 
+    /**
+     * Bersihkan seluruh keadaan putar di UI. Dipakai stop dari UI maupun
+     * stop dari luar (notifikasi/Android Auto) supaya tidak ada antrean
+     * hantu yang tertinggal sesudah musik berhenti.
+     */
+    fun clearPlaybackState() {
+        generation++
+        queueGen++
+        windowJob?.cancel()
+        windowJob = null
+        queue = emptyList()
+        queueLabel = ""
+        currentIndex = -1
+        plannedNext = null
+        history.clear()
+        windowIndices.clear()
+        refillSeeds.clear()
+        relatedLoading = false
+        relatedError = null
+        resolvingVideoId = null
+        buffering = false
+        isPlaying = false
+        positionMs = 0L
+        durationMs = 0L
+        countedVideoId = null
+        playerError = null
+        bufferingNotice = null
+        currentLyrics = null
+        lyricsForVideoId = null
+        lyricsLoading = false
+        lyricsError = null
+        showPlayer = false
+        showLyrics = false
+    }
+
+    /**
+     * Hentikan musik total (bukan jeda): posisi kembali 0, antrean
+     * dibersihkan, notifikasi + mini-player hilang, service lepas
+     * foreground. Sleep timer ikut dibatalkan (tidak ada lagi yang
+     * perlu dihentikan nanti). Unduhan TIDAK disentuh — mesin unduhan
+     * hidup di service terpisah.
+     */
+    fun stopPlayback() {
+        if (queue.isEmpty() && controller?.mediaItemCount == 0) return
+        SleepTimer.cancel()
+        val service = PlaybackService.instance
+        if (service != null) {
+            service.stopPlaybackAndForeground()
+        } else {
+            controller?.stop()
+            controller?.clearMediaItems()
+        }
+        clearPlaybackState()
+        toast = "Musik dihentikan"
+    }
+
     // Sambungkan MediaController ke PlaybackService.
     DisposableEffect(Unit) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -1121,6 +1192,13 @@ fun WaveListApp() {
                 }
             }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                // Stop dari luar UI (tombol stop notifikasi / Android
+                // Auto): player kosong, jadi antrean UI ikut dibersihkan
+                // supaya mini-player tidak menampilkan lagu hantu.
+                if (item == null) {
+                    if (queue.isNotEmpty()) clearPlaybackState()
+                    return
+                }
                 val idx = windowIndices.getOrNull(c.currentMediaItemIndex)
                     ?: queue.indexOfFirst { it.song.videoId == item?.mediaId }
                 if (idx >= 0 && idx != currentIndex) {
@@ -1523,6 +1601,7 @@ fun WaveListApp() {
                             controller?.let { if (it.isPlaying) it.pause() else it.play() }
                         },
                         onNext = { next() },
+                        onStop = { stopPlayback() },
                         onOpen = { showPlayer = true },
                     )
                   }
@@ -1756,82 +1835,88 @@ fun WaveListApp() {
             }
           } // AnimatedContent tab
 
-            AnimatedVisibility(
-                visible = showPlayer && currentSong != null,
-                enter = slideInVertically(appleSpring()) { it / 3 } + fadeIn(tween(280)),
-                exit = slideOutVertically(appleSpring()) { it / 3 } + fadeOut(tween(220)),
-            ) {
-              currentSong?.let { playerSong ->
-                PlayerScreen(
-                    song = playerSong,
-                    sharedTransitionScope = this@SharedTransitionLayout,
-                    animatedVisibilityScope = this,
-                    queue = queue,
-                    queueLabel = queueLabel,
-                    currentIndex = currentIndex,
-                    relatedLoading = relatedLoading,
-                    relatedError = relatedError,
-                    shuffleOn = shuffleOn,
-                    repeatMode = repeatMode,
-                    liked = isLiked(playerSong),
-                    isLiked = { isLiked(it) },
-                    isPlaying = isPlaying,
-                    buffering = buffering || resolvingVideoId != null,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    onClose = { showPlayer = false },
-                    onToggle = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
-                    onNext = { next() },
-                    onPrev = { prev() },
-                    onSeek = { controller?.seekTo(it) },
-                    onToggleShuffle = { toggleShuffle() },
-                    onCycleRepeat = { cycleRepeat() },
-                    onToggleLike = { toggleLike(playerSong) },
-                    onToggleLikeSong = { toggleLike(it) },
-                    onAddToPlaylist = { addToPlaylistSong = playerSong },
-                    onAddSongToPlaylist = { addToPlaylistSong = it },
-                    onJump = { index -> if (index != currentIndex) playAt(index) },
-                    downloadedIds = downloads.keys,
-                    downloadState = { downloadStateFor(it) },
-                    onDownloadSong = { enqueueDownloads(listOf(it)) },
-                    onOpenLyrics = { showLyrics = true },
-                    sleepLabel = sleepLabel,
-                    onSleepTimer = { showSleepDialog = true },
-                    onOpenSettings = { showSettings = true },
-                )
-              }
-            }
-            AnimatedVisibility(
-                visible = showSettings,
-                enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
-                exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
-            ) {
-                SettingsScreen(
-                    quality = streamQuality,
-                    downloadQuality = downloadQuality,
-                    onDownloadQualityChange = { quality ->
-                        downloadQuality = quality
-                        settingsStore.downloadQuality = quality
-                        toast = if (quality == null) {
-                            "Kualitas unduhan: ikuti kualitas stream"
-                        } else {
-                            "Kualitas unduhan: ${quality.label} (unduhan baru)"
-                        }
-                    },
-                    onQualityChange = { quality ->
-                        streamQuality = quality
-                        effectiveQuality = quality
-                        settingsStore.quality = quality
-                        toast = "Kualitas stream: ${quality.label} (berlaku lagu berikutnya)"
-                    },
-                    sleepLabel = sleepLabel,
-                    onSleepTimer = { showSleepDialog = true },
-                    onClose = { showSettings = false },
-                )
-            }
         }
     }
 
+    // Player penuh + Pengaturan adalah overlay LAYAR PENUH di luar
+    // Scaffold: header aplikasi dan bottom nav tertutup total (opak),
+    // jadi tidak ada lagi isi tab membayang di belakang player dan
+    // tidak ada tab yang terasa tertutup player. Keluar lewat
+    // chevron-down / swipe-down / Back kembali ke tab asal.
+          AnimatedVisibility(
+              visible = showPlayer && currentSong != null,
+              enter = slideInVertically(appleSpring()) { it / 3 } + fadeIn(tween(280)),
+              exit = slideOutVertically(appleSpring()) { it / 3 } + fadeOut(tween(220)),
+          ) {
+            currentSong?.let { playerSong ->
+              PlayerScreen(
+                  song = playerSong,
+                  sharedTransitionScope = this@SharedTransitionLayout,
+                  animatedVisibilityScope = this,
+                  queue = queue,
+                  queueLabel = queueLabel,
+                  currentIndex = currentIndex,
+                  relatedLoading = relatedLoading,
+                  relatedError = relatedError,
+                  shuffleOn = shuffleOn,
+                  repeatMode = repeatMode,
+                  liked = isLiked(playerSong),
+                  isLiked = { isLiked(it) },
+                  isPlaying = isPlaying,
+                  buffering = buffering || resolvingVideoId != null,
+                  positionMs = positionMs,
+                  durationMs = durationMs,
+                  onClose = { showPlayer = false },
+                  onStop = { stopPlayback() },
+                  onToggle = { controller?.let { if (it.isPlaying) it.pause() else it.play() } },
+                  onNext = { next() },
+                  onPrev = { prev() },
+                  onSeek = { controller?.seekTo(it) },
+                  onToggleShuffle = { toggleShuffle() },
+                  onCycleRepeat = { cycleRepeat() },
+                  onToggleLike = { toggleLike(playerSong) },
+                  onToggleLikeSong = { toggleLike(it) },
+                  onAddToPlaylist = { addToPlaylistSong = playerSong },
+                  onAddSongToPlaylist = { addToPlaylistSong = it },
+                  onJump = { index -> if (index != currentIndex) playAt(index) },
+                  downloadedIds = downloads.keys,
+                  downloadState = { downloadStateFor(it) },
+                  onDownloadSong = { enqueueDownloads(listOf(it)) },
+                  onOpenLyrics = { showLyrics = true },
+                  sleepLabel = sleepLabel,
+                  onSleepTimer = { showSleepDialog = true },
+                  onOpenSettings = { showSettings = true },
+              )
+            }
+          }
+          AnimatedVisibility(
+              visible = showSettings,
+              enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
+              exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
+          ) {
+              SettingsScreen(
+                  quality = streamQuality,
+                  downloadQuality = downloadQuality,
+                  onDownloadQualityChange = { quality ->
+                      downloadQuality = quality
+                      settingsStore.downloadQuality = quality
+                      toast = if (quality == null) {
+                          "Kualitas unduhan: ikuti kualitas stream"
+                      } else {
+                          "Kualitas unduhan: ${quality.label} (unduhan baru)"
+                      }
+                  },
+                  onQualityChange = { quality ->
+                      streamQuality = quality
+                      effectiveQuality = quality
+                      settingsStore.quality = quality
+                      toast = "Kualitas stream: ${quality.label} (berlaku lagu berikutnya)"
+                  },
+                  sleepLabel = sleepLabel,
+                  onSleepTimer = { showSleepDialog = true },
+                  onClose = { showSettings = false },
+              )
+          }
     AnimatedVisibility(
         visible = showLyrics && currentSong != null,
         enter = slideInVertically(appleSpring()) { it / 5 } + fadeIn(tween(320)),
@@ -2674,7 +2759,8 @@ fun SongRow(
 fun MiniPlayer(
     song: Song, isPlaying: Boolean, buffering: Boolean,
     positionMs: Long, durationMs: Long,
-    onToggle: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit,
+    onToggle: () -> Unit, onNext: () -> Unit, onStop: () -> Unit = {},
+    onOpen: () -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: androidx.compose.animation.AnimatedVisibilityScope? = null,
 ) {
@@ -2742,6 +2828,18 @@ fun MiniPlayer(
                 IconButton(onClick = onNext) {
                     GlyphIcon(Glyph.Next, Modifier.size(28.dp))
                 }
+                // X = hentikan total + tutup mini-player (bukan jeda).
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Hentikan musik"
+                    },
+                ) {
+                    GlyphIcon(
+                        Glyph.Close, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -2767,6 +2865,7 @@ fun PlayerScreen(
     positionMs: Long,
     durationMs: Long,
     onClose: () -> Unit,
+    onStop: () -> Unit = {},
     onToggle: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -2809,29 +2908,85 @@ fun PlayerScreen(
         targetValue = dominant, animationSpec = tween(900), label = "playerBg",
     )
 
+    // Swipe-down pada header/artwork menutup player ke mini-player,
+    // mengikuti jari lalu spring kembali bila belum melewati ambang.
+    val dragOffset = remember { Animatable(0f) }
+    val playerScope = rememberCoroutineScope()
+    val swipeDownModifier = Modifier.pointerInput(Unit) {
+        detectVerticalDragGestures(
+            onDragEnd = {
+                if (dragOffset.value > 220f) {
+                    onClose()
+                    playerScope.launch { dragOffset.snapTo(0f) }
+                } else {
+                    playerScope.launch { dragOffset.animateTo(0f, appleSpring()) }
+                }
+            },
+            onDragCancel = {
+                playerScope.launch { dragOffset.animateTo(0f, appleSpring()) }
+            },
+        ) { change, dragAmount ->
+            // Hanya tarikan ke bawah; scroll daftar tetap milik LazyColumn
+            // di area lain.
+            if (dragAmount > 0 || dragOffset.value > 0f) {
+                change.consume()
+                playerScope.launch {
+                    dragOffset.snapTo((dragOffset.value + dragAmount).coerceAtLeast(0f))
+                }
+            }
+        }
+    }
+
     Box(
-        modifier = Modifier.fillMaxSize().background(
-            Brush.verticalGradient(
-                colors = listOf(
-                    animatedDominant.copy(alpha = 0.85f),
-                    MaterialTheme.colorScheme.background,
-                ),
+        modifier = Modifier.fillMaxSize()
+            // OPAK penuh: dasar background + gradasi warna artwork tanpa
+            // alpha, jadi isi tab di belakang tidak membayang lagi.
+            .background(MaterialTheme.colorScheme.background)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        animatedDominant,
+                        MaterialTheme.colorScheme.background,
+                    ),
+                )
             )
-        )
+            .graphicsLayer { translationY = dragOffset.value }
     ) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
             item {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 24.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    // Handle tarik ala Apple Music: petunjuk swipe-down.
+                    Box(
+                        modifier = Modifier.fillMaxWidth().then(swipeDownModifier)
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier.size(width = 44.dp, height = 5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(muted.copy(alpha = 0.55f)),
+                        )
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().then(swipeDownModifier),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onClose) {
-                            GlyphIcon(Glyph.Back, Modifier.size(26.dp))
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Tutup player"
+                            },
+                        ) {
+                            GlyphIcon(Glyph.ChevronDown, Modifier.size(28.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Sedang diputar",
@@ -2884,6 +3039,7 @@ fun PlayerScreen(
                         ArtworkImage(
                             shown.thumbnailUrl, 1080,
                             artworkModifier.fillMaxWidth(0.92f).aspectRatio(1f)
+                                .then(swipeDownModifier)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant),
                             contentDescription = shown.title,
@@ -3037,6 +3193,18 @@ fun PlayerScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Lirik")
                     }
+                }
+                // Stop eksplisit, beda dari jeda: musik berhenti total,
+                // antrean dibersihkan, notifikasi + mini-player hilang.
+                OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .semantics { contentDescription = "Hentikan musik" },
+                ) {
+                    GlyphIcon(Glyph.Stop, Modifier.size(16.dp), tint = muted)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Hentikan musik", color = muted)
                 }
             }
 
@@ -3579,7 +3747,11 @@ fun SettingsScreen(
     val primary = MaterialTheme.colorScheme.primary
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth()

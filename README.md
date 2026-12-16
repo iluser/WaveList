@@ -19,7 +19,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.3`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.6.4`). Android only, `arm64-v8a` only.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
@@ -42,7 +42,15 @@ and inside the app.
 - Search songs with debounced auto-search; tap a result to play instantly.
 - Background playback with media notification, lock-screen controls, and
   headset/Bluetooth support via a Media3 `MediaLibraryService`.
-- Seek, next/previous, shuffle, and repeat (off / all / one).
+- Seek, next/previous, shuffle, and repeat (off / all / one). The full
+  player is an opaque full-screen sheet (artwork-colour gradient, drag
+  handle, chevron-down / swipe-down / Back to return to the tab you came
+  from) — the tab bar is never left half-covered behind it. A real
+  **stop** (distinct from pause) lives in the player, as an ✕ on the
+  mini-player, and as a stop button in the media notification: it ends
+  playback, clears the queue, dismisses the notification and
+  mini-player, and cancels any sleep timer, while downloads keep
+  running in their own service.
 - Next-track prefetching so skipping feels instant, with a playback buffer
   tuned for unstable networks. Streams are fetched in bounded 512 KB
   Range chunks (see the throttling lesson below), playback errors retry
