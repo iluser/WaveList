@@ -19,7 +19,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.2`). Android only, `arm64-v8a` only.
+> **Status:** early development (`0.6.3`). Android only, `arm64-v8a` only.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
@@ -44,7 +44,12 @@ and inside the app.
   headset/Bluetooth support via a Media3 `MediaLibraryService`.
 - Seek, next/previous, shuffle, and repeat (off / all / one).
 - Next-track prefetching so skipping feels instant, with a playback buffer
-  tuned for unstable networks.
+  tuned for unstable networks. Streams are fetched in bounded 512 KB
+  Range chunks (see the throttling lesson below), playback errors retry
+  through the remaining InnerTube clients in order, and if buffering
+  shows the network cannot sustain the chosen quality, quality steps
+  down automatically (with an on-screen explanation) and recovers for
+  later tracks when the buffer is healthy again.
 
 **Queue and related songs**
 
@@ -75,8 +80,15 @@ and inside the app.
   restarts; a failed download is never silently dropped. Network drops
   retry automatically with backoff and **resume from the `.part` file**
   via HTTP Range instead of restarting from zero, which matters on
-  slow/unstable connections. Progress rings and bars show the true
-  byte percentage with live speed and ETA.
+  slow/unstable connections. Each track downloads as **4 parallel
+  segments** of bounded 512 KB Range chunks — googlevideo throttles a
+  single long request to roughly playback pacing (measured: 35 KB/s
+  for a 3.5 MB track vs 5.3 MB/s segmented) — with per-segment resume
+  state, adaptive connection count on very slow networks, and playback
+  always taking priority over download bandwidth. A separate
+  **download quality** setting (follow stream / High / Saver / Ultra
+  saver) trades file size for download time. Progress rings and bars
+  show the true byte percentage with smoothed speed and ETA.
 - Downloaded songs play from local files — no resolving, no data usage,
   and they keep playing in airplane mode. A dedicated **Downloads** tab
   lists them with total size, play-all/shuffle, and delete (single or all).
@@ -446,11 +458,11 @@ cargo test --manifest-path core/Cargo.toml
 ```
 
 **Run the live probe** — an end-to-end smoke test against the real
-service: search → resolve → read the full stream the way ExoPlayer would
-(open-ended `Range` request, read to EOF, must exceed 1 MiB) → fetch
-related songs → download the track exactly like the app does (full GET
-with the resolved User-Agent, `.part` file, size verified against
-`Content-Length`, valid WebM/M4A header) → lyrics → the itag/bitrate
+service: search → resolve → read the full stream the way the app does
+(bounded 512 KB Range chunks, read to EOF, must exceed 1 MiB) → fetch
+related songs → download the track exactly like the app does (4 parallel
+segments, deliberately interrupted halfway and resumed per segment,
+final hash compared with the streamed bytes) → lyrics → the itag/bitrate
 chosen per stream-quality mode, with the saver renditions read back
 ExoPlayer-style.
 
@@ -494,6 +506,18 @@ independently; it is not a User-Agent or IP problem. URLs issued to the
 `VISIONOS` client serve the full file, including seeks. Hence the client
 order in `resolveStream`, the `clientName`/`userAgent` fields in
 `StreamInfo`, and the exclude-and-retry path on HTTP errors.
+
+**Long stream requests are throttled; bounded Range chunks are not.**
+Measured on a real track (3.54 MB, itag 251): one full GET took 101.9 s
+(35 KB/s — pacing proportional to bitrate; the Saver rendition took the
+same 101 s at 18 KB/s), sequential 512 KB Range chunks took 3.5 s
+(1.00 MB/s), and 4 parallel segments took 0.66 s (5.35 MB/s), against a
+14.5 MB/s server-network baseline. The same pacing hurt playback: an
+open-ended ExoPlayer range fills the buffer at throttled speed, which
+stacks with a slow user network until nothing plays. Hence
+`ChunkedHttpDataSource` for playback and segmented chunk downloads —
+and honest UI: buffering/error banners on every tab, a client fallback
+chain, and automatic quality step-down instead of a silent spinner.
 
 **A media session needs an explicit session activity.**
 Without `MediaSession.Builder.setSessionActivity(...)`, tapping the media

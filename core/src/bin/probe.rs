@@ -45,9 +45,13 @@ fn main() {
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .expect("client");
+    // Aplikasi sekarang mengambil stream per chunk Range 512 KB
+    // (ChunkedHttpDataSource): googlevideo men-throttle Range terbuka
+    // (probe-speed: 35 KB/s) tapi chunk berurutan 1,00 MB/s.
+    let t_stream = std::time::Instant::now();
     let mut resp = client
         .get(&info.url)
-        .header("Range", "bytes=0-")
+        .header("Range", "bytes=0-524287")
         .header("User-Agent", "ExoPlayerLib/1.5.1 (Linux;Android 14) ExoPlayerLib/1.5.1")
         .send()
         .expect("request stream");
@@ -65,8 +69,23 @@ fn main() {
         .unwrap_or("-")
         .to_string();
     let mut buf = Vec::new();
-    let n = resp.read_to_end(&mut buf).unwrap_or(0);
-    println!("GET gaya ExoPlayer: status={status} content-type={ctype} content-range={crange} byte_terbaca={n}");
+    let mut n = resp.read_to_end(&mut buf).unwrap_or(0);
+    // Lanjutkan chunk berikutnya sampai habis, persis aplikasi.
+    let total_stream: u64 = crange.rsplit('/').next()
+        .and_then(|t| t.parse().ok()).unwrap_or(0);
+    while (n as u64) < total_stream {
+        let from = n as u64;
+        let to = (from + 512 * 1024 - 1).min(total_stream - 1);
+        let mut r = client.get(&info.url)
+            .header("Range", format!("bytes={from}-{to}"))
+            .header("User-Agent", "ExoPlayerLib/1.5.1 (Linux;Android 14) ExoPlayerLib/1.5.1")
+            .send().expect("chunk stream");
+        assert!(r.status().is_success(), "chunk stream: {}", r.status());
+        let got = r.read_to_end(&mut buf).unwrap_or(0);
+        if got == 0 { break; }
+        n += got;
+    }
+    println!("GET chunked gaya aplikasi: status={status} content-type={ctype} content-range={crange} byte_terbaca={n} waktu={:?}", t_stream.elapsed());
     println!("byte pertama: {:02x?}", &buf[..buf.len().min(16)]);
     // Syarat lolos fix1: sukses DAN melewati 1 MiB (batas URL klien lama).
     if !(status.is_success() && n > 1_048_576) {
@@ -108,55 +127,110 @@ fn main() {
         eprintln!("VERIFIKASI RELATED GAGAL (kurang/duplikat/ada lagu pemicu)");
         std::process::exit(5);
     }
-    // Tahap 3: bukti jalur unduhan offline persis seperti aplikasi —
-    // GET penuh tanpa Range, User-Agent dari StreamInfo, tulis .part,
-    // verifikasi ukuran vs Content-Length, rename jadi file final.
-    println!("== download: {} ({})", first.video_id, first.title);
+    // Unduhan segmen paralel seperti aplikasi sekarang (0.6.3):
+    // 4 segmen, tiap segmen chunk Range 512 KB, file dialokasikan
+    // penuh dan ditulis per offset. Sengaja diputus di tengah
+    // (tiap segmen baru separuh), lalu dilanjutkan dari keadaan
+    // per segmen — hasil akhir harus utuh dan hash-nya sama dengan
+    // stream chunked yang dibaca penuh di atas.
+    println!("== download segmen paralel + resume: {} ({})", first.video_id, first.title);
     let dl_client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .expect("download client");
-    let mut dl_resp = dl_client
-        .get(&info.url)
-        .header("User-Agent", &info.user_agent)
-        .send()
-        .expect("request download");
-    let dl_status = dl_resp.status();
-    let content_length = dl_resp.content_length();
     let ext = if info.mime_type.contains("webm") { "webm" }
         else if info.mime_type.contains("mp4") { "m4a" } else { "audio" };
     let dir = std::env::temp_dir().join("wavelist-probe-download");
     std::fs::create_dir_all(&dir).expect("mkdir probe download");
     let part_path = dir.join(format!("{}.{}.part", first.video_id, ext));
     let final_path = dir.join(format!("{}.{}", first.video_id, ext));
-    let mut written: u64 = 0;
-    {
-        use std::io::Write;
-        let mut out = std::fs::File::create(&part_path).expect("create .part");
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = dl_resp.read(&mut buf).expect("read download");
-            if n == 0 { break; }
-            out.write_all(&buf[..n]).expect("write .part");
-            written += n as u64;
+    // Total via Range 0-0 (persis aplikasi).
+    let probe_resp = dl_client.get(&info.url)
+        .header("User-Agent", &info.user_agent)
+        .header("Range", "bytes=0-0")
+        .send().expect("probe total");
+    assert_eq!(probe_resp.status().as_u16(), 206);
+    let content_length: Option<u64> = probe_resp.headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.rsplit('/').next().and_then(|t| t.parse().ok()));
+    let total = content_length.expect("total download");
+    let seg_count = 4u64;
+    let seg_bounds: Vec<(u64, u64)> = (0..seg_count)
+        .map(|i| (total * i / seg_count,
+                  if i + 1 == seg_count { total } else { total * (i + 1) / seg_count }))
+        .collect();
+    let mut seg_done = vec![0u64; seg_count as usize];
+    let t_dl = std::time::Instant::now();
+    // Dua fase: fase 1 tiap segmen separuh (simulasi putus),
+    // fase 2 lanjutkan sampai utuh (resume per segmen).
+    for phase in 1..=2 {
+        let file = std::fs::OpenOptions::new()
+            .create(true).write(true).open(&part_path).expect("open .part");
+        file.set_len(total).expect("alokasi .part");
+        let file = std::sync::Arc::new(file);
+        let mut handles = Vec::new();
+        for (i, (seg_start, seg_end)) in seg_bounds.iter().enumerate() {
+            let (seg_start, seg_end) = (*seg_start, *seg_end);
+            let already = seg_done[i];
+            let target = if phase == 1 {
+                (seg_end - seg_start) / 2
+            } else {
+                seg_end - seg_start
+            };
+            if already >= target { continue; }
+            let (url, ua, file) = (info.url.clone(), info.user_agent.clone(), file.clone());
+            handles.push(std::thread::spawn(move || {
+                use std::os::unix::fs::FileExt;
+                let c = reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(60))
+                    .build().expect("seg client");
+                let mut done = already;
+                while done < target {
+                    let from = seg_start + done;
+                    let to = (from + 512 * 1024).min(seg_start + target) - 1;
+                    let mut resp = c.get(&url)
+                        .header("User-Agent", &ua)
+                        .header("Range", format!("bytes={from}-{to}"))
+                        .send().expect("chunk segmen");
+                    assert_eq!(resp.status().as_u16(), 206);
+                    let mut data = Vec::new();
+                    resp.read_to_end(&mut data).expect("read chunk segmen");
+                    assert_eq!(data.len() as u64, to - from + 1);
+                    file.write_all_at(&data, from).expect("write segmen");
+                    done += data.len() as u64;
+                }
+                (i, done)
+            }));
         }
-    }
-    if let Some(total) = content_length {
-        if written != total {
-            eprintln!("VERIFIKASI DOWNLOAD GAGAL: {written} dari {total} byte");
-            std::process::exit(6);
+        for h in handles {
+            let (i, done) = h.join().expect("thread segmen");
+            seg_done[i] = done;
         }
+        println!(
+            "  fase {phase}: segmen done={seg_done:?} total terunduh={} dari {total}",
+            seg_done.iter().sum::<u64>()
+        );
     }
+    let written: u64 = seg_done.iter().sum();
+    assert_eq!(written, total);
     std::fs::rename(&part_path, &final_path).expect("rename .part -> final");
     let head = std::fs::read(&final_path).expect("read final");
-    let header_ok = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) // EBML (webm)
-        || (head.len() > 8 && &head[4..8] == b"ftyp"); // m4a/mp4
+    let header_ok = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        || (head.len() > 8 && &head[4..8] == b"ftyp");
+    fn fnv_dl(data: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in data { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+        h
+    }
+    let hash_same = fnv_dl(&head) == fnv_dl(&buf);
     println!(
-        "download: status={dl_status} client={} mime={} content-length={:?} byte_tertulis={written} header_valid={header_ok} file={}",
-        info.client_name, info.mime_type, content_length, final_path.display()
+        "download segmen: client={} mime={} content-length={:?} byte_tertulis={written} header_valid={header_ok} hash_sama_stream={hash_same} waktu={:?} file={}",
+        info.client_name, info.mime_type, content_length, t_dl.elapsed(),
+        final_path.display()
     );
-    if !(dl_status.is_success() && written > 1_048_576 && header_ok) {
-        eprintln!("VERIFIKASI DOWNLOAD GAGAL");
+    if !(written > 1_048_576 && header_ok && hash_same) {
+        eprintln!("VERIFIKASI DOWNLOAD SEGMEN GAGAL");
         std::process::exit(6);
     }
     // Tahap 4: lirik lagu pemicu yang sama (sinkron LRCLIB diutamakan,
@@ -214,14 +288,14 @@ fn main() {
         if label != "tinggi" {
             let mut r = client
                 .get(&q.url)
-                .header("Range", "bytes=0-")
+                .header("Range", "bytes=0-524287")
                 .header("User-Agent", "ExoPlayerLib/1.5.1 (Linux;Android 14) ExoPlayerLib/1.5.1")
                 .send()
                 .expect("request stream hemat");
             let st = r.status();
             let mut b = Vec::new();
             let n = r.read_to_end(&mut b).unwrap_or(0);
-            println!("    GET gaya ExoPlayer: status={st} byte_terbaca={n}");
+            println!("    GET chunk pertama gaya aplikasi: status={st} byte_terbaca={n}");
             if !(st.is_success() && n > 0) {
                 eprintln!("VERIFIKASI STREAM HEMAT GAGAL");
                 std::process::exit(8);

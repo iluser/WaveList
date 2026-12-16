@@ -1,6 +1,6 @@
 [package]
 name = "wavelist-core"
-version = "0.6.0"
+version = "0.6.3"
 edition = "2021"
 description = "Inti Rust WaveList — klien InnerTube anonim, cache stream, antrean"
 license = "MIT"
@@ -36,3 +36,8 @@ required-features = ["probe"]
 lto = true
 codegen-units = 1
 opt-level = 3
+
+[[bin]]
+name = "probe-speed"
+path = "src/bin/probe_speed.rs"
+required-features = ["probe"]

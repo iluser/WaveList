@@ -87,7 +87,13 @@ class PlaybackService : MediaLibraryService() {
         val exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(
-                    DefaultDataSource.Factory(this, httpFactory)
+                    // HTTP lewat ChunkedHttpDataSource: googlevideo
+                    // men-throttle Range terbuka (probe: 35 KB/s) tapi
+                    // melayani chunk Range 512 KB jauh lebih cepat
+                    // (1,00 MB/s). File lokal tetap jalur DefaultDataSource.
+                    DefaultDataSource.Factory(
+                        this, ChunkedHttpDataSource.Factory(httpFactory)
+                    )
                 )
             )
             .setLoadControl(loadControl)
@@ -123,6 +129,7 @@ class PlaybackService : MediaLibraryService() {
             .build()
         updateWidget()
         refreshSleepTimer()
+        mainHandler.post(snapshotTick)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
@@ -140,6 +147,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(sleepTick)
+        mainHandler.removeCallbacks(snapshotTick)
         val state = WidgetState.load(this)
         WidgetState.save(this, state.title, state.artist, false, state.artworkUrl)
         WaveListWidgetUpdater.updateAll(this)
@@ -241,6 +249,37 @@ class PlaybackService : MediaLibraryService() {
         equalizer = runCatching { Equalizer(0, sessionId) }.getOrNull()
         bassBoost = runCatching { BassBoost(0, sessionId) }.getOrNull()
         applyEqSettings(settings.loadEq())
+    }
+
+    /**
+     * Snapshot putar untuk pembatas unduhan: (sedang streaming online,
+     * cadangan buffer detik). ExoPlayer hanya boleh dibaca di thread
+     * utama, jadi snapshot diperbarui berkala ke variabel volatile dan
+     * dibaca mesin unduhan dari thread mana pun. Lagu yang sedang bunyi
+     * selalu prioritas: unduhan mengurangi koneksi paralelnya bila
+     * buffer tipis, jangan sampai lagu buffering demi unduhan.
+     */
+    @Volatile var streamingOnline: Boolean = false
+        private set
+    @Volatile var bufferedAheadSeconds: Long = Long.MAX_VALUE
+        private set
+
+    private val snapshotTick = object : Runnable {
+        override fun run() {
+            val p = player
+            if (p != null) {
+                val uri = p.currentMediaItem?.localConfiguration?.uri
+                val online = uri != null &&
+                    (uri.scheme == "http" || uri.scheme == "https")
+                streamingOnline = online && p.playWhenReady &&
+                    p.playbackState != Player.STATE_ENDED
+                bufferedAheadSeconds = if (online) {
+                    ((p.bufferedPosition - p.currentPosition) / 1000)
+                        .coerceAtLeast(0)
+                } else Long.MAX_VALUE
+            }
+            mainHandler.postDelayed(this, 2_000)
+        }
     }
 
     /** Null bila perangkat tidak menyediakan equalizer. */

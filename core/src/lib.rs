@@ -973,7 +973,7 @@ fn resolve_with(p: &ClientProfile, video_id: &str, quality: AudioQuality) -> Cor
 
 fn resolve_impl(
     video_id: &str,
-    exclude_client: Option<&str>,
+    exclude_clients: &[&str],
     quality: AudioQuality,
 ) -> CoreResult<StreamInfo> {
     // Cache per kualitas: URL hemat tidak boleh disajikan untuk mode
@@ -984,7 +984,7 @@ fn resolve_impl(
             // URL dari klien yang dikecualikan (terbukti 403 di player)
             // tidak boleh disajikan lagi dari cache.
             if hit.valid_until > Instant::now()
-                && Some(hit.info.client_name.as_str()) != exclude_client
+                && !exclude_clients.contains(&hit.info.client_name.as_str())
             {
                 return Ok(hit.info.clone());
             }
@@ -995,7 +995,7 @@ fn resolve_impl(
     let mut errors: Vec<String> = Vec::new();
     let mut info: Option<StreamInfo> = None;
     for profile in [&VISIONOS, &ANDROID_VR, &IOS] {
-        if Some(profile.name) == exclude_client {
+        if exclude_clients.contains(&profile.name) {
             continue;
         }
         match resolve_with(profile, video_id, quality) {
@@ -1080,7 +1080,7 @@ pub fn lyrics(
 /// Hasil di-cache di memori sampai mendekati expiry.
 #[uniffi::export]
 pub fn resolve_stream(video_id: String) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), None, AudioQuality::High)
+    resolve_impl(video_id.trim(), &[], AudioQuality::High)
 }
 
 /// Seperti resolve_stream, tapi memilih format sesuai kualitas
@@ -1090,7 +1090,7 @@ pub fn resolve_stream_quality(
     video_id: String,
     quality: AudioQuality,
 ) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), None, quality)
+    resolve_impl(video_id.trim(), &[], quality)
 }
 
 /// Seperti resolve_stream, tapi melewati satu klien (yang URL-nya terbukti
@@ -1100,7 +1100,7 @@ pub fn resolve_stream_excluding(
     video_id: String,
     excluded_client: String,
 ) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), Some(excluded_client.trim()), AudioQuality::High)
+    resolve_impl(video_id.trim(), &[excluded_client.trim()], AudioQuality::High)
 }
 
 /// Seperti resolve_stream_excluding, dengan pilihan kualitas.
@@ -1110,7 +1110,25 @@ pub fn resolve_stream_excluding_quality(
     excluded_client: String,
     quality: AudioQuality,
 ) -> CoreResult<StreamInfo> {
-    resolve_impl(video_id.trim(), Some(excluded_client.trim()), quality)
+    resolve_impl(video_id.trim(), &[excluded_client.trim()], quality)
+}
+
+/// Seperti resolve_stream_excluding_quality, tapi melewati BEBERAPA
+/// klien sekaligus (daftar dipisah koma, mis. "VISIONOS,ANDROID_VR").
+/// Dipakai rantai fallback player: tiap klien yang gagal di player
+/// tidak dicoba lagi untuk lagu itu. Blocking — thread IO.
+#[uniffi::export]
+pub fn resolve_stream_excluding_many_quality(
+    video_id: String,
+    excluded_clients_csv: String,
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    let excluded: Vec<&str> = excluded_clients_csv
+        .split(',')
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    resolve_impl(video_id.trim(), &excluded, quality)
 }
 
 /// Buang URL stream ter-cache untuk videoId (mis. sesudah player kena 403,

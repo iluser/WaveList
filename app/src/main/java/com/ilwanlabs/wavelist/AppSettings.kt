@@ -59,6 +59,22 @@ class SettingsStore(context: Context) {
             prefs.edit().putString(KEY_QUALITY, value.name).apply()
         }
 
+    /**
+     * Kualitas khusus unduhan; null = ikuti kualitas stream.
+     * Hemat = file separuh ukuran = separuh waktu unduh di jaringan
+     * lambat, dengan suara sedikit di bawah Tinggi.
+     */
+    var downloadQuality: StreamQuality?
+        get() = prefs.getString(KEY_DOWNLOAD_QUALITY, null)?.let {
+            runCatching { StreamQuality.valueOf(it) }.getOrNull()
+        }
+        set(value) {
+            prefs.edit().apply {
+                if (value == null) remove(KEY_DOWNLOAD_QUALITY)
+                else putString(KEY_DOWNLOAD_QUALITY, value.name)
+            }.apply()
+        }
+
     fun loadEq(): EqSettings = EqSettings(
         enabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
         presetIndex = prefs.getInt(KEY_EQ_PRESET, -1),
@@ -82,6 +98,7 @@ class SettingsStore(context: Context) {
 
     private companion object {
         const val KEY_QUALITY = "stream_quality"
+        const val KEY_DOWNLOAD_QUALITY = "download_quality"
         const val KEY_EQ_ENABLED = "eq_enabled"
         const val KEY_EQ_PRESET = "eq_preset"
         const val KEY_EQ_BANDS = "eq_bands_mb"

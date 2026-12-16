@@ -124,7 +124,7 @@ import com.ilwanlabs.wavelist.core.coreVersion
 import com.ilwanlabs.wavelist.core.invalidateStream
 import com.ilwanlabs.wavelist.core.lyrics as fetchLyrics
 import com.ilwanlabs.wavelist.core.relatedSongs
-import com.ilwanlabs.wavelist.core.resolveStreamExcludingQuality
+import com.ilwanlabs.wavelist.core.resolveStreamExcludingManyQuality
 import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import com.ilwanlabs.wavelist.core.searchSongs
 import kotlinx.coroutines.Dispatchers
@@ -455,7 +455,7 @@ fun fmtTime(seconds: Long): String {
  */
 suspend fun mediaItemFor(
     song: Song,
-    excludeClient: String? = null,
+    excludeClientsCsv: String? = null,
     localFile: File? = null,
     quality: StreamQuality = StreamQuality.HIGH,
 ): Pair<MediaItem, StreamInfo?> {
@@ -475,8 +475,13 @@ suspend fun mediaItemFor(
         return item to null
     }
     val stream = withContext(Dispatchers.IO) {
-        if (excludeClient == null) resolveStreamQuality(song.videoId, quality.core)
-        else resolveStreamExcludingQuality(song.videoId, excludeClient, quality.core)
+        if (excludeClientsCsv.isNullOrBlank()) {
+            resolveStreamQuality(song.videoId, quality.core)
+        } else {
+            resolveStreamExcludingManyQuality(
+                song.videoId, excludeClientsCsv, quality.core
+            )
+        }
     }
     val item = MediaItem.Builder()
         .setMediaId(song.videoId)
@@ -661,6 +666,13 @@ fun WaveListApp() {
     val lyricsCache = remember { LyricsCache(context) }
     val settingsStore = remember { SettingsStore(context) }
     var streamQuality by remember { mutableStateOf(settingsStore.quality) }
+    // Kualitas efektif sesi ini: bisa diturunkan otomatis saat jaringan
+    // tidak cukup (buffering lama), naik lagi untuk lagu berikutnya
+    // saat buffer sehat. Pilihan Bos di Pengaturan tidak diubah.
+    var effectiveQuality by remember { mutableStateOf(settingsStore.quality) }
+    var downloadQuality by remember {
+        mutableStateOf(settingsStore.downloadQuality)
+    }
     var showSettings by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     // Denyut 1 detik untuk label hitung mundur sleep timer.
@@ -750,7 +762,8 @@ fun WaveListApp() {
     var windowJob by remember { mutableStateOf<Job?>(null) }
     var suppressHistoryOnce by remember { mutableStateOf(false) }
     val streamClientByVideo = remember { mutableStateMapOf<String, String>() }
-    val retriedKeys = remember { mutableSetOf<String>() }
+    val triedClients = remember { mutableMapOf<String, MutableSet<String>>() }
+    var bufferingNotice by remember { mutableStateOf<String?>(null) }
 
     val currentSong = queue.getOrNull(currentIndex)?.song
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
@@ -810,7 +823,7 @@ fun WaveListApp() {
     fun downloadStateFor(song: Song): DownloadState? = downloadStates[song.videoId]
 
     fun enqueueDownloads(songs: List<Song>) {
-        DownloadEngine.enqueue(context, songs, streamQuality)
+        DownloadEngine.enqueue(context, songs, downloadQuality ?: streamQuality)
     }
 
     fun deleteDownload(song: Song) {
@@ -868,7 +881,7 @@ fun WaveListApp() {
             runCatching {
                 if (needPrev && wantPrev != null) {
                     val song = queue.getOrNull(wantPrev)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = effectiveQuality)
                     if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && wantPrev !in windowIndices) {
                         c.addMediaItem(0, item)
@@ -877,7 +890,7 @@ fun WaveListApp() {
                 }
                 if (needNext && wantNext != null) {
                     val song = queue.getOrNull(wantNext)?.song ?: return@runCatching
-                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
+                    val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = effectiveQuality)
                     if (info != null) streamClientByVideo[song.videoId] = info.clientName
                     if (gen == generation && plannedNext == wantNext &&
                         wantNext !in windowIndices
@@ -893,8 +906,10 @@ fun WaveListApp() {
             val after = plannedNext?.let { if (shuffleOn) null else it + 1 }
             val afterSong = after?.let { queue.getOrNull(it)?.song }
             // Lagu terunduh tidak perlu dipanaskan resolve-nya (hemat kuota).
-            if (gen == generation && afterSong != null && localFileFor(afterSong) == null) {
-                runCatching { withContext(Dispatchers.IO) { resolveStreamQuality(afterSong.videoId, streamQuality.core) } }
+            if (gen == generation && afterSong != null &&
+                localFileFor(afterSong) == null && !DownloadEngine.isWorking
+            ) {
+                runCatching { withContext(Dispatchers.IO) { resolveStreamQuality(afterSong.videoId, effectiveQuality.core) } }
             }
         }
     }
@@ -957,7 +972,7 @@ fun WaveListApp() {
         playerError = null
         scope.launch {
             try {
-                val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = streamQuality)
+                val (item, info) = mediaItemFor(song, localFile = localFileFor(song), quality = effectiveQuality)
                 if (info != null) streamClientByVideo[song.videoId] = info.clientName
                 else streamClientByVideo.remove(song.videoId)
                 if (gen != generation) return@launch
@@ -1084,6 +1099,10 @@ fun WaveListApp() {
                 // Riwayat hanya untuk lagu yang benar-benar bunyi,
                 // sekali per lagu berjalan (jeda/lanjut tidak menghitung lagi).
                 if (playing) {
+                    queue.getOrNull(currentIndex)?.song?.let {
+                        triedClients.remove(it.videoId)
+                    }
+                    bufferingNotice = null
                     val song = queue.getOrNull(currentIndex)?.song
                     if (song != null && countedVideoId != song.videoId) {
                         countedVideoId = song.videoId
@@ -1121,25 +1140,40 @@ fun WaveListApp() {
                 val http = httpCodeOf(error)
                 val song = queue.getOrNull(currentIndex)?.song
                 val failedClient = song?.let { streamClientByVideo[it.videoId] }
-                val retryKey = if (song != null && failedClient != null)
-                    "${song.videoId}+$failedClient" else null
-                // HTTP ditolak server stream (mis. 403 batas 1 MiB klien
-                // lama): buang URL buruk dari cache, resolve ulang dengan
-                // klien lain, putar lagi sekali dari posisi terakhir.
-                if (http != null && song != null && failedClient != null &&
-                    retryKey != null && retriedKeys.add(retryKey)
-                ) {
-                    playerError =
-                        "Player error HTTP $http (${error.errorCodeName}, klien $failedClient)" +
-                            " — mencoba klien cadangan…"
+                // Rantai fallback berurutan sampai bunyi: tiap klien yang
+                // gagal (HTTP 403, timeout jaringan, dll) dicatat dan
+                // tidak dicoba lagi untuk lagu ini; resolve berikutnya
+                // mengecualikan SEMUA klien yang sudah gagal. Dulu hanya
+                // satu retry dan hanya untuk error HTTP — error jaringan
+                // langsung menyerah tanpa penjelasan yang terlihat.
+                val tried = song?.let {
+                    triedClients.getOrPut(it.videoId) { mutableSetOf() }
+                }
+                if (failedClient != null) tried?.add(failedClient)
+                val online = song != null && localFileFor(song) == null
+                if (song != null && online && tried != null && tried.size < 3) {
+                    playerError = when {
+                        http != null ->
+                            "Server menolak stream (HTTP $http, klien " +
+                                "${failedClient ?: "?"}) — mencoba klien lain…"
+                        else ->
+                            "Jaringan putus/terlalu lambat (${error.errorCodeName})" +
+                                " — mencoba jalur lain…"
+                    }
                     val pos = c.currentPosition.coerceAtLeast(0)
                     val windowIndex = c.currentMediaItemIndex
                     generation++
                     val gen = generation
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { invalidateStream(song.videoId) }
-                            val (item, info) = mediaItemFor(song, excludeClient = failedClient, quality = streamQuality)
+                            withContext(Dispatchers.IO) {
+                                invalidateStream(song.videoId)
+                            }
+                            val (item, info) = mediaItemFor(
+                                song,
+                                excludeClientsCsv = tried.joinToString(","),
+                                quality = effectiveQuality,
+                            )
                             if (gen != generation) return@launch
                             if (info != null) {
                                 streamClientByVideo[song.videoId] = info.clientName
@@ -1153,28 +1187,115 @@ fun WaveListApp() {
                         } catch (e: Exception) {
                             if (gen == generation) {
                                 playerError =
-                                    "Player error HTTP $http (${error.errorCodeName}, " +
-                                        "klien $failedClient); retry klien cadangan gagal: " +
-                                        (e.message ?: e.javaClass.simpleName)
+                                    "Gagal memutar \"${song.title}\": semua klien " +
+                                        "gagal (${tried.joinToString(", ")}). " +
+                                        (e.message ?: e.javaClass.simpleName) +
+                                        " — periksa jaringan lalu ketuk lagu lagi."
                             }
                         }
                     }
                 } else {
-                    playerError =
-                        "Player error" + (if (http != null) " HTTP $http" else "") +
-                            ": ${error.errorCodeName} — ${error.message ?: ""}" +
-                            (if (failedClient != null) " (klien $failedClient)" else "")
+                    playerError = when {
+                        http != null ->
+                            "Gagal memutar: server menolak (HTTP $http" +
+                                (if (failedClient != null) ", klien $failedClient" else "") +
+                                "). Ketuk lagu untuk mencoba lagi."
+                        else ->
+                            "Gagal memutar: jaringan putus/terlalu lambat " +
+                                "(${error.errorCodeName}). Lagu terunduh tetap " +
+                                "bisa diputar offline dari tab Unduhan."
+                    }
                 }
             }
         }
         c.addListener(listener)
         onDispose { c.removeListener(listener) }
     }
+    // Ganti kualitas lagu berjalan di tempat (posisi dipertahankan).
+    fun switchCurrentQuality(newQuality: StreamQuality, reason: String) {
+        val c = controller ?: return
+        val song = queue.getOrNull(currentIndex)?.song ?: return
+        if (localFileFor(song) != null) return
+        effectiveQuality = newQuality
+        val pos = c.currentPosition.coerceAtLeast(0)
+        val windowIndex = c.currentMediaItemIndex
+        generation++
+        val gen = generation
+        scope.launch {
+            try {
+                val (item, info) = mediaItemFor(song, quality = newQuality)
+                if (gen != generation) return@launch
+                if (info != null) streamClientByVideo[song.videoId] = info.clientName
+                c.replaceMediaItem(windowIndex, item)
+                c.prepare()
+                if (pos > 0) c.seekTo(pos)
+                c.play()
+                toast = reason
+                syncWindow()
+            } catch (e: Exception) {
+                if (gen == generation) {
+                    playerError = "Gagal mengganti kualitas: " +
+                        (e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(controller) {
+        var bufferingSinceMs = 0L
+        var lastDropMs = 0L
         while (true) {
-            controller?.let {
-                positionMs = it.currentPosition.coerceAtLeast(0)
-                durationMs = it.duration.coerceAtLeast(0)
+            controller?.let { c ->
+                positionMs = c.currentPosition.coerceAtLeast(0)
+                durationMs = c.duration.coerceAtLeast(0)
+                val song = queue.getOrNull(currentIndex)?.song
+                val online = song != null && localFileFor(song) == null
+                val now = System.currentTimeMillis()
+                if (buffering && online && c.playWhenReady) {
+                    if (bufferingSinceMs == 0L) bufferingSinceMs = now
+                    val waited = now - bufferingSinceMs
+                    bufferingNotice = when {
+                        waited > 5_000 && effectiveQuality != StreamQuality.ULTRA_SAVER ->
+                            "Memuat… jaringan lambat untuk kualitas " +
+                                "${effectiveQuality.label}, sebentar lagi " +
+                                "kualitas diturunkan otomatis."
+                        waited > 5_000 ->
+                            "Memuat… jaringan sangat lambat, bahkan kualitas " +
+                                "Sangat hemat belum cukup. Lagu terunduh tetap " +
+                                "bisa diputar offline."
+                        else -> null
+                    }
+                    // Buffering >8 dtk: throughput nyata tidak cukup untuk
+                    // kualitas ini (mis. Tinggi butuh ±18 KB/s terus).
+                    // Turun satu tingkat, beri tahu Bos, jangan diam.
+                    if (waited > 8_000 && now - lastDropMs > 20_000) {
+                        val lower = when (effectiveQuality) {
+                            StreamQuality.HIGH -> StreamQuality.SAVER
+                            StreamQuality.SAVER -> StreamQuality.ULTRA_SAVER
+                            StreamQuality.ULTRA_SAVER -> null
+                        }
+                        if (lower != null) {
+                            lastDropMs = now
+                            bufferingSinceMs = now
+                            switchCurrentQuality(
+                                lower,
+                                "Jaringan lambat — kualitas diturunkan ke " +
+                                    "${lower.label} supaya tetap bunyi",
+                            )
+                        }
+                    }
+                } else {
+                    bufferingSinceMs = 0L
+                    if (!buffering) bufferingNotice = null
+                    // Buffer sehat lama: kualitas efektif naik lagi untuk
+                    // lagu berikutnya (tanpa mengganggu lagu berjalan).
+                    val aheadSec = (c.bufferedPosition - c.currentPosition) / 1000
+                    if (online && c.isPlaying && aheadSec > 45 &&
+                        effectiveQuality != streamQuality
+                    ) {
+                        effectiveQuality = streamQuality
+                    }
+                }
             }
             delay(250)
         }
@@ -1342,6 +1463,34 @@ fun WaveListApp() {
         },
         bottomBar = {
             Column {
+                // Error putar + status buffering lama: tampil di tab mana
+                // pun, bukan hanya tab Cari seperti dulu.
+                AnimatedVisibility(
+                    visible = playerError != null || bufferingNotice != null,
+                    enter = slideInVertically(appleSpring()) { it } + fadeIn(tween(220)),
+                    exit = slideOutVertically(appleSpring()) { it } + fadeOut(tween(180)),
+                ) {
+                    Surface(
+                        color = if (playerError != null) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Text(
+                            playerError ?: bufferingNotice ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (playerError != null) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { playerError = null }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                }
                 AnimatedVisibility(
                     visible = toast != null,
                     enter = slideInVertically(appleSpring()) { it } + fadeIn(tween(220)),
@@ -1659,8 +1808,19 @@ fun WaveListApp() {
             ) {
                 SettingsScreen(
                     quality = streamQuality,
+                    downloadQuality = downloadQuality,
+                    onDownloadQualityChange = { quality ->
+                        downloadQuality = quality
+                        settingsStore.downloadQuality = quality
+                        toast = if (quality == null) {
+                            "Kualitas unduhan: ikuti kualitas stream"
+                        } else {
+                            "Kualitas unduhan: ${quality.label} (unduhan baru)"
+                        }
+                    },
                     onQualityChange = { quality ->
                         streamQuality = quality
+                        effectiveQuality = quality
                         settingsStore.quality = quality
                         toast = "Kualitas stream: ${quality.label} (berlaku lagu berikutnya)"
                     },
@@ -3385,6 +3545,8 @@ private fun fmtFreqHz(hz: Int): String =
 fun SettingsScreen(
     quality: StreamQuality,
     onQualityChange: (StreamQuality) -> Unit,
+    downloadQuality: StreamQuality?,
+    onDownloadQualityChange: (StreamQuality?) -> Unit,
     sleepLabel: String?,
     onSleepTimer: () -> Unit,
     onClose: () -> Unit,
@@ -3443,7 +3605,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader("Kualitas stream", "Mode hemat kuota untuk putar + unduhan baru")
+                SettingsHeader("Kualitas stream", "Mode hemat kuota untuk putar online")
                 for (option in StreamQuality.entries) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -3467,12 +3629,54 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    "Berlaku untuk lagu berikutnya dan unduhan baru. " +
-                        "Lagu yang sudah terunduh tidak berubah.",
+                    "Berlaku untuk lagu berikutnya. Bila jaringan terlalu " +
+                        "lambat, kualitas diturunkan otomatis supaya tetap bunyi.",
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                 )
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Kualitas unduhan",
+                    "File lebih kecil = unduhan lebih cepat selesai",
+                )
+                val options: List<Pair<StreamQuality?, String>> = listOf(
+                    null to "Ikuti kualitas stream di atas.",
+                    StreamQuality.HIGH to "Kualitas terbaik, file paling besar.",
+                    StreamQuality.SAVER to
+                        "File kira-kira separuh — unduhan ±2x lebih cepat, " +
+                        "suara sedikit di bawah Tinggi.",
+                    StreamQuality.ULTRA_SAVER to
+                        "File kira-kira sepertiga — tercepat untuk jaringan lambat.",
+                )
+                for ((option, description) in options) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { onDownloadQualityChange(option) }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = downloadQuality == option,
+                            onClick = { onDownloadQualityChange(option) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                option?.label ?: "Sama dengan stream",
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
             }
 

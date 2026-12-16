@@ -7,6 +7,8 @@ import com.ilwanlabs.wavelist.core.invalidateStream
 import com.ilwanlabs.wavelist.core.resolveStreamExcludingQuality
 import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -107,11 +109,19 @@ class DownloadStore(context: Context) {
             it.name.startsWith("${safeBase(song.videoId)}.") && it.name.endsWith(".part")
         } ?: return null
         val meta = File(downloadsDir, "${safeBase(song.videoId)}.part.json")
-        val total = runCatching {
-            JSONObject(meta.readText()).optLong("totalBytes", 0)
-        }.getOrDefault(0)
+        val json = runCatching { JSONObject(meta.readText()) }.getOrNull()
+        val total = json?.optLong("totalBytes", 0) ?: 0
         if (total <= 0) return null
-        return (part.length() * 100 / total).toInt().coerceIn(0, 100)
+        // Sidecar v2: .part dialokasikan sebesar total sejak awal,
+        // jadi persen dari jumlah byte segmen yang benar-benar ada,
+        // bukan dari panjang file.
+        val segs = json?.optJSONArray("segments")
+        val have = if (segs != null) {
+            var sum = 0L
+            for (i in 0 until segs.length()) sum += segs.optLong(i, 0)
+            sum
+        } else part.length()
+        return (have * 100 / total).toInt().coerceIn(0, 100)
     }
 
     private fun serialize(records: List<DownloadRecord>): String {
@@ -303,6 +313,7 @@ suspend fun downloadSong(
     downloadsDir: File,
     quality: StreamQuality = StreamQuality.HIGH,
     isCancelled: () -> Boolean = { false },
+    maxParallel: () -> Int = { 4 },
     onProgress: (DownloadProgress) -> Unit,
 ): DownloadRecord = withContext(Dispatchers.IO) {
     var lastError: Exception? = null
@@ -319,7 +330,7 @@ suspend fun downloadSong(
                 resolveStreamExcludingQuality(song.videoId, excludeClient!!, quality.core)
             }
             lastClient = info.clientName
-            return@withContext downloadFrom(song, info, downloadsDir, quality, isCancelled, onProgress)
+            return@withContext downloadFrom(song, info, downloadsDir, quality, isCancelled, maxParallel, onProgress)
         } catch (e: DownloadCancelledException) {
             throw e
         } catch (e: CancellationException) {
@@ -357,13 +368,54 @@ suspend fun downloadSong(
     @Suppress("UNREACHABLE_CODE")
     throw lastError ?: IllegalStateException("Unduhan gagal")
 }
+/**
+ * Kecepatan rata-rata jendela 5 detik: label kecepatan/ETA stabil,
+ * tidak melompat mengikuti lonjakan sesaat.
+ */
+private class SpeedTracker {
+    private val samples = ArrayDeque<Pair<Long, Long>>() // (ms, totalByte)
 
-private fun downloadFrom(
+    @Synchronized
+    fun speedBps(nowMs: Long, totalBytes: Long): Long {
+        samples.addLast(nowMs to totalBytes)
+        while (samples.size > 2 && nowMs - samples.first().first > 5_000) {
+            samples.removeFirst()
+        }
+        val (t0, b0) = samples.first()
+        val dt = nowMs - t0
+        if (dt < 1_000) return 0
+        return ((totalBytes - b0) * 1000 / dt).coerceAtLeast(0)
+    }
+}
+
+private const val DOWNLOAD_CHUNK_BYTES = 512L * 1024
+
+/**
+ * Unduh dengan segmen paralel + chunk Range terbatas.
+ *
+ * Kenapa bukan satu GET penuh seperti dulu: googlevideo men-throttle
+ * request panjang secara proporsional bitrate. Terbukti probe
+ * wkmserver 16 Des 2026 (Beautiful As You itag 251, 3,54 MB):
+ * satu koneksi penuh 101,9 dtk (35 KB/s), chunk 512 KB berurutan
+ * 3,5 dtk (1,00 MB/s), paralel 4 segmen 0,66 dtk (5,35 MB/s).
+ * Jadi "unduhan lambat" Bos sebagian besar throttle server per
+ * request, bukan cuma jaringan — dan itu bisa diperbaiki aplikasi.
+ *
+ * Resume-aman: file .part dialokasikan sebesar total, tiap segmen
+ * menulis di offset-nya (FileChannel positional write), keadaan
+ * per segmen persisten di sidecar .part.json v2. Putus di tengah =
+ * lanjut per segmen dari byte terakhir, bukan dari nol.
+ * Adaptif: koneksi paralel dikurangi bila throughput total rendah
+ * (jaringan sangat lambat tidak dibebani banyak koneksi) atau bila
+ * lagu yang sedang streaming buffer-nya tipis (limit dari pemanggil).
+ */
+private suspend fun downloadFrom(
     song: Song,
     info: StreamInfo,
     downloadsDir: File,
     quality: StreamQuality,
     isCancelled: () -> Boolean,
+    maxParallel: () -> Int,
     onProgress: (DownloadProgress) -> Unit,
 ): DownloadRecord {
     downloadsDir.mkdirs()
@@ -372,10 +424,342 @@ private fun downloadFrom(
     val finalFile = File(downloadsDir, "$base.$ext")
     val partFile = File(downloadsDir, "$base.$ext.part")
     val metaFile = File(downloadsDir, "$base.part.json")
+    // .part format lain untuk lagu yang sama tidak berguna lagi.
+    downloadsDir.listFiles()?.forEach {
+        if (it.name.startsWith("$base.") && it.name.endsWith(".part") && it != partFile) {
+            it.delete()
+        }
+    }
 
-    // Resume hanya bila .part memang dari format yang sama. Sidecar
-    // mencatat itag; .part warisan versi lama (tanpa sidecar) hanya
-    // diterima untuk kualitas Tinggi (bawaan saat itu).
+    // Total + dukungan Range dari request 1 byte.
+    val total = probeTotalBytes(info)
+        ?: return downloadSingleChunked(
+            song, info, downloadsDir, quality, isCancelled, onProgress
+        )
+
+    val segCount = when {
+        total >= 2_000_000 -> 4
+        total >= 512_000 -> 2
+        else -> 1
+    }
+    val segStart = LongArray(segCount) { total * it / segCount }
+    val segEnd = LongArray(segCount) {
+        if (it + 1 == segCount) total else total * (it + 1) / segCount
+    }
+    val done = LongArray(segCount)
+
+    // Pulihkan keadaan: sidecar v2 (per segmen), atau .part warisan
+    // versi lama yang kontigu dari awal file.
+    val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
+    val metaItag = meta?.optInt("itag", -1) ?: -1
+    val sameFormat = when {
+        metaItag > 0 -> metaItag == info.itag.toInt() &&
+            meta?.optLong("totalBytes", -1) == total
+        else -> quality == StreamQuality.HIGH
+    }
+    if (partFile.exists() && partFile.length() > 0 && sameFormat) {
+        val savedSegs = meta?.optJSONArray("segments")
+        if (savedSegs != null && meta.optInt("segmentCount", -1) == segCount) {
+            for (i in 0 until segCount) {
+                done[i] = savedSegs.optLong(i, 0)
+                    .coerceIn(0, segEnd[i] - segStart[i])
+            }
+        } else {
+            // Warisan kontigu: byte [0, len) sudah benar.
+            var left = partFile.length().coerceAtMost(total)
+            for (i in 0 until segCount) {
+                val take = minOf(left, segEnd[i] - segStart[i])
+                done[i] = take
+                left -= take
+                if (left <= 0) break
+            }
+        }
+    } else if (partFile.exists()) {
+        partFile.delete()
+    }
+    val resumedBytes = done.sum()
+
+    val tracker = SpeedTracker()
+    val startedMs = System.currentTimeMillis()
+    var lastEmitMs = 0L
+    var lastPersistMs = 0L
+    val stateLock = Any()
+
+    fun persistStateLocked() {
+        runCatching {
+            val arr = JSONArray()
+            for (d in done) arr.put(d)
+            val tmp = File(downloadsDir, "$base.part.json.tmp")
+            tmp.writeText(
+                JSONObject()
+                    .put("version", 2)
+                    .put("itag", info.itag.toInt())
+                    .put("totalBytes", total)
+                    .put("segmentCount", segCount)
+                    .put("segments", arr)
+                    .toString()
+            )
+            if (!tmp.renameTo(metaFile)) {
+                tmp.copyTo(metaFile, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    fun emit(force: Boolean = false, note: String? = null) {
+        val now = System.currentTimeMillis()
+        synchronized(stateLock) {
+            if (!force && now - lastEmitMs < 500) return
+            lastEmitMs = now
+            if (now - lastPersistMs >= 2_000 || force) {
+                lastPersistMs = now
+                persistStateLocked()
+            }
+            val written = done.sum()
+            val speed = tracker.speedBps(now, written)
+            onProgress(
+                DownloadProgress(
+                    percent = (written * 100 / total).toInt().coerceIn(0, 100),
+                    downloadedBytes = written,
+                    totalBytes = total,
+                    speedBps = speed,
+                    etaSeconds = if (speed > 0 && written < total) {
+                        (total - written) / speed
+                    } else null,
+                    note = note ?: if (resumedBytes > 0 &&
+                        now - startedMs < 4_000
+                    ) {
+                        "Melanjutkan dari ${fmtBytes(resumedBytes)} yang sudah terunduh"
+                    } else null,
+                )
+            )
+        }
+    }
+
+    /** Batas koneksi aktif saat ini: pemanggil + adaptasi kecepatan. */
+    fun currentLimit(): Int {
+        var limit = maxParallel().coerceIn(1, segCount)
+        val elapsed = System.currentTimeMillis() - startedMs
+        if (elapsed > 6_000) {
+            val written = synchronized(stateLock) { done.sum() }
+            val avg = (written - resumedBytes) * 1000 / elapsed
+            // Jaringan sangat lambat: banyak koneksi hanya menambah
+            // overhead dan berebut dengan lagu yang sedang bunyi.
+            limit = minOf(
+                limit, when {
+                    avg < 60_000 -> 1
+                    avg < 150_000 -> 2
+                    else -> segCount
+                }
+            )
+        }
+        return limit.coerceAtLeast(1)
+    }
+
+    val raf = java.io.RandomAccessFile(partFile, "rw")
+    try {
+        if (raf.length() != total) raf.setLength(total)
+        val channel = raf.channel
+        emit(force = true)
+        coroutineScope {
+            val jobs = (0 until segCount).map { seg ->
+                async(Dispatchers.IO) {
+                    downloadSegment(
+                        info = info,
+                        channel = channel,
+                        segStart = segStart[seg],
+                        segEnd = segEnd[seg],
+                        doneRef = { synchronized(stateLock) { done[seg] } },
+                        advance = { n ->
+                            synchronized(stateLock) { done[seg] += n }
+                            emit()
+                        },
+                        mayRun = {
+                            // Peringkat di antara segmen belum selesai:
+                            // hanya `limit` terdepan yang boleh jalan.
+                            val limit = currentLimit()
+                            synchronized(stateLock) {
+                                val unfinished = (0 until segCount)
+                                    .filter { done[it] < segEnd[it] - segStart[it] }
+                                unfinished.indexOf(seg) in 0 until limit
+                            }
+                        },
+                        isCancelled = isCancelled,
+                        onNote = { note -> emit(force = true, note = note) },
+                    )
+                }
+            }
+            jobs.forEach { it.await() }
+        }
+        emit(force = true)
+        synchronized(stateLock) { persistStateLocked() }
+        val written = synchronized(stateLock) { done.sum() }
+        if (written != total) {
+            throw IllegalStateException(
+                "Unduhan tidak utuh: $written dari $total byte"
+            )
+        }
+    } finally {
+        runCatching { raf.close() }
+    }
+    if (finalFile.exists()) finalFile.delete()
+    if (!partFile.renameTo(finalFile)) {
+        partFile.copyTo(finalFile, overwrite = true)
+        partFile.delete()
+    }
+    metaFile.delete()
+    return DownloadRecord(
+        song = song,
+        fileName = finalFile.name,
+        sizeBytes = finalFile.length(),
+        downloadedAt = System.currentTimeMillis(),
+        mimeType = info.mimeType,
+    )
+}
+
+/** Total byte via Range 0-0; null bila server tidak mendukung Range. */
+private fun probeTotalBytes(info: StreamInfo): Long? {
+    val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 20_000
+        readTimeout = 30_000
+        instanceFollowRedirects = true
+        setRequestProperty("User-Agent", info.userAgent)
+        setRequestProperty("Range", "bytes=0-0")
+    }
+    try {
+        val code = conn.responseCode
+        if (code == 403) {
+            throw DownloadHttpException(
+                code, "HTTP $code dari server stream (klien ${info.clientName})"
+            )
+        }
+        if (code != 206) return null
+        return conn.getHeaderField("Content-Range")
+            ?.substringAfter('/', "")?.toLongOrNull()
+            ?.takeIf { it > 0 }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+/** Satu segmen: chunk Range 512 KB berurutan di dalam rentangnya. */
+private suspend fun downloadSegment(
+    info: StreamInfo,
+    channel: java.nio.channels.FileChannel,
+    segStart: Long,
+    segEnd: Long,
+    doneRef: () -> Long,
+    advance: (Long) -> Unit,
+    mayRun: () -> Boolean,
+    isCancelled: () -> Boolean,
+    onNote: (String) -> Unit,
+) {
+    var failures = 0
+    while (true) {
+        if (isCancelled()) throw DownloadCancelledException()
+        val done = doneRef()
+        if (segStart + done >= segEnd) return
+        if (!mayRun()) {
+            delay(400)
+            continue
+        }
+        val from = segStart + done
+        val to = minOf(from + DOWNLOAD_CHUNK_BYTES, segEnd) - 1
+        try {
+            fetchChunk(info, channel, from, to, isCancelled, advance)
+            failures = 0
+        } catch (e: DownloadCancelledException) {
+            throw e
+        } catch (e: DownloadHttpException) {
+            if (e.code == 403 || e.code == 404) throw e
+            failures++
+            if (failures > 5) throw e
+            onNote("Koneksi putus — menyambung lagi…")
+            delay(minOf(2_000L shl (failures - 1), 15_000L))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            failures++
+            if (failures > 5) throw e
+            onNote("Koneksi putus — menyambung lagi…")
+            delay(minOf(2_000L shl (failures - 1), 15_000L))
+        }
+    }
+}
+
+/** Ambil satu chunk Range dan tulis di offset file yang tepat. */
+private fun fetchChunk(
+    info: StreamInfo,
+    channel: java.nio.channels.FileChannel,
+    from: Long,
+    to: Long,
+    isCancelled: () -> Boolean,
+    advance: (Long) -> Unit,
+) {
+    val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 20_000
+        readTimeout = 30_000
+        instanceFollowRedirects = true
+        setRequestProperty("User-Agent", info.userAgent)
+        setRequestProperty("Range", "bytes=$from-$to")
+    }
+    try {
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw DownloadHttpException(
+                code, "HTTP $code dari server stream (klien ${info.clientName})"
+            )
+        }
+        if (code == 200 && from > 0) {
+            // Server mengabaikan Range: menulis ini di offset segmen
+            // akan merusak file. Gagal jujur, retry jalur lain.
+            throw IllegalStateException(
+                "Server mengabaikan Range unduhan (klien ${info.clientName})"
+            )
+        }
+        var pos = from
+        conn.inputStream.use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (pos <= to) {
+                if (isCancelled()) throw DownloadCancelledException()
+                val want = minOf(buffer.size.toLong(), to - pos + 1).toInt()
+                val n = input.read(buffer, 0, want)
+                if (n < 0) break
+                val bb = java.nio.ByteBuffer.wrap(buffer, 0, n)
+                var writtenAt = pos
+                while (bb.hasRemaining()) {
+                    writtenAt += channel.write(bb, writtenAt)
+                }
+                pos += n
+                advance(n.toLong())
+            }
+        }
+        if (pos <= to) {
+            throw IllegalStateException(
+                "Unduhan tidak utuh: chunk berhenti di $pos dari ${to + 1}"
+            )
+        }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+/**
+ * Cadangan bila server tidak mendukung Range: chunk berurutan
+ * menempel di akhir .part (resume kontigu seperti versi lama).
+ */
+private fun downloadSingleChunked(
+    song: Song,
+    info: StreamInfo,
+    downloadsDir: File,
+    quality: StreamQuality,
+    isCancelled: () -> Boolean,
+    onProgress: (DownloadProgress) -> Unit,
+): DownloadRecord {
+    val ext = extensionFor(info.mimeType)
+    val base = safeBase(song.videoId)
+    val finalFile = File(downloadsDir, "$base.$ext")
+    val partFile = File(downloadsDir, "$base.$ext.part")
+    val metaFile = File(downloadsDir, "$base.part.json")
     var resumeFrom = 0L
     if (partFile.exists() && partFile.length() > 0) {
         val metaItag = runCatching {
@@ -385,124 +769,102 @@ private fun downloadFrom(
             metaItag > 0 -> metaItag == info.itag.toInt()
             else -> quality == StreamQuality.HIGH
         }
-        if (sameFormat) resumeFrom = partFile.length() else partFile.delete()
+        // Sidecar v2 = file dialokasikan penuh, isinya berlubang:
+        // tidak aman ditempel kontigu, mulai bersih.
+        val segmented = runCatching {
+            JSONObject(metaFile.readText()).optInt("version", 1) >= 2
+        }.getOrDefault(false)
+        if (sameFormat && !segmented) resumeFrom = partFile.length()
+        else partFile.delete()
     }
-    // .part format lain untuk lagu yang sama tidak berguna lagi.
-    downloadsDir.listFiles()?.forEach {
-        if (it.name.startsWith("$base.") && it.name.endsWith(".part") && it != partFile) {
-            it.delete()
-        }
-    }
-
-    val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 20_000
-        // Jaringan 7 KB/s tetap mengirim byte; timeout ini hanya untuk
-        // koneksi yang benar-benar diam membeku.
-        readTimeout = 60_000
-        instanceFollowRedirects = true
-        setRequestProperty("User-Agent", info.userAgent)
-        if (resumeFrom > 0) setRequestProperty("Range", "bytes=$resumeFrom-")
-    }
-    try {
-        val code = conn.responseCode
-        if (code == 416 && resumeFrom > 0) {
-            // Range di luar file: .part mungkin sudah utuh atau rusak.
-            // Buang dan mulai bersih pada percobaan berikutnya.
-            partFile.delete(); metaFile.delete()
-            throw IllegalStateException("Unduhan tidak utuh: posisi resume ditolak server")
-        }
-        if (code !in 200..299) {
-            throw DownloadHttpException(code, "HTTP $code dari server stream (klien ${info.clientName})")
-        }
-        val appending = resumeFrom > 0 && code == 206
-        if (resumeFrom > 0 && !appending) {
-            // Server mengabaikan Range dan mengirim dari awal: mulai ulang
-            // file-nya (bukan menyambung dua awal file jadi satu).
-            resumeFrom = 0
-        }
-        val rangeTotal = conn.getHeaderField("Content-Range")
-            ?.substringAfter('/', "")?.toLongOrNull()
-        val total = rangeTotal
-            ?: conn.contentLengthLong.takeIf { it > 0 }?.let { it + resumeFrom }
-        if (total != null) {
-            runCatching {
-                metaFile.writeText(
-                    JSONObject()
-                        .put("itag", info.itag.toInt())
-                        .put("totalBytes", total)
-                        .toString()
-                )
-            }
-        }
-        var written = resumeFrom
-        var lastEmitMs = 0L
-        var lastEmitBytes = written
-        var speedBps = 0L
-        val startedMs = System.currentTimeMillis()
-        fun emit(force: Boolean = false) {
-            val now = System.currentTimeMillis()
-            if (!force && now - lastEmitMs < 500) return
-            val dt = (now - lastEmitMs).coerceAtLeast(1)
-            if (lastEmitMs > 0) {
-                val instant = (written - lastEmitBytes) * 1000 / dt
-                // Rata-rata bergerak: label kecepatan tidak melompat-lompat.
-                speedBps = if (speedBps == 0L) instant
-                else (speedBps * 2 + instant) / 3
-            }
-            lastEmitMs = now
-            lastEmitBytes = written
-            val percent = total?.let { (written * 100 / it).toInt().coerceIn(0, 100) }
-            val eta = if (total != null && speedBps > 0 && written < total) {
-                (total - written) / speedBps
-            } else null
-            onProgress(
-                DownloadProgress(
-                    percent = percent,
-                    downloadedBytes = written,
-                    totalBytes = total,
-                    speedBps = speedBps,
-                    etaSeconds = eta,
-                    note = if (appending && now - startedMs < 4_000 && resumeFrom > 0) {
-                        "Melanjutkan dari ${fmtBytes(resumeFrom)} yang sudah terunduh"
-                    } else null,
-                )
+    val tracker = SpeedTracker()
+    var written = resumeFrom
+    var lastEmitMs = 0L
+    fun emit(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEmitMs < 500) return
+        lastEmitMs = now
+        onProgress(
+            DownloadProgress(
+                percent = null,
+                downloadedBytes = written,
+                totalBytes = null,
+                speedBps = tracker.speedBps(now, written),
+                etaSeconds = null,
+                note = null,
             )
-        }
-        emit(force = true)
-        conn.inputStream.use { input ->
-            BufferedOutputStream(FileOutputStream(partFile, appending), 128 * 1024).use { output ->
-                val buffer = ByteArray(128 * 1024)
-                while (true) {
-                    if (isCancelled()) throw DownloadCancelledException()
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    output.write(buffer, 0, n)
-                    written += n
-                    emit()
-                }
-                output.flush()
-            }
-        }
-        emit(force = true)
-        if (written <= 0) throw IllegalStateException("Unduhan kosong")
-        if (total != null && written != total) {
-            // .part DIPERTAHANKAN: percobaan berikutnya resume dari sini.
-            throw IllegalStateException("Unduhan tidak utuh: $written dari $total byte")
-        }
-        if (finalFile.exists()) finalFile.delete()
-        if (!partFile.renameTo(finalFile)) {
-            partFile.copyTo(finalFile, overwrite = true)
-            partFile.delete()
-        }
-        metaFile.delete()
-        return DownloadRecord(
-            song = song,
-            fileName = finalFile.name,
-            sizeBytes = finalFile.length(),
-            downloadedAt = System.currentTimeMillis(),
-            mimeType = info.mimeType,
         )
-    } finally {
-        conn.disconnect()
     }
+    // Chunk Range berurutan juga di jalur cadangan (anti-throttle).
+    while (true) {
+        if (isCancelled()) throw DownloadCancelledException()
+        val from = written
+        val to = from + DOWNLOAD_CHUNK_BYTES - 1
+        val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", info.userAgent)
+            setRequestProperty("Range", "bytes=$from-$to")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 416 && written > 0) break // sudah di akhir file
+            if (code !in 200..299) {
+                throw DownloadHttpException(
+                    code,
+                    "HTTP $code dari server stream (klien ${info.clientName})"
+                )
+            }
+            val total = conn.getHeaderField("Content-Range")
+                ?.substringAfter('/', "")?.toLongOrNull()
+            if (total != null) {
+                runCatching {
+                    metaFile.writeText(
+                        JSONObject()
+                            .put("itag", info.itag.toInt())
+                            .put("totalBytes", total)
+                            .toString()
+                    )
+                }
+            }
+            var got = 0L
+            conn.inputStream.use { input ->
+                BufferedOutputStream(
+                    FileOutputStream(partFile, written > 0), 128 * 1024
+                ).use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    while (true) {
+                        if (isCancelled()) throw DownloadCancelledException()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        written += n
+                        got += n
+                        emit()
+                    }
+                    output.flush()
+                }
+            }
+            emit(force = true)
+            if (got < DOWNLOAD_CHUNK_BYTES) break // chunk pendek = EOF
+            if (total != null && written >= total) break
+        } finally {
+            conn.disconnect()
+        }
+    }
+    if (written <= 0) throw IllegalStateException("Unduhan kosong")
+    if (finalFile.exists()) finalFile.delete()
+    if (!partFile.renameTo(finalFile)) {
+        partFile.copyTo(finalFile, overwrite = true)
+        partFile.delete()
+    }
+    metaFile.delete()
+    return DownloadRecord(
+        song = song,
+        fileName = finalFile.name,
+        sizeBytes = finalFile.length(),
+        downloadedAt = System.currentTimeMillis(),
+        mimeType = info.mimeType,
+    )
 }

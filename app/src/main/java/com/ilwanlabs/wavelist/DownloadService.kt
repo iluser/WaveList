@@ -287,6 +287,17 @@ object DownloadEngine {
                         downloadsDir = store!!.downloadsDir,
                         quality = item.quality,
                         isCancelled = { cancelCurrentId == song.videoId },
+                        // Lagu yang sedang streaming selalu prioritas:
+                        // buffer tipis -> unduhan turun ke 1 koneksi.
+                        maxParallel = {
+                            val pb = PlaybackService.instance
+                            when {
+                                pb == null || !pb.streamingOnline -> 4
+                                pb.bufferedAheadSeconds < 15 -> 1
+                                pb.bufferedAheadSeconds < 40 -> 2
+                                else -> 3
+                            }
+                        },
                     ) { progress ->
                         scope.launch {
                             if (states[song.videoId] is DownloadState.Downloading) {
