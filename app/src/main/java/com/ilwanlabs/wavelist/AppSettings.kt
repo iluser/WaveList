@@ -75,6 +75,17 @@ class SettingsStore(context: Context) {
             }.apply()
         }
 
+    /**
+     * Layar tetap menyala selama layar lirik terbuka (abaikan timeout
+     * layar HP). Default ON atas permintaan pengguna; pilihan dimatikan
+     * diingat. Hanya berlaku di layar lirik, bukan tab/player biasa.
+     */
+    var lyricsKeepScreenOn: Boolean
+        get() = prefs.getBoolean(KEY_LYRICS_KEEP_SCREEN_ON, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LYRICS_KEEP_SCREEN_ON, value).apply()
+        }
+
     fun loadEq(): EqSettings = EqSettings(
         enabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
         presetIndex = prefs.getInt(KEY_EQ_PRESET, -1),
@@ -104,6 +115,7 @@ class SettingsStore(context: Context) {
         const val KEY_EQ_BANDS = "eq_bands_mb"
         const val KEY_BASS_ENABLED = "bass_enabled"
         const val KEY_BASS_STRENGTH = "bass_strength"
+        const val KEY_LYRICS_KEEP_SCREEN_ON = "lyrics_keep_screen_on"
     }
 }
 

@@ -1,6 +1,9 @@
 package com.ilwanlabs.wavelist
 
+import android.app.Activity
+import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.view.WindowManager
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -39,6 +42,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -57,6 +61,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,9 +104,27 @@ fun LyricsScreen(
     onPrev: () -> Unit,
     onSeek: (Long) -> Unit,
     onToggleLike: () -> Unit,
+    keepScreenOn: Boolean,
+    onToggleKeepScreenOn: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // Layar tetap menyala HANYA selama layar lirik ini terbuka dan opsi
+    // aktif: flag window dipasang saat masuk, dilepas saat opsi dimatikan
+    // atau layar lirik ditutup (dispose). Tab/player biasa tidak pernah
+    // menahan layar. Sengaja tanpa timeout sendiri — dijeda lama pun
+    // layar tetap menyala sesuai opsi; trade-off baterai ada di Pengaturan.
+    DisposableEffect(keepScreenOn) {
+        val window = (context as? Activity
+            ?: (context as? ContextWrapper)?.baseContext as? Activity)?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     val listState = rememberLazyListState()
 
     // --- Warna dominan artwork -------------------------------------------
@@ -243,13 +267,48 @@ fun LyricsScreen(
                     color = Color.White,
                     modifier = Modifier.weight(1f),
                 )
+                // Toggle layar tetap menyala: pill berlabel di header,
+                // keadaan aktif terlihat dari ikon matahari + teksnya.
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (keepScreenOn) Color.White.copy(alpha = 0.92f)
+                            else Color.Black.copy(alpha = 0.38f),
+                        )
+                        .clickable(onClick = onToggleKeepScreenOn)
+                        .semantics {
+                            contentDescription = if (keepScreenOn) {
+                                "Layar tetap menyala aktif. Ketuk untuk mematikan."
+                            } else {
+                                "Layar tetap menyala mati. Ketuk untuk mengaktifkan."
+                            }
+                        }
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(
+                        Glyph.Sun, Modifier.size(17.dp),
+                        tint = if (keepScreenOn) Color(0xFF0B2E2A)
+                        else Color.White.copy(alpha = 0.75f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (keepScreenOn) "Tetap menyala" else "Layar normal",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (keepScreenOn) Color(0xFF0B2E2A)
+                        else Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                    )
+                }
                 if (lyrics != null) {
                     Text(
                         if (synced) "Sinkron · ${lyrics.source}" else lyrics.source,
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.65f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(end = 12.dp),
+                        modifier = Modifier.padding(start = 10.dp, end = 12.dp),
                     )
                 }
             }

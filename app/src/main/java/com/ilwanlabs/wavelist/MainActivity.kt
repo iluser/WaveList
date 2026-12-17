@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Stop, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
-    Moon, Gear, Sliders, ChevronDown,
+    Moon, Gear, Sliders, ChevronDown, Sun,
 }
 
 @Composable
@@ -394,6 +394,22 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     strokeWidth = w * 0.12f, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.78f, h * 0.36f), Offset(w * 0.5f, h * 0.64f),
                     strokeWidth = w * 0.12f, cap = StrokeCap.Round)
+            }
+            Glyph.Sun -> {
+                // Matahari: layar tetap menyala di layar lirik.
+                val sw = w * 0.1f
+                drawCircle(tint, radius = w * 0.2f, center = Offset(w * 0.5f, h * 0.5f))
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    drawLine(
+                        tint,
+                        Offset(w * (0.5f + 0.3f * kotlin.math.cos(a).toFloat()),
+                            h * (0.5f + 0.3f * kotlin.math.sin(a).toFloat())),
+                        Offset(w * (0.5f + 0.42f * kotlin.math.cos(a).toFloat()),
+                            h * (0.5f + 0.42f * kotlin.math.sin(a).toFloat())),
+                        sw, StrokeCap.Round,
+                    )
+                }
             }
             Glyph.List -> {
                 val sw = w * 0.11f
@@ -694,6 +710,14 @@ fun WaveListApp() {
         mutableStateOf(settingsStore.downloadQuality)
     }
     var showSettings by remember { mutableStateOf(false) }
+    // Layar tetap menyala khusus layar lirik (default ON, persisten).
+    var lyricsKeepScreenOn by remember {
+        mutableStateOf(settingsStore.lyricsKeepScreenOn)
+    }
+    fun setLyricsKeepScreenOn(value: Boolean) {
+        lyricsKeepScreenOn = value
+        settingsStore.lyricsKeepScreenOn = value
+    }
     var showSleepDialog by remember { mutableStateOf(false) }
     // Denyut 1 detik untuk label hitung mundur sleep timer.
     var sleepNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1919,6 +1943,8 @@ fun WaveListApp() {
                   },
                   sleepLabel = sleepLabel,
                   onSleepTimer = { showSleepDialog = true },
+                  lyricsKeepScreenOn = lyricsKeepScreenOn,
+                  onLyricsKeepScreenOnChange = { setLyricsKeepScreenOn(it) },
                   onClose = { showSettings = false },
               )
           }
@@ -1944,6 +1970,15 @@ fun WaveListApp() {
             onPrev = { prev() },
             onSeek = { controller?.seekTo(it) },
             onToggleLike = { toggleLike(lyricsSong) },
+            keepScreenOn = lyricsKeepScreenOn,
+            onToggleKeepScreenOn = {
+                setLyricsKeepScreenOn(!lyricsKeepScreenOn)
+                toast = if (lyricsKeepScreenOn) {
+                    "Layar tetap menyala saat lirik dibuka"
+                } else {
+                    "Layar mengikuti timeout HP lagi"
+                }
+            },
         )
       }
     }
@@ -3722,6 +3757,8 @@ fun SettingsScreen(
     onDownloadQualityChange: (StreamQuality?) -> Unit,
     sleepLabel: String?,
     onSleepTimer: () -> Unit,
+    lyricsKeepScreenOn: Boolean,
+    onLyricsKeepScreenOnChange: (Boolean) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -3883,6 +3920,47 @@ fun SettingsScreen(
                         )
                     }
                     Text("Pilih", color = primary, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Layar lirik",
+                    "Layar tetap menyala selama lirik dibuka",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            onLyricsKeepScreenOnChange(!lyricsKeepScreenOn)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(
+                        Glyph.Sun, Modifier.size(26.dp),
+                        tint = if (lyricsKeepScreenOn) primary else muted,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Layar tetap menyala",
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Saat layar lirik terbuka, layar tidak mati " +
+                                "kena batas waktu nyala HP — juga saat lagu " +
+                                "dijeda. Hanya di layar lirik, bukan di " +
+                                "tab/player biasa. Layar yang terus menyala " +
+                                "memakai baterai lebih banyak.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                    Switch(
+                        checked = lyricsKeepScreenOn,
+                        onCheckedChange = onLyricsKeepScreenOnChange,
+                    )
                 }
                 Spacer(Modifier.height(16.dp))
             }

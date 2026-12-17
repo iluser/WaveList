@@ -133,6 +133,9 @@ and inside the app.
   title/artist/duration; plain lyrics from YouTube Music (anonymous
   InnerTube) are the fallback, then plain LRCLIB lyrics. Lyrics are never
   invented — unavailable means an honest "not available" state.
+- Keep-screen-on while lyrics are open (on by default, toggle in the
+  lyrics header or Settings): the display ignores the phone's screen
+  timeout only on the lyrics screen, never on tabs or the player.
 - Lyrics are cached on disk per song (bounded, LRU). Downloaded songs
   additionally get a **permanent per-song lyrics file** fetched in
   parallel with the audio (older downloads are backfilled when online),
