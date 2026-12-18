@@ -697,6 +697,9 @@ fun WaveListApp() {
     // Mesin unduhan hidup di foreground service + antrean persisten;
     // UI hanya membaca keadaannya (lihat DownloadService.kt).
     LaunchedEffect(Unit) { DownloadEngine.init(context) }
+    // Pembaruan dalam aplikasi: muat cache rilis + cek otomatis
+    // maks 1x/6 jam (lihat UpdateManager.kt).
+    LaunchedEffect(Unit) { UpdateManager.init(context) }
     val metadataCache = remember { MetadataCache(context) }
     val historyStore = remember { HistoryStore(context) }
     val lyricsCache = remember { LyricsCache(context) }
@@ -1562,8 +1565,20 @@ fun WaveListApp() {
                             )
                         }
                     }
-                    IconButton(onClick = { showSettings = true }) {
-                        GlyphIcon(Glyph.Gear, Modifier.size(24.dp))
+                    Box {
+                        IconButton(onClick = { showSettings = true }) {
+                            GlyphIcon(Glyph.Gear, Modifier.size(24.dp))
+                        }
+                        // Titik penanda ada pembaruan menunggu di Pengaturan.
+                        if (UpdateManager.updateAvailable) {
+                            Box(
+                                modifier = Modifier.align(Alignment.TopEnd)
+                                    .padding(top = 6.dp, end = 6.dp)
+                                    .size(9.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.primary),
+                            )
+                        }
                     }
                 },
             )
@@ -1678,6 +1693,9 @@ fun WaveListApp() {
             label = "tab",
           ) { currentTab ->
             if (currentTab == 0) {
+              Column(modifier = Modifier.fillMaxSize()) {
+                UpdateBanner()
+                Box(modifier = Modifier.weight(1f)) {
                 HomeScreen(
                     history = playHistory,
                     playlists = playlists,
@@ -1703,6 +1721,8 @@ fun WaveListApp() {
                     },
                     onClearHistory = { clearHistoryTarget = true },
                 )
+                }
+              }
             } else if (currentTab == 1) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
@@ -3818,6 +3838,8 @@ fun SettingsScreen(
                 }
             }
 
+            item { UpdateSettingsSection() }
+
             item {
                 SettingsHeader("Kualitas stream", "Mode hemat kuota untuk putar online")
                 for (option in StreamQuality.entries) {
@@ -4152,5 +4174,272 @@ fun SettingsHeader(title: String, subtitle: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pembaruan dalam aplikasi (0.6.7): banner Beranda + bagian Pengaturan
+// ---------------------------------------------------------------------------
+
+/**
+ * Tombol aksi pembaruan bersama (banner + Pengaturan): unduh & pasang,
+ * progres unduhan, izin instal, pasang sekarang, coba lagi.
+ */
+@Composable
+fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
+    val context = LocalContext.current
+    val state = UpdateManager.state
+    // Izin instal bisa berubah saat pengguna kembali dari Pengaturan
+    // sistem; periksa ulang tiap resume.
+    var canInstall by remember {
+        mutableStateOf(UpdateManager.canInstallPackages(context))
+    }
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                canInstall = UpdateManager.canInstallPackages(context)
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+    when (state) {
+        is UpdateState.Downloading -> {
+            val total = state.totalBytes.coerceAtLeast(1L)
+            val percent = (state.downloadedBytes * 100 / total).toInt()
+            Column(modifier = Modifier.fillMaxWidth()) {
+                LinearProgressIndicator(
+                    progress = { state.downloadedBytes.toFloat() / total },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Mengunduh ${info.tag}… $percent% " +
+                            "(${fmtBytes(state.downloadedBytes)} dari " +
+                            "${fmtBytes(state.totalBytes)})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { UpdateManager.cancelDownload() }) {
+                        Text("Batalkan")
+                    }
+                }
+            }
+        }
+        is UpdateState.Downloaded -> {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!canInstall) {
+                    Text(
+                        "Unduhan selesai dan terverifikasi. Android perlu " +
+                            "izin sekali: izinkan WaveList memasang aplikasi, " +
+                            "lalu kembali ke sini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { UpdateManager.openInstallPermissionSettings(context) },
+                    ) { Text("Izinkan instal dari WaveList") }
+                } else {
+                    Text(
+                        "Unduhan selesai dan terverifikasi. Ketuk untuk " +
+                            "membuka installer — Android tetap meminta " +
+                            "konfirmasi pasang.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = { UpdateManager.installDownloaded() }) {
+                        Text("Pasang ${info.tag} sekarang")
+                    }
+                }
+            }
+        }
+        is UpdateState.Failed -> {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = { UpdateManager.downloadAndInstall() }) {
+                    Text("Coba lagi")
+                }
+            }
+        }
+        else -> {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(onClick = { UpdateManager.downloadAndInstall() }) {
+                    GlyphIcon(
+                        Glyph.Download, Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Unduh & pasang")
+                }
+                if (!compact) {
+                    Text(
+                        info.asset?.let { fmtBytes(it.sizeBytes) } ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Kartu pemberitahuan pembaruan di Beranda (tidak mengganggu). */
+@Composable
+fun UpdateBanner() {
+    val info = UpdateManager.latestKnown ?: return
+    if (!UpdateManager.bannerVisible &&
+        UpdateManager.state !is UpdateState.Downloading &&
+        UpdateManager.state !is UpdateState.Downloaded
+    ) return
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(
+                    Glyph.Download, Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Pembaruan tersedia: WaveList ${info.tag}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Unduh dan pasang langsung dari aplikasi ini.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (info.whatsNew.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    info.whatsNew,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            UpdateActions(info)
+            if (UpdateManager.state !is UpdateState.Downloading &&
+                UpdateManager.state !is UpdateState.Downloaded
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { UpdateManager.snooze() }) {
+                        Text("Nanti")
+                    }
+                    TextButton(onClick = { UpdateManager.skipVersion() }) {
+                        Text("Lewati versi ini")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Bagian "Pembaruan" di Pengaturan: versi, cek manual, cek otomatis. */
+@Composable
+fun UpdateSettingsSection() {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val state = UpdateManager.state
+    val info = UpdateManager.latestKnown
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsHeader("Pembaruan", "Versi baru dari rilis resmi GitHub WaveList")
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Text(
+                "Versi terpasang: ${UpdateManager.currentVersionName(context)}",
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            when {
+                state is UpdateState.Checking -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Memeriksa pembaruan…", color = muted)
+                }
+                UpdateManager.updateAvailable && info != null -> {
+                    Text(
+                        "Ada versi baru: WaveList ${info.tag}",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (info.whatsNew.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            info.whatsNew,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = muted,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    UpdateActions(info)
+                }
+                state is UpdateState.Failed -> Text(
+                    state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                state is UpdateState.UpToDate -> Text(
+                    "Sudah versi terbaru" +
+                        (info?.let { " (rilis terakhir ${it.tag})" } ?: "") + ".",
+                    color = muted,
+                )
+                else -> Text(
+                    "Belum diperiksa. Cek otomatis berjalan maks 1x/6 jam " +
+                        "bila diaktifkan di bawah.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { UpdateManager.check(manual = true) },
+                enabled = state !is UpdateState.Checking &&
+                    state !is UpdateState.Downloading,
+            ) { Text("Cek pembaruan") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .clickable { UpdateManager.updateAutoCheck(!UpdateManager.autoCheck) }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Cek pembaruan otomatis", fontWeight = FontWeight.Bold)
+                Text(
+                    "Maks 1x/6 jam ke GitHub, hemat kuota. Pemberitahuan " +
+                        "hanya di dalam aplikasi, tidak ada notifikasi spam.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                )
+            }
+            Switch(
+                checked = UpdateManager.autoCheck,
+                onCheckedChange = { UpdateManager.updateAutoCheck(it) },
+            )
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }

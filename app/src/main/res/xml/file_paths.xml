@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Jalur yang boleh dibagikan WaveList ke aplikasi lain: hanya folder
+     unduhan pembaruan (APK rilis resmi yang sudah terverifikasi),
+     untuk dibuka installer sistem. -->
+<paths>
+    <files-path name="updates" path="updates/" />
+</paths>

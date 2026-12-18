@@ -183,6 +183,17 @@ and inside the app.
   Saver (~70 kbps), or Ultra saver (~48 kbps). The Rust core picks the
   direct-URL audio format closest to the target; the choice applies to
   the next resolve and to new downloads, never to existing download files.
+- **In-app updates**: WaveList checks the official GitHub Releases of
+  this repository (at most once per 6 hours automatically, with ETag
+  caching, plus a manual check in Settings). A new version shows a
+  quiet card on Home (with *Later* snooze and *Skip this version*) and
+  a dot on the Settings gear — never a system-notification spam. The
+  APK matching the device ABI downloads inside the app with progress
+  and resume, is verified against the release size + SHA-256 digest,
+  package name, and the installed app's signing certificate, and then
+  opens the system installer (Android still asks the user to confirm;
+  on Android 8+ the one-time "install from this app" permission is
+  requested in context).
 
 **Interface**
 

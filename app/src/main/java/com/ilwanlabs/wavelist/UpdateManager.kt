@@ -1,0 +1,663 @@
+package com.ilwanlabs.wavelist
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/**
+ * Pembaruan dalam aplikasi (0.6.7): cek rilis terbaru WaveList di
+ * GitHub, beri tahu pengguna di dalam aplikasi, unduh APK yang sesuai
+ * ABI perangkat langsung dari aplikasi, lalu buka installer sistem.
+ *
+ * Keamanan:
+ * - Hanya rilis resmi repo iluser/WaveList (endpoint tetap, tanpa token).
+ * - Ukuran + SHA-256 asset diverifikasi terhadap digest dari API GitHub.
+ * - Package name + sertifikat penandatangan APK unduhan WAJIB sama
+ *   dengan aplikasi terpasang sebelum installer dibuka; beda = ditolak.
+ * - Pemasangan tetap dikonfirmasi pengguna di dialog sistem Android
+ *   (tidak ada silent install tanpa root).
+ *
+ * Sopan ke GitHub: cek otomatis maks 1x/6 jam, memakai ETag
+ * (If-None-Match) supaya jawaban 304 tidak menghabiskan rate limit.
+ */
+
+data class UpdateAsset(
+    val name: String,
+    val url: String,
+    val sizeBytes: Long,
+    /** "sha256:<hex>" dari API GitHub, boleh null di rilis lama. */
+    val digest: String?,
+)
+
+data class UpdateInfo(
+    val tag: String,
+    val version: List<Int>,
+    val title: String,
+    val whatsNew: String,
+    val htmlUrl: String,
+    val asset: UpdateAsset?,
+)
+
+sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val info: UpdateInfo) : UpdateState
+    data class Downloading(
+        val info: UpdateInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : UpdateState
+    data class Downloaded(val info: UpdateInfo, val file: File) : UpdateState
+    data class Failed(val message: String, val info: UpdateInfo? = null) : UpdateState
+}
+
+// ---------------------------------------------------------------------------
+// Fungsi murni (diuji probe/unit): semver, pilih asset, ringkasan catatan
+// ---------------------------------------------------------------------------
+
+private val SEMVER_REGEX = Regex("""^v?(\d+)\.(\d+)\.(\d+)""")
+
+/** "v0.6.7" / "0.6.6-lyrics-awake" -> [0,6,7] / [0,6,6]; null bila bukan semver. */
+fun parseSemver(raw: String?): List<Int>? {
+    val match = SEMVER_REGEX.find(raw?.trim() ?: return null) ?: return null
+    return match.groupValues.drop(1).map { it.toInt() }
+}
+
+/** >0 bila a lebih baru dari b, <0 bila lebih lama, 0 bila sama. */
+fun compareSemver(a: List<Int>, b: List<Int>): Int {
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val diff = (a.getOrElse(i) { 0 }) - (b.getOrElse(i) { 0 })
+        if (diff != 0) return diff
+    }
+    return 0
+}
+
+/**
+ * Pilih asset APK sesuai ABI perangkat: arm64-v8a -> *-arm64.apk,
+ * armeabi-v7a -> *-armeabi-v7a.apk. Fallback: APK pertama yang ada
+ * (rilis lama satu asset universal/arm64).
+ */
+fun pickUpdateAsset(assets: List<UpdateAsset>, supportedAbis: List<String>): UpdateAsset? {
+    val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+    if (apks.isEmpty()) return null
+    for (abi in supportedAbis) {
+        val suffix = when (abi) {
+            "arm64-v8a" -> "-arm64.apk"
+            "armeabi-v7a" -> "-armeabi-v7a.apk"
+            else -> null
+        } ?: continue
+        apks.firstOrNull { it.name.endsWith(suffix, ignoreCase = true) }?.let { return it }
+    }
+    return apks.first()
+}
+
+/** Ambil bagian "What's new" catatan rilis, dibersihkan dari markdown. */
+fun extractWhatsNew(body: String?): String {
+    if (body.isNullOrBlank()) return ""
+    val lines = body.lines()
+    val start = lines.indexOfFirst {
+        it.trimStart('#', ' ').startsWith("What's new", ignoreCase = true)
+    }
+    val section = if (start >= 0) {
+        lines.drop(start + 1).takeWhile { !it.startsWith("## ") }
+    } else {
+        lines.takeWhile { !it.startsWith("## ") }
+    }
+    return section
+        .map { it.trim().removePrefix("- ").removePrefix("* ").trim() }
+        .filter { it.isNotBlank() && !it.startsWith("#") }
+        .joinToString("\n") { "• $it" }
+        .take(600)
+}
+
+// ---------------------------------------------------------------------------
+
+object UpdateManager {
+    private const val LATEST_RELEASE_URL =
+        "https://api.github.com/repos/iluser/WaveList/releases/latest"
+    private const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+    private const val SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var appContext: Context? = null
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    @Volatile private var cancelDownload = false
+
+    var state by mutableStateOf<UpdateState>(UpdateState.Idle)
+        private set
+
+    /** Info rilis terbaru yang diketahui (dari cache/cek terakhir). */
+    var latestKnown by mutableStateOf<UpdateInfo?>(null)
+        private set
+
+    var autoCheck by mutableStateOf(true)
+        private set
+
+    /** Banner Beranda boleh tampil (ada versi baru, tidak di-snooze/skip). */
+    var bannerVisible by mutableStateOf(false)
+        private set
+
+    val updateAvailable: Boolean
+        get() = latestKnown?.let { isNewer(it) } == true
+
+    private fun prefs(ctx: Context) =
+        ctx.getSharedPreferences("wavelist_updater", Context.MODE_PRIVATE)
+
+    fun currentVersionName(ctx: Context): String = runCatching {
+        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+    }.getOrNull() ?: "?"
+
+    private fun currentSemver(ctx: Context): List<Int> =
+        parseSemver(currentVersionName(ctx)) ?: listOf(0, 0, 0)
+
+    private fun isNewer(info: UpdateInfo): Boolean {
+        val ctx = appContext ?: return false
+        return compareSemver(info.version, currentSemver(ctx)) > 0
+    }
+
+    fun init(context: Context) {
+        if (appContext != null) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val p = prefs(ctx)
+        autoCheck = p.getBoolean(KEY_AUTO_CHECK, true)
+        latestKnown = loadCached(ctx)
+        refreshDerivedState()
+        val lastCheck = p.getLong(KEY_LAST_CHECK, 0L)
+        if (autoCheck && System.currentTimeMillis() - lastCheck >= CHECK_INTERVAL_MS) {
+            check(manual = false)
+        }
+    }
+
+    fun updateAutoCheck(value: Boolean) {
+        autoCheck = value
+        appContext?.let { prefs(it).edit().putBoolean(KEY_AUTO_CHECK, value).apply() }
+        if (value) check(manual = false, force = false)
+    }
+
+    private fun refreshDerivedState() {
+        val ctx = appContext ?: return
+        val info = latestKnown
+        val newer = info != null && isNewer(info)
+        if (state !is UpdateState.Downloading && state !is UpdateState.Downloaded) {
+            state = when {
+                newer -> UpdateState.Available(info!!)
+                info != null -> UpdateState.UpToDate
+                else -> UpdateState.Idle
+            }
+        }
+        bannerVisible = newer && info != null && !isSuppressed(ctx, info)
+    }
+
+    private fun isSuppressed(ctx: Context, info: UpdateInfo): Boolean {
+        val p = prefs(ctx)
+        if (p.getString(KEY_SKIPPED_TAG, null) == info.tag) return true
+        val snoozedTag = p.getString(KEY_SNOOZED_TAG, null)
+        val snoozeUntil = p.getLong(KEY_SNOOZE_UNTIL, 0L)
+        // Snooze hanya untuk versi itu; versi lebih baru lagi tetap tampil.
+        return snoozedTag == info.tag && System.currentTimeMillis() < snoozeUntil
+    }
+
+    /** "Nanti": sembunyikan banner versi ini, ingatkan lagi maks 3 hari. */
+    fun snooze() {
+        val ctx = appContext ?: return
+        val info = latestKnown ?: return
+        prefs(ctx).edit()
+            .putString(KEY_SNOOZED_TAG, info.tag)
+            .putLong(KEY_SNOOZE_UNTIL, System.currentTimeMillis() + SNOOZE_MS)
+            .apply()
+        bannerVisible = false
+    }
+
+    /** "Lewati versi ini": banner tidak tampil lagi untuk versi itu. */
+    fun skipVersion() {
+        val ctx = appContext ?: return
+        val info = latestKnown ?: return
+        prefs(ctx).edit().putString(KEY_SKIPPED_TAG, info.tag).apply()
+        bannerVisible = false
+    }
+
+    fun check(manual: Boolean, force: Boolean = manual) {
+        val ctx = appContext ?: return
+        if (checkJob?.isActive == true) return
+        if (!force) {
+            val lastCheck = prefs(ctx).getLong(KEY_LAST_CHECK, 0L)
+            if (System.currentTimeMillis() - lastCheck < CHECK_INTERVAL_MS) return
+        }
+        if (state !is UpdateState.Downloading && state !is UpdateState.Downloaded) {
+            state = UpdateState.Checking
+        }
+        checkJob = scope.launch {
+            val result = withContext(Dispatchers.IO) { fetchLatest(ctx) }
+            result.onSuccess { fetched ->
+                if (fetched != null) {
+                    latestKnown = fetched
+                    saveCached(ctx, fetched)
+                }
+                prefs(ctx).edit()
+                    .putLong(KEY_LAST_CHECK, System.currentTimeMillis()).apply()
+                if (manual) {
+                    // Cek manual = pengguna memang ingin tahu: cabut
+                    // snooze/skip untuk versi yang ditemukan.
+                    prefs(ctx).edit()
+                        .remove(KEY_SNOOZED_TAG).remove(KEY_SNOOZE_UNTIL)
+                        .remove(KEY_SKIPPED_TAG).apply()
+                }
+                refreshDerivedState()
+            }.onFailure { error ->
+                // Gagal cek otomatis tidak mengganggu; cache lama tetap
+                // dipakai. Cek manual menampilkan alasannya.
+                if (manual) {
+                    state = UpdateState.Failed(
+                        error.message ?: "Gagal memeriksa pembaruan.",
+                        latestKnown?.takeIf { isNewer(it) },
+                    )
+                } else {
+                    refreshDerivedState()
+                }
+            }
+        }
+    }
+
+    /** null = 304 Not Modified (cache masih berlaku). */
+    private fun fetchLatest(ctx: Context): Result<UpdateInfo?> = runCatching {
+        val conn = (URL(LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "WaveList/${currentVersionName(ctx)} (Android)")
+            prefs(ctx).getString(KEY_ETAG, null)?.let {
+                setRequestProperty("If-None-Match", it)
+            }
+        }
+        try {
+            when (conn.responseCode) {
+                HttpURLConnection.HTTP_NOT_MODIFIED -> null
+                HttpURLConnection.HTTP_OK -> {
+                    conn.getHeaderField("ETag")?.let { etag ->
+                        prefs(ctx).edit().putString(KEY_ETAG, etag).apply()
+                    }
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    parseRelease(body)
+                        ?: throw IllegalStateException("Data rilis GitHub tidak terbaca.")
+                }
+                403, 429 -> throw IllegalStateException(
+                    "GitHub membatasi permintaan sementara (rate limit). " +
+                        "Coba lagi beberapa saat lagi."
+                )
+                else -> throw IllegalStateException(
+                    "GitHub menjawab HTTP ${conn.responseCode} saat cek pembaruan."
+                )
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseRelease(jsonText: String): UpdateInfo? {
+        val root = JSONObject(jsonText)
+        if (root.optBoolean("draft") || root.optBoolean("prerelease")) return null
+        val tag = root.optString("tag_name").ifBlank { return null }
+        val version = parseSemver(tag) ?: return null
+        val assets = mutableListOf<UpdateAsset>()
+        val arr = root.optJSONArray("assets")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                val url = a.optString("browser_download_url")
+                // Hanya asset rilis resmi repo ini yang diterima.
+                if (!url.startsWith("https://github.com/iluser/WaveList/releases/download/")) {
+                    continue
+                }
+                assets += UpdateAsset(
+                    name = a.optString("name"),
+                    url = url,
+                    sizeBytes = a.optLong("size", 0L),
+                    digest = a.optString("digest").ifBlank { null },
+                )
+            }
+        }
+        return UpdateInfo(
+            tag = tag,
+            version = version,
+            title = root.optString("name").ifBlank { "WaveList $tag" },
+            whatsNew = extractWhatsNew(root.optString("body")),
+            htmlUrl = root.optString("html_url"),
+            asset = pickUpdateAsset(assets, Build.SUPPORTED_ABIS.toList()),
+        )
+    }
+
+    // --- Unduh + pasang ------------------------------------------------------
+
+    fun downloadAndInstall() {
+        val ctx = appContext ?: return
+        val info = latestKnown?.takeIf { isNewer(it) } ?: return
+        val asset = info.asset
+        if (asset == null) {
+            state = UpdateState.Failed(
+                "Rilis ${info.tag} tidak punya APK untuk perangkat ini.", info,
+            )
+            return
+        }
+        if (downloadJob?.isActive == true) return
+        cancelDownload = false
+        state = UpdateState.Downloading(info, 0L, asset.sizeBytes)
+        downloadJob = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                downloadApk(ctx, info, asset) { downloaded, total ->
+                    scope.launch {
+                        if (state is UpdateState.Downloading) {
+                            state = UpdateState.Downloading(info, downloaded, total)
+                        }
+                    }
+                }
+            }
+            result.onSuccess { file ->
+                state = UpdateState.Downloaded(info, file)
+                install(ctx, file)
+            }.onFailure { error ->
+                state = if (cancelDownload) {
+                    UpdateState.Available(info)
+                } else {
+                    UpdateState.Failed(
+                        error.message ?: "Unduhan pembaruan gagal.", info,
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        cancelDownload = true
+        downloadJob?.cancel()
+    }
+
+    private fun updateDir(ctx: Context): File =
+        File(ctx.filesDir, "updates").apply { mkdirs() }
+
+    private fun downloadApk(
+        ctx: Context,
+        info: UpdateInfo,
+        asset: UpdateAsset,
+        onProgress: (Long, Long) -> Unit,
+    ): Result<File> = runCatching {
+        val dir = updateDir(ctx)
+        val finalFile = File(dir, asset.name)
+        // File final dari unduhan sebelumnya yang masih valid: pakai lagi.
+        if (finalFile.exists() && finalFile.length() == asset.sizeBytes &&
+            verifyApk(ctx, finalFile, asset) == null
+        ) {
+            onProgress(asset.sizeBytes, asset.sizeBytes)
+            return@runCatching finalFile
+        }
+        val part = File(dir, asset.name + ".part")
+        var downloaded = if (part.exists()) part.length() else 0L
+        if (downloaded > asset.sizeBytes) {
+            part.delete()
+            downloaded = 0L
+        }
+        if (downloaded < asset.sizeBytes) {
+            val conn = (URL(asset.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "WaveList/${currentVersionName(ctx)} (Android)")
+                if (downloaded > 0) setRequestProperty("Range", "bytes=$downloaded-")
+            }
+            try {
+                when (conn.responseCode) {
+                    HttpURLConnection.HTTP_OK -> downloaded = 0L // server abaikan Range
+                    HttpURLConnection.HTTP_PARTIAL -> Unit // lanjut dari .part
+                    else -> throw IllegalStateException(
+                        "Unduhan gagal: server menjawab HTTP ${conn.responseCode}."
+                    )
+                }
+                onProgress(downloaded, asset.sizeBytes)
+                conn.inputStream.use { input ->
+                    FileOutputStream(part, downloaded > 0).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var lastReport = 0L
+                        while (true) {
+                            if (cancelDownload) {
+                                throw IllegalStateException("Unduhan dibatalkan.")
+                            }
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 200) {
+                                lastReport = now
+                                onProgress(downloaded, asset.sizeBytes)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        onProgress(downloaded, asset.sizeBytes)
+        if (part.length() != asset.sizeBytes) {
+            throw IllegalStateException(
+                "Unduhan belum utuh (${part.length()} dari ${asset.sizeBytes} byte). " +
+                    "Ketuk coba lagi untuk melanjutkan."
+            )
+        }
+        if (!part.renameTo(finalFile)) {
+            part.copyTo(finalFile, overwrite = true)
+            part.delete()
+        }
+        verifyApk(ctx, finalFile, asset)?.let { problem ->
+            finalFile.delete()
+            throw IllegalStateException(problem)
+        }
+        finalFile
+    }
+
+    /**
+     * Verifikasi APK unduhan. Return null bila lolos, pesan masalah bila
+     * tidak: ukuran, SHA-256 vs digest GitHub, package name, versi lebih
+     * baru, dan sertifikat penandatangan sama dengan aplikasi terpasang.
+     */
+    private fun verifyApk(ctx: Context, file: File, asset: UpdateAsset): String? {
+        if (file.length() != asset.sizeBytes) {
+            return "Ukuran APK tidak cocok dengan rilis resmi — unduhan ditolak."
+        }
+        val expectedSha = asset.digest
+            ?.removePrefix("sha256:")?.lowercase()?.takeIf { it.length == 64 }
+        if (expectedSha != null && sha256Hex(file) != expectedSha) {
+            return "Checksum SHA-256 APK tidak cocok dengan rilis resmi — unduhan ditolak."
+        }
+        val pm = ctx.packageManager
+        val archive = archivePackageInfo(pm, file)
+            ?: return "File unduhan bukan APK yang terbaca — ditolak."
+        if (archive.packageName != ctx.packageName) {
+            return "Package APK (${archive.packageName}) bukan WaveList — ditolak."
+        }
+        val installed = runCatching { installedPackageInfo(pm, ctx.packageName) }.getOrNull()
+            ?: return "Tidak bisa membaca aplikasi terpasang untuk verifikasi."
+        if (versionCodeOf(archive) <= versionCodeOf(installed)) {
+            return "APK unduhan bukan versi lebih baru dari yang terpasang."
+        }
+        val archiveCerts = signingCertHashes(archive)
+        val installedCerts = signingCertHashes(installed)
+        if (archiveCerts.isEmpty() || archiveCerts != installedCerts) {
+            return "Sertifikat penandatangan APK beda dengan WaveList terpasang — ditolak demi keamanan."
+        }
+        return null
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun archivePackageInfo(pm: PackageManager, file: File): PackageInfo? {
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        return pm.getPackageArchiveInfo(file.absolutePath, flags)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedPackageInfo(pm: PackageManager, packageName: String): PackageInfo {
+        val flags = if (Build.VERSION.SDK_INT >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        return pm.getPackageInfo(packageName, flags)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCodeOf(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else info.versionCode.toLong()
+
+    @Suppress("DEPRECATION")
+    private fun signingCertHashes(info: PackageInfo): Set<String> {
+        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.apkContentsSigners?.map { it.toByteArray() } ?: emptyList()
+        } else {
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+        return certs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    /** True bila WaveList sudah diizinkan memasang APK (API 26+). */
+    fun canInstallPackages(ctx: Context): Boolean =
+        Build.VERSION.SDK_INT < 26 || ctx.packageManager.canRequestPackageInstalls()
+
+    /** Buka pengaturan "izinkan instal dari aplikasi ini" (API 26+). */
+    fun openInstallPermissionSettings(ctx: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${ctx.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { ctx.startActivity(intent) }
+    }
+
+    /**
+     * Buka installer sistem untuk APK yang sudah terverifikasi.
+     * Pengguna tetap menekan "Pasang" di dialog sistem.
+     */
+    fun install(ctx: Context, file: File) {
+        if (!canInstallPackages(ctx)) {
+            // UI menampilkan tombol izin; jangan lompat sendiri supaya
+            // pengguna paham kenapa diarahkan ke Pengaturan.
+            return
+        }
+        val uri = FileProvider.getUriForFile(
+            ctx, "${ctx.packageName}.fileprovider", file,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(intent) }.onFailure {
+            state = UpdateState.Failed(
+                "Installer sistem tidak bisa dibuka: ${it.message}", latestKnown,
+            )
+        }
+    }
+
+    /** Tombol "Pasang sekarang" sesudah unduhan selesai / izin diberikan. */
+    fun installDownloaded() {
+        val ctx = appContext ?: return
+        val downloaded = state as? UpdateState.Downloaded ?: return
+        install(ctx, downloaded.file)
+    }
+
+    // --- Cache rilis terakhir -------------------------------------------------
+
+    private fun saveCached(ctx: Context, info: UpdateInfo) {
+        val asset = info.asset
+        prefs(ctx).edit()
+            .putString(KEY_CACHE_TAG, info.tag)
+            .putString(KEY_CACHE_TITLE, info.title)
+            .putString(KEY_CACHE_WHATS_NEW, info.whatsNew)
+            .putString(KEY_CACHE_HTML_URL, info.htmlUrl)
+            .putString(KEY_CACHE_ASSET_NAME, asset?.name)
+            .putString(KEY_CACHE_ASSET_URL, asset?.url)
+            .putLong(KEY_CACHE_ASSET_SIZE, asset?.sizeBytes ?: 0L)
+            .putString(KEY_CACHE_ASSET_DIGEST, asset?.digest)
+            .apply()
+    }
+
+    private fun loadCached(ctx: Context): UpdateInfo? {
+        val p = prefs(ctx)
+        val tag = p.getString(KEY_CACHE_TAG, null) ?: return null
+        val version = parseSemver(tag) ?: return null
+        val assetName = p.getString(KEY_CACHE_ASSET_NAME, null)
+        val assetUrl = p.getString(KEY_CACHE_ASSET_URL, null)
+        return UpdateInfo(
+            tag = tag,
+            version = version,
+            title = p.getString(KEY_CACHE_TITLE, null) ?: "WaveList $tag",
+            whatsNew = p.getString(KEY_CACHE_WHATS_NEW, null) ?: "",
+            htmlUrl = p.getString(KEY_CACHE_HTML_URL, null) ?: "",
+            asset = if (assetName != null && assetUrl != null) {
+                UpdateAsset(
+                    name = assetName,
+                    url = assetUrl,
+                    sizeBytes = p.getLong(KEY_CACHE_ASSET_SIZE, 0L),
+                    digest = p.getString(KEY_CACHE_ASSET_DIGEST, null),
+                )
+            } else null,
+        )
+    }
+
+    private const val KEY_AUTO_CHECK = "auto_check"
+    private const val KEY_LAST_CHECK = "last_check_ms"
+    private const val KEY_ETAG = "etag"
+    private const val KEY_SNOOZED_TAG = "snoozed_tag"
+    private const val KEY_SNOOZE_UNTIL = "snooze_until_ms"
+    private const val KEY_SKIPPED_TAG = "skipped_tag"
+    private const val KEY_CACHE_TAG = "cache_tag"
+    private const val KEY_CACHE_TITLE = "cache_title"
+    private const val KEY_CACHE_WHATS_NEW = "cache_whats_new"
+    private const val KEY_CACHE_HTML_URL = "cache_html_url"
+    private const val KEY_CACHE_ASSET_NAME = "cache_asset_name"
+    private const val KEY_CACHE_ASSET_URL = "cache_asset_url"
+    private const val KEY_CACHE_ASSET_SIZE = "cache_asset_size"
+    private const val KEY_CACHE_ASSET_DIGEST = "cache_asset_digest"
+}
