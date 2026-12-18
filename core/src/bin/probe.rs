@@ -424,5 +424,119 @@ fn main() {
         eprintln!("VERIFIKASI LIRIK PERMANEN GAGAL");
         std::process::exit(10);
     }
+// 0.7.0 impor playlist publik nyata kedua layanan.
+    // Spotify: "Top Hits Indonesia" (20 lagu, publik) dari halaman embed
+    // tanpa API key, tiap lagu dicocokkan via search + skor yang sama
+    // persis dengan aplikasi. Jeda sopan antar pencarian.
+    println!("== impor Spotify: Top Hits Indonesia (publik)");
+    let spotify = match wavelist_core::fetch_playlist(
+        "https://open.spotify.com/playlist/6YQTSB9FfIYYX21cYmyEjJ".to_string(),
+    ) {
+        Ok(pl) => pl,
+        Err(e) => {
+            eprintln!("IMPOR SPOTIFY GAGAL: {e}");
+            std::process::exit(11);
+        }
+    };
+    println!(
+        "  playlist {:?} sumber={} lagu={} mungkin_terpotong={}",
+        spotify.name, spotify.source, spotify.tracks.len(), spotify.maybe_truncated
+    );
+    let mut matched = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for (i, track) in spotify.tracks.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+        let query = format!("{} {}", track.title, track.artist);
+        let found = wavelist_core::search_songs(query)
+            .ok()
+            .and_then(|cands| {
+                wavelist_core::match_imported_track(
+                    track.title.clone(),
+                    track.artist.clone(),
+                    track.duration_seconds,
+                    cands,
+                )
+            });
+        match found {
+            Some(song) => {
+                matched += 1;
+                println!(
+                    "  cocok: {:?} — {:?} -> {:?} — {:?} ({} dtk vs {} dtk)",
+                    track.title, track.artist, song.title, song.artist,
+                    track.duration_seconds, song.duration_seconds
+                );
+            }
+            None => {
+                failures.push(format!("{} — {}", track.title, track.artist));
+                println!("  GAGAL cocok: {:?} — {:?}", track.title, track.artist);
+            }
+        }
+    }
+    println!(
+        "  tingkat cocok Spotify: {}/{} ({:.0}%)",
+        matched,
+        spotify.tracks.len(),
+        100.0 * matched as f64 / spotify.tracks.len().max(1) as f64
+    );
+    if spotify.tracks.len() < 10 || matched * 10 < spotify.tracks.len() * 7 {
+        eprintln!("VERIFIKASI IMPOR SPOTIFY GAGAL (cocok < 70%): {failures:?}");
+        std::process::exit(11);
+    }
+
+    // YouTube Music/YouTube: playlist publik >100 lagu membuktikan
+    // continuation halaman kedua + batas 200; video_id asli langsung
+    // dipakai, tanpa pencarian ulang.
+    println!("== impor YouTube: playlist publik besar (continuation + batas 200)");
+    let yt = match wavelist_core::fetch_playlist(
+        "https://www.youtube.com/playlist?list=PLYh7MdIxq4pDXC1hOH2q4qn1gUfmvbT9q".to_string(),
+    ) {
+        Ok(pl) => pl,
+        Err(e) => {
+            eprintln!("IMPOR YOUTUBE GAGAL: {e}");
+            std::process::exit(12);
+        }
+    };
+    println!(
+        "  playlist {:?} sumber={} lagu={} mungkin_terpotong={}",
+        yt.name, yt.source, yt.tracks.len(), yt.maybe_truncated
+    );
+    for t in yt.tracks.iter().take(3) {
+        println!("  {:?} — {:?} video_id={:?}", t.title, t.artist, t.video_id);
+    }
+    if yt.tracks.len() < 101
+        || yt.tracks.iter().any(|t| t.video_id.as_deref().unwrap_or("").is_empty())
+    {
+        eprintln!("VERIFIKASI IMPOR YOUTUBE GAGAL (continuation/video_id)");
+        std::process::exit(12);
+    }
+    // 0.7.2: lirik lagu LOKAL — id "local:<id MediaStore>" seperti dari
+    // Kotlin, judul/artis/durasi dari file. Harus ketemu lewat LRCLIB
+    // saja (InnerTube dilewati inti), sumber wajib menyebut LRCLIB.
+    println!("== lyrics lokal (tanpa videoId): {} — {}", first.title, first.artist);
+    let local_lyr = match wavelist_core::lyrics(
+        "local:12345".to_string(),
+        first.title.clone(),
+        first.artist.clone(),
+        first.duration_seconds,
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("LYRICS LOKAL GAGAL: {e}");
+            std::process::exit(13);
+        }
+    };
+    println!(
+        "  lyrics lokal: source={} synced={} baris={}",
+        local_lyr.source,
+        local_lyr.synced,
+        local_lyr.lines.len()
+    );
+    if local_lyr.lines.len() < 5 || !local_lyr.source.contains("LRCLIB") {
+        eprintln!("VERIFIKASI LYRICS LOKAL GAGAL (bukan LRCLIB / baris kurang)");
+        std::process::exit(13);
+    }
+
     println!("PROBE OK");
 }

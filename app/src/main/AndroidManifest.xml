@@ -11,6 +11,14 @@
          diunduh dari GitHub (pengguna tetap konfirmasi di dialog
          sistem + izin per-aplikasi di API 26+). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Perpustakaan lokal: membaca lagu musik di HP sendiri lewat
+         MediaStore. API 33+ izin audio sempit; API lama (minSdk 24)
+         izin storage klasik yang dibatasi sampai API 32. Tanpa izin,
+         fitur online tetap jalan penuh. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:label="@string/app_name"

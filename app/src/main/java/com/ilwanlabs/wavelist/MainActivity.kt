@@ -4,9 +4,12 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -202,7 +205,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Stop, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
-    Moon, Gear, Sliders, ChevronDown, Sun,
+    Moon, Gear, Sliders, ChevronDown, Sun, Refresh, Folder,
 }
 
 @Composable
@@ -411,6 +414,29 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     )
                 }
             }
+            Glyph.Refresh -> {
+                // Panah melingkar: muat ulang perpustakaan lokal.
+                val sw = w * 0.11f
+                drawArc(
+                    tint, startAngle = -40f, sweepAngle = 300f, useCenter = false,
+                    topLeft = Offset(w * 0.18f, h * 0.18f),
+                    size = androidx.compose.ui.geometry.Size(w * 0.64f, h * 0.64f),
+                    style = Stroke(width = sw, cap = StrokeCap.Round),
+                )
+                drawPath(Path().apply {
+                    moveTo(w * 0.82f, h * 0.1f); lineTo(w * 0.86f, h * 0.36f)
+                    lineTo(w * 0.6f, h * 0.3f); close()
+                }, tint)
+            }
+            Glyph.Folder -> {
+                // Folder: perpustakaan lagu di HP sendiri.
+                val sw = w * 0.1f
+                drawPath(Path().apply {
+                    moveTo(w * 0.12f, h * 0.28f); lineTo(w * 0.42f, h * 0.28f)
+                    lineTo(w * 0.52f, h * 0.4f); lineTo(w * 0.88f, h * 0.4f)
+                    lineTo(w * 0.88f, h * 0.78f); lineTo(w * 0.12f, h * 0.78f); close()
+                }, tint, style = Stroke(width = sw))
+            }
             Glyph.List -> {
                 val sw = w * 0.11f
                 for (y in listOf(0.28f, 0.5f, 0.72f)) {
@@ -495,6 +521,26 @@ suspend fun mediaItemFor(
     localFile: File? = null,
     quality: StreamQuality = StreamQuality.HIGH,
 ): Pair<MediaItem, StreamInfo?> {
+    val localUri = song.localContentUri()
+    if (localUri != null) {
+        // Lagu dari HP sendiri: putar URI konten MediaStore langsung.
+        // Tanpa resolve, tanpa kuota, jalan offline. File yang sudah
+        // dihapus/dipindah akan error di player dan ditangani jujur di
+        // onPlayerError (pesan + lewati), bukan diam.
+        val item = MediaItem.Builder()
+            .setMediaId(song.videoId)
+            .setUri(localUri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle(song.album)
+                    .setArtworkUri(song.thumbnailUrl?.let { android.net.Uri.parse(it) })
+                    .build()
+            )
+            .build()
+        return item to null
+    }
     if (localFile != null && localFile.exists() && localFile.length() > 0) {
         val item = MediaItem.Builder()
             .setMediaId(song.videoId)
@@ -635,7 +681,15 @@ fun ArtworkImage(
     AsyncImage(
         model = remember(url, px) {
             ImageRequest.Builder(context)
-                .data(thumbAt(url, px))
+                // Sampul album lokal = URI konten MediaStore; Coil
+                // memuatnya lewat ContentUriFetcher bila datanya Uri.
+                .data(
+                    if (url != null && url.startsWith("content://")) {
+                        android.net.Uri.parse(url)
+                    } else {
+                        thumbAt(url, px)
+                    }
+                )
                 .crossfade(320)
                 .build()
         },
@@ -713,6 +767,8 @@ fun WaveListApp() {
         mutableStateOf(settingsStore.downloadQuality)
     }
     var showSettings by remember { mutableStateOf(false) }
+    var showImport by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
     // Layar tetap menyala khusus layar lirik (default ON, persisten).
     var lyricsKeepScreenOn by remember {
         mutableStateOf(settingsStore.lyricsKeepScreenOn)
@@ -720,6 +776,14 @@ fun WaveListApp() {
     fun setLyricsKeepScreenOn(value: Boolean) {
         lyricsKeepScreenOn = value
         settingsStore.lyricsKeepScreenOn = value
+    }
+    // Crossfade antar-lagu (detik, 0 = mati/gapless biasa).
+    var crossfadeSeconds by remember {
+        mutableIntStateOf(settingsStore.crossfadeSeconds)
+    }
+    fun setCrossfadeSeconds(value: Int) {
+        crossfadeSeconds = value.coerceIn(0, 12)
+        settingsStore.crossfadeSeconds = crossfadeSeconds
     }
     var showSleepDialog by remember { mutableStateOf(false) }
     // Denyut 1 detik untuk label hitung mundur sleep timer.
@@ -742,7 +806,7 @@ fun WaveListApp() {
     }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    var tab by remember { mutableIntStateOf(0) } // 0 Beranda, 1 Cari, 2 Playlist, 3 Unduhan
+    var tab by remember { mutableIntStateOf(0) } // 0 Beranda, 1 Cari, 2 Playlist, 3 Lokal, 4 Unduhan
     var query by remember { mutableStateOf("") }
     var lastQuery by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Song>>(emptyList()) }
@@ -811,6 +875,9 @@ fun WaveListApp() {
     val streamClientByVideo = remember { mutableStateMapOf<String, String>() }
     val triedClients = remember { mutableMapOf<String, MutableSet<String>>() }
     var bufferingNotice by remember { mutableStateOf<String?>(null) }
+    // Lagu lokal yang gagal beruntun (file hilang/izin dicabut): lewati
+    // otomatis tapi terbatas, jangan loop tanpa henti di antrean rusak.
+    var localFailStreak by remember { mutableIntStateOf(0) }
 
     val currentSong = queue.getOrNull(currentIndex)?.song
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
@@ -864,13 +931,87 @@ fun WaveListApp() {
         else "Playlist \"$clean\" dibuat"
     }
 
+    // --- Cadangan (ekspor/impor JSON via SAF + share sheet) ---------------
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val json = withContext(Dispatchers.IO) {
+                        buildBackupJson(playlists, playHistory, settingsStore)
+                    }
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(json.toByteArray(Charsets.UTF_8))
+                        } ?: error("tidak bisa membuka file tujuan")
+                    }
+                    toast = "Cadangan tersimpan (playlist, riwayat, pengaturan)"
+                } catch (e: Exception) {
+                    toast = "Ekspor cadangan gagal: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use {
+                            it.readBytes().toString(Charsets.UTF_8)
+                        } ?: error("tidak bisa membaca file")
+                    }
+                    val backup = parseBackupJson(text)
+                    val merged = mergeBackup(playlists, playHistory, backup)
+                    updatePlaylists(merged.playlists)
+                    playHistory = merged.history
+                    scope.launch(Dispatchers.IO) { historyStore.save(merged.history) }
+                    backup.quality?.let {
+                        streamQuality = it
+                        effectiveQuality = it
+                        settingsStore.quality = it
+                    }
+                    if (backup.downloadQualitySet) {
+                        downloadQuality = backup.downloadQuality
+                        settingsStore.downloadQuality = backup.downloadQuality
+                    }
+                    backup.lyricsKeepScreenOn?.let { setLyricsKeepScreenOn(it) }
+                    backup.crossfadeSeconds?.let { setCrossfadeSeconds(it) }
+                    backup.eq?.let { eq ->
+                        settingsStore.saveEq(eq)
+                        PlaybackService.instance?.applyEqSettings(eq)
+                    }
+                    toast = "Cadangan digabung: ${merged.songsAdded} lagu baru, " +
+                        "${merged.playlistsAdded} playlist baru, " +
+                        "${merged.historyMerged} riwayat digabung (tanpa duplikat)"
+                } catch (e: Exception) {
+                    toast = "Impor cadangan gagal: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
     // --- Unduhan offline (DownloadEngine + foreground service) -------------
     fun localFileFor(song: Song): File? = DownloadEngine.localFileFor(song)
 
     fun downloadStateFor(song: Song): DownloadState? = downloadStates[song.videoId]
 
     fun enqueueDownloads(songs: List<Song>) {
-        DownloadEngine.enqueue(context, songs, downloadQuality ?: streamQuality)
+        // Lagu lokal sudah ada di HP; mengunduhnya tidak masuk akal.
+        val online = songs.filter { !it.isLocal }
+        if (online.isEmpty()) {
+            if (songs.isNotEmpty()) {
+                toast = "Lagu lokal sudah ada di HP — tidak perlu diunduh"
+            }
+            return
+        }
+        if (online.size < songs.size) {
+            toast = "${songs.size - online.size} lagu lokal dilewati (sudah di HP)"
+        }
+        DownloadEngine.enqueue(context, online, downloadQuality ?: streamQuality)
     }
 
     fun deleteDownload(song: Song) {
@@ -953,7 +1094,7 @@ fun WaveListApp() {
             val after = plannedNext?.let { if (shuffleOn) null else it + 1 }
             val afterSong = after?.let { queue.getOrNull(it)?.song }
             // Lagu terunduh tidak perlu dipanaskan resolve-nya (hemat kuota).
-            if (gen == generation && afterSong != null &&
+            if (gen == generation && afterSong != null && !afterSong.isLocal &&
                 localFileFor(afterSong) == null && !DownloadEngine.isWorking
             ) {
                 runCatching { withContext(Dispatchers.IO) { resolveStreamQuality(afterSong.videoId, effectiveQuality.core) } }
@@ -962,6 +1103,13 @@ fun WaveListApp() {
     }
 
     fun fetchRelatedTail(seed: Song, gen: Int, initial: Boolean) {
+        // Lagu lokal tidak punya lagu terkait di YouTube Music: antrean
+        // berhenti di akhir konteks (atau repeat), tanpa radio karangan.
+        if (seed.isLocal) {
+            relatedLoading = false
+            relatedError = null
+            return
+        }
         relatedLoading = true
         scope.launch {
             try {
@@ -1002,7 +1150,9 @@ fun WaveListApp() {
         if (repeatMode == 2 || relatedLoading) return
         if (currentIndex < 0 || queue.isEmpty()) return
         if (queue.size - 1 - currentIndex > 3) return
-        val seed = queue.last().song
+        // Ekor antrean bisa lagu lokal (playlist campuran): radio diisi
+        // dari lagu online terakhir, bukan memaksa seed lokal.
+        val seed = queue.lastOrNull { !it.song.isLocal }?.song ?: return
         if (!refillSeeds.add(seed.videoId)) return
         fetchRelatedTail(seed, queueGen, initial = false)
     }
@@ -1205,6 +1355,7 @@ fun WaveListApp() {
                     queue.getOrNull(currentIndex)?.song?.let {
                         triedClients.remove(it.videoId)
                     }
+                    localFailStreak = 0
                     bufferingNotice = null
                     val song = queue.getOrNull(currentIndex)?.song
                     if (song != null && countedVideoId != song.videoId) {
@@ -1249,6 +1400,29 @@ fun WaveListApp() {
             override fun onPlayerError(error: PlaybackException) {
                 val http = httpCodeOf(error)
                 val song = queue.getOrNull(currentIndex)?.song
+                if (song != null && song.isLocal) {
+                    // File lokal tidak bisa dibuka: sudah dihapus/dipindah,
+                    // format tidak didukung HP, atau izin audio dicabut.
+                    // Pesan jujur + lewati ke lagu berikutnya (terbatas
+                    // beruntun supaya antrean yang semuanya rusak tidak
+                    // berputar tanpa henti).
+                    localFailStreak++
+                    val target = plannedNext ?: computePlannedNext()
+                    if (target != null && localFailStreak <= 5 &&
+                        repeatMode != 2
+                    ) {
+                        playerError = "File lokal \"${song.title}\" tidak bisa " +
+                            "dibuka (mungkin sudah dihapus/dipindah, atau izin " +
+                            "audio dicabut) — lagu dilewati."
+                        playAt(target)
+                    } else {
+                        playerError = "File lokal \"${song.title}\" tidak bisa " +
+                            "dibuka (mungkin sudah dihapus/dipindah, format " +
+                            "tidak didukung, atau izin audio dicabut). " +
+                            "Periksa file-nya di tab Lokal."
+                    }
+                    return
+                }
                 val failedClient = song?.let { streamClientByVideo[it.videoId] }
                 // Rantai fallback berurutan sampai bunyi: tiap klien yang
                 // gagal (HTTP 403, timeout jaringan, dll) dicatat dan
@@ -1260,7 +1434,7 @@ fun WaveListApp() {
                     triedClients.getOrPut(it.videoId) { mutableSetOf() }
                 }
                 if (failedClient != null) tried?.add(failedClient)
-                val online = song != null && localFileFor(song) == null
+                val online = song != null && !song.isLocal && localFileFor(song) == null
                 if (song != null && online && tried != null && tried.size < 3) {
                     playerError = when {
                         http != null ->
@@ -1325,7 +1499,7 @@ fun WaveListApp() {
     fun switchCurrentQuality(newQuality: StreamQuality, reason: String) {
         val c = controller ?: return
         val song = queue.getOrNull(currentIndex)?.song ?: return
-        if (localFileFor(song) != null) return
+        if (song.isLocal || localFileFor(song) != null) return
         effectiveQuality = newQuality
         val pos = c.currentPosition.coerceAtLeast(0)
         val windowIndex = c.currentMediaItemIndex
@@ -1359,7 +1533,7 @@ fun WaveListApp() {
                 positionMs = c.currentPosition.coerceAtLeast(0)
                 durationMs = c.duration.coerceAtLeast(0)
                 val song = queue.getOrNull(currentIndex)?.song
-                val online = song != null && localFileFor(song) == null
+                val online = song != null && !song.isLocal && localFileFor(song) == null
                 val now = System.currentTimeMillis()
                 if (buffering && online && c.playWhenReady) {
                     if (bufferingSinceMs == 0L) bufferingSinceMs = now
@@ -1478,8 +1652,12 @@ fun WaveListApp() {
         lyricsLoading = true
         try {
             val fresh = withContext(Dispatchers.IO) {
+                // Lagu lokal: tidak ada videoId YouTube, lirik dicari
+                // murni dari judul/artis/durasi file lewat LRCLIB
+                // (inti Rust melewati InnerTube untuk id kosong/lokal).
                 fetchLyrics(
-                    song.videoId, song.title, song.artist,
+                    if (song.isLocal) "" else song.videoId,
+                    song.title, song.artist,
                     song.durationSeconds,
                 )
             }
@@ -1498,8 +1676,8 @@ fun WaveListApp() {
     }
 
     // Rekomendasi Beranda: related dari lagu terakhir diputar / disukai.
-    val recommendationSeed = playHistory.firstOrNull()?.song
-        ?: playlists.firstOrNull { it.liked }?.songs?.firstOrNull()
+    val recommendationSeed = playHistory.firstOrNull { !it.song.isLocal }?.song
+        ?: playlists.firstOrNull { it.liked }?.songs?.firstOrNull { !it.isLocal }
     LaunchedEffect(tab, recommendationSeed?.videoId) {
         val seed = recommendationSeed ?: return@LaunchedEffect
         if (tab != 0 || recommendationsSeedId == seed.videoId) return@LaunchedEffect
@@ -1527,6 +1705,8 @@ fun WaveListApp() {
     BackHandler(enabled = showLyrics) { showLyrics = false }
     BackHandler(enabled = showPlayer && !showLyrics) { showPlayer = false }
     BackHandler(enabled = showSettings) { showSettings = false }
+    BackHandler(enabled = showImport) { showImport = false }
+    BackHandler(enabled = showStats) { showStats = false }
     BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
         selectedPlaylistId = null
     }
@@ -1671,8 +1851,14 @@ fun WaveListApp() {
                     )
                     NavigationBarItem(
                         selected = tab == 3,
-                        onClick = { tab = 3 },
-                        icon = { NavGlyph(Glyph.Download, selected = tab == 3) },
+                        onClick = { tab = 3; selectedPlaylistId = null },
+                        icon = { NavGlyph(Glyph.Folder, selected = tab == 3) },
+                        label = { Text("Lokal") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 4,
+                        onClick = { tab = 4 },
+                        icon = { NavGlyph(Glyph.Download, selected = tab == 4) },
                         label = { Text("Unduhan") },
                     )
                 }
@@ -1714,12 +1900,14 @@ fun WaveListApp() {
                     onAddToPlaylist = { addToPlaylistSong = it },
                     onDownload = { enqueueDownloads(listOf(it)) },
                     onOpenPlaylist = { tab = 2; selectedPlaylistId = it.id },
-                    onOpenDownloads = { tab = 3 },
+                    onOpenDownloads = { tab = 4 },
+                    onOpenLocal = { tab = 3 },
                     onGoSearch = { example ->
                         tab = 1
                         if (example != null) { query = example; doSearch(example) }
                     },
                     onClearHistory = { clearHistoryTarget = true },
+                    onOpenStats = { showStats = true },
                 )
                 }
               }
@@ -1803,6 +1991,18 @@ fun WaveListApp() {
                     }
                 }
             } else if (currentTab == 3) {
+                LocalLibraryScreen(
+                    currentVideoId = currentSong?.videoId,
+                    isPlaying = isPlaying,
+                    resolvingVideoId = resolvingVideoId,
+                    isLiked = { isLiked(it) },
+                    onToggleLike = { toggleLike(it) },
+                    onAddToPlaylist = { addToPlaylistSong = it },
+                    onPlaySongs = { songs, index, label ->
+                        playContext(songs, index, label)
+                    },
+                )
+            } else if (currentTab == 4) {
                 DownloadsScreen(
                     records = downloads.values.sortedByDescending { it.downloadedAt },
                     downloadStates = downloadStates,
@@ -1845,6 +2045,7 @@ fun WaveListApp() {
                         playlists = playlists,
                         onOpen = { selectedPlaylistId = it.id },
                         onCreate = { createRequest = CreatePlaylistRequest() },
+                        onImport = { showImport = true },
                     )
                 } else {
                     PlaylistDetailScreen(
@@ -1965,7 +2166,67 @@ fun WaveListApp() {
                   onSleepTimer = { showSleepDialog = true },
                   lyricsKeepScreenOn = lyricsKeepScreenOn,
                   onLyricsKeepScreenOnChange = { setLyricsKeepScreenOn(it) },
+                  crossfadeSeconds = crossfadeSeconds,
+                  onCrossfadeChange = { setCrossfadeSeconds(it) },
+                  onOpenImport = { showSettings = false; showImport = true },
+                  onOpenStats = { showSettings = false; showStats = true },
+                  onExportBackup = {
+                      exportBackupLauncher.launch(backupFileName())
+                  },
+                  onShareBackup = {
+                      scope.launch {
+                          try {
+                              val json = withContext(Dispatchers.IO) {
+                                  buildBackupJson(playlists, playHistory, settingsStore)
+                              }
+                              shareBackupFile(context, json)
+                          } catch (e: Exception) {
+                              toast = "Bagikan cadangan gagal: " +
+                                  (e.message ?: e.javaClass.simpleName)
+                          }
+                      }
+                  },
+                  onImportBackup = {
+                      importBackupLauncher.launch(
+                          arrayOf("application/json", "text/plain", "*/*")
+                      )
+                  },
                   onClose = { showSettings = false },
+              )
+          }
+          AnimatedVisibility(
+              visible = showImport,
+              enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
+              exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
+          ) {
+              PlaylistImportScreen(
+                  onClose = { showImport = false },
+                  onSave = { name, songs ->
+                      val pl = Playlist(
+                          id = "pl-${System.currentTimeMillis()}",
+                          name = name,
+                          songs = songs.distinctBy { it.videoId },
+                      )
+                      updatePlaylists(playlists + pl)
+                      showImport = false
+                      tab = 2
+                      selectedPlaylistId = pl.id
+                      toast = "Playlist \"$name\" diimpor: ${pl.songs.size} lagu"
+                  },
+              )
+          }
+          AnimatedVisibility(
+              visible = showStats,
+              enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
+              exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
+          ) {
+              StatsScreen(
+                  history = playHistory,
+                  onClose = { showStats = false },
+                  onPlaySongs = { songs, index, label ->
+                      showStats = false
+                      playContext(songs, index, label)
+                  },
               )
           }
     AnimatedVisibility(
@@ -2273,8 +2534,10 @@ fun HomeScreen(
     onDownload: (Song) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenLocal: () -> Unit = {},
     onGoSearch: (String?) -> Unit,
     onClearHistory: () -> Unit,
+    onOpenStats: () -> Unit = {},
 ) {
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = when (hour) {
@@ -2326,6 +2589,46 @@ fun HomeScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                }
+            }
+        }
+
+        if (history.isNotEmpty()) {
+            item {
+                val stats = remember(history) {
+                    computeStats(history, StatsPeriod.ALL)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clickable { onOpenStats() }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlyphIcon(
+                        Glyph.List, Modifier.size(30.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Statistik dengar",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "±${fmtMinutes(stats.totalMinutes)} · ${stats.totalPlays} putaran" +
+                                (stats.favoriteHour?.let {
+                                    " · jam favorit %02d.00".format(it)
+                                } ?: ""),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    GlyphIcon(
+                        Glyph.Next, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -2444,6 +2747,34 @@ fun HomeScreen(
                 }
                 item {
                     Column(
+                        modifier = Modifier.width(128.dp).clickable { onOpenLocal() },
+                    ) {
+                        Box(
+                            modifier = Modifier.size(128.dp).clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlyphIcon(
+                                Glyph.Folder, Modifier.size(44.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Perpustakaan lokal",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Lagu dari HP Bos",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                item {
+                    Column(
                         modifier = Modifier.width(128.dp).clickable { onOpenDownloads() },
                     ) {
                         Box(
@@ -2513,6 +2844,7 @@ fun PlaylistListScreen(
     playlists: List<Playlist>,
     onOpen: (Playlist) -> Unit,
     onCreate: () -> Unit,
+    onImport: () -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -2529,8 +2861,17 @@ fun PlaylistListScreen(
                 GlyphIcon(Glyph.Plus, Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onPrimary)
                 Spacer(Modifier.width(6.dp))
-                Text("Buat playlist")
+                Text("Buat")
             }
+        }
+        OutlinedButton(
+            onClick = onImport,
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+        ) {
+            GlyphIcon(Glyph.Download, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Impor playlist dari Spotify / YouTube")
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(playlists, key = { _, pl -> pl.id }) { index, pl ->
@@ -2647,7 +2988,9 @@ fun PlaylistDetailScreen(
                     Text("Acak")
                 }
             }
-            val downloadedCount = playlist.songs.count { it.videoId in downloadedIds }
+            val onlineSongs = playlist.songs.filter { !it.isLocal }
+            val localCount = playlist.songs.size - onlineSongs.size
+            val downloadedCount = onlineSongs.count { it.videoId in downloadedIds }
             OutlinedButton(
                 onClick = onDownloadAll,
                 modifier = Modifier.fillMaxWidth()
@@ -2656,10 +2999,16 @@ fun PlaylistDetailScreen(
                 GlyphIcon(Glyph.Download, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    if (downloadedCount == playlist.songs.size)
-                        "Semua lagu sudah terunduh"
-                    else
-                        "Unduh playlist ini ($downloadedCount/${playlist.songs.size} terunduh)"
+                    when {
+                        onlineSongs.isEmpty() ->
+                            "Semua lagu lokal, sudah ada di HP"
+                        downloadedCount == onlineSongs.size ->
+                            "Semua lagu online sudah terunduh" +
+                                if (localCount > 0) " ($localCount lokal di HP)" else ""
+                        else ->
+                            "Unduh playlist ini ($downloadedCount/${onlineSongs.size} terunduh)" +
+                                if (localCount > 0) " · $localCount lokal" else ""
+                    }
                 )
             }
         }
@@ -2758,6 +3107,10 @@ fun SongRow(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
+            GlyphIcon(
+                Glyph.Note, Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.primary,
+            )
             ArtworkImage(song.thumbnailUrl, 168, Modifier.fillMaxSize())
             if (resolving) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
             else if (isCurrent) AnimatedPlayPauseIcon(
@@ -2783,14 +3136,18 @@ fun SongRow(
             )
             Text(
                 fmtTime(song.durationSeconds.toLong()) + when {
+                    song.isLocal -> " · lokal di HP, tanpa kuota"
                     downloaded && DownloadEngine.hasSavedLyrics(song.videoId) ->
                         " · terunduh · lirik tersimpan, bisa offline"
                     downloaded -> " · terunduh, bisa offline"
                     else -> ""
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (downloaded) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (downloaded || song.isLocal) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
         HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(40.dp))
@@ -2798,7 +3155,8 @@ fun SongRow(
             GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (onDownload != null) {
+        // Lagu lokal sudah di HP: tombol unduh tidak ditampilkan.
+        if (onDownload != null && !song.isLocal) {
             DownloadButton(
                 downloaded = downloaded,
                 state = downloadState,
@@ -3143,13 +3501,15 @@ fun PlayerScreen(
                         IconButton(onClick = onAddToPlaylist) {
                             GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
                         }
-                        DownloadButton(
-                            downloaded = song.videoId in downloadedIds,
-                            state = downloadState(song),
-                            onDownload = { onDownloadSong(song) },
-                            size = 48.dp,
-                            iconSize = 26.dp,
-                        )
+                        if (!song.isLocal) {
+                            DownloadButton(
+                                downloaded = song.videoId in downloadedIds,
+                                state = downloadState(song),
+                                onDownload = { onDownloadSong(song) },
+                                size = 48.dp,
+                                iconSize = 26.dp,
+                            )
+                        }
                     }
                     Spacer(Modifier.height(12.dp))
                     Slider(
@@ -3779,6 +4139,13 @@ fun SettingsScreen(
     onSleepTimer: () -> Unit,
     lyricsKeepScreenOn: Boolean,
     onLyricsKeepScreenOnChange: (Boolean) -> Unit,
+    crossfadeSeconds: Int = 0,
+    onCrossfadeChange: (Int) -> Unit = {},
+    onOpenImport: () -> Unit = {},
+    onOpenStats: () -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onShareBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -3983,6 +4350,89 @@ fun SettingsScreen(
                         checked = lyricsKeepScreenOn,
                         onCheckedChange = onLyricsKeepScreenOnChange,
                     )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Crossfade & gapless",
+                    "Tumpang-tindih halus antar-lagu, atau tanpa jeda",
+                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (crossfadeSeconds == 0) {
+                                "Crossfade mati — lagu berganti tanpa jeda (gapless)"
+                            } else {
+                                "Crossfade $crossfadeSeconds detik"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${crossfadeSeconds} dtk",
+                            color = primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Slider(
+                        value = crossfadeSeconds.toFloat(),
+                        onValueChange = { onCrossfadeChange(it.toInt()) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "0 detik = perilaku lama: lagu berikutnya yang " +
+                            "sudah di-prefetch langsung menyambung tanpa " +
+                            "jeda (gapless, selama buffer siap). Di atas 0, " +
+                            "akhir lagu memudar sementara awal lagu " +
+                            "berikutnya masuk bersamaan. Berlaku untuk " +
+                            "antrean berurutan/acak/radio dan Android Auto; " +
+                            "tidak berlaku saat ulangi-satu-lagu atau sleep " +
+                            "timer aktif. Selama detik tumpang-tindih, lagu " +
+                            "yang masuk belum kena equalizer/bass boost — " +
+                            "sesudahnya berlaku penuh lagi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Impor, cadangan & statistik",
+                    "Playlist dari layanan lain, file cadangan, statistik dengar",
+                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    OutlinedButton(
+                        onClick = onOpenImport,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Impor playlist Spotify / YouTube") }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenStats,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Statistik dengar") }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "Cadangan berisi playlist (termasuk Lagu Disukai), " +
+                            "riwayat putar, dan pengaturan penting dalam satu " +
+                            "file JSON. File unduhan TIDAK ikut — lagunya bisa " +
+                            "diunduh lagi dari playlist sesudah cadangan " +
+                            "dipulihkan. Impor menggabung tanpa duplikat; " +
+                            "pengaturan dari cadangan diterapkan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onExportBackup) { Text("Ekspor") }
+                        OutlinedButton(onClick = onShareBackup) { Text("Bagikan") }
+                        OutlinedButton(onClick = onImportBackup) { Text("Impor") }
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
             }

@@ -7,7 +7,9 @@
 A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
 
 WaveList searches and streams music, builds an endless queue of related songs
-while you listen, and keeps your playlists on-device — no account required.
+while you listen, imports public playlists from Spotify and
+YouTube/YouTube Music, plays the music files already on your phone, and
+keeps your playlists on-device — no account required.
 The interface follows familiar streaming-app patterns (search, playlists,
 liked songs, queue, shuffle, repeat, offline downloads, synced lyrics,
 a home screen with listening history, a home-screen widget, equalizer,
@@ -19,7 +21,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development (`0.6.5`). Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
+> **Status:** early development (`0.7.2-local-cast`). Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
 > Debug and signed release (R8) builds; see *Release build* below.
 
 ## Table of contents
@@ -51,6 +53,24 @@ and inside the app.
   playback, clears the queue, dismisses the notification and
   mini-player, and cancels any sleep timer, while downloads keep
   running in their own service.
+- **Gapless + optional crossfade** (`0.7.1-lyrics-xfade`): sequential
+  queue/album playback transitions without a pause (the next track is
+  prefetched into the player window and `pauseAtEndOfMediaItems` is
+  explicitly off). Settings adds a **crossfade slider, 0–12 seconds,
+  default 0** (0 = the previous gapless behavior, unchanged). Above 0,
+  a second, session-less ExoPlayer plays the start of the next track
+  while equal-power volume ramps overlap the two; the main player —
+  which keeps owning the MediaSession, notification, widget, Android
+  Auto, and the EQ audio session — then advances to the next track at
+  the same position and the second player stops. It works for the
+  related-songs radio, shuffle, repeat-all, downloads, and Android
+  Auto queues, and any failure (second player buffering/error, user
+  skip/pause/seek, sleep timer, stop) cancels the overlap and restores
+  volume — main playback never depends on it. Repeat-one and an active
+  sleep timer skip crossfade. Honest limit, stated in Settings: during
+  the overlap seconds the incoming track is not yet through the
+  equalizer/bass boost (different audio session); EQ applies in full
+  again after the handover.
 - Next-track prefetching so skipping feels instant, with a playback buffer
   tuned for unstable networks. Streams are fetched in bounded 512 KB
   Range chunks (see the throttling lesson below), playback errors retry
@@ -76,6 +96,72 @@ and inside the app.
 - Play a playlist in order or shuffled. Playlists are stored locally as
   JSON with atomic writes and a backup copy — no account, no server, and a
   corrupted file cannot crash the app.
+
+**Playlist import, backup, and listening stats** (`0.7.0-import`)
+
+- **Import a public playlist** by pasting a Spotify
+  (`open.spotify.com/playlist/…`) or YouTube / YouTube Music
+  (`…/playlist?list=…`) link. YouTube tracks keep their original
+  video IDs (InnerTube `browse` with continuation, max 200 tracks).
+  Spotify needs no API key or account: title/artist/duration come from
+  the public embed page, then each track is matched against YouTube
+  Music search with a title + artist + duration score in the Rust core
+  (karaoke/cover/live/remix candidates are penalized unless asked
+  for). Matching runs one track at a time with a polite delay, shows
+  per-track progress and matched/failed results, and only saves after
+  you confirm the playlist name — a partial failure never sinks the
+  whole import, and unmatched tracks are reported, never silently
+  replaced. Honest limits, stated in the UI: Spotify's public embed
+  page only exposes the first 100 tracks, and WaveList imports at
+  most 200. Private playlists and auto-generated Mix/radio links
+  cannot be imported.
+- **Backup export/import**: one JSON file with playlists (including
+  Liked Songs), listening history, and important settings (stream /
+  download quality, lyrics keep-screen-on, crossfade, equalizer), via the system
+  file picker (SAF) or the share sheet. Import **merges** without
+  duplicates (same-name playlists merge their songs, history merges
+  per track) and applies the backed-up settings. Downloaded audio is
+  deliberately not included — it is large and can be re-downloaded
+  from the restored playlists; the UI says so.
+- **Listening stats** from the local play history: estimated total
+  minutes (track duration × play count), top tracks and artists for
+  the last week / month / all time, favorite listening hour with a
+  24-hour bar chart, and a shareable stats card image. Per-play
+  timestamps are recorded from this version onward; older history
+  only has totals + last-played time, so early week/month and
+  favorite-hour figures are approximations — the screen says so.
+  Stats cover only what WaveList recorded on this phone (max 200
+  history entries), never your history on other services.
+
+**Local library — music files on your phone** (`0.7.2-local-cast`)
+
+- A **Local** tab lists the music already on the phone via MediaStore
+  (title/artist/album/duration, album artwork, search, and sorting by
+  title/artist/album/newest/duration; play-all and shuffle included).
+  Permission is the narrow `READ_MEDIA_AUDIO` on API 33+ and legacy
+  `READ_EXTERNAL_STORAGE` (capped at API 32) on older phones. Without
+  permission the tab explains why it is needed and offers the request
+  button (or a shortcut to system Settings after a permanent denial) —
+  every online feature keeps working either way, and nothing is uploaded.
+- Local tracks are first-class queue citizens: they play from their
+  MediaStore content URI (no resolving, no data usage, works offline),
+  mix freely with online tracks in playlists, Liked Songs, the queue,
+  history, and listening stats, and appear in Android Auto browse when
+  permission is granted. Internally a local track's ID is
+  `local:<MediaStore id>`, so existing playlists/history/backup files
+  needed no format change. Online-only paths (stream resolving, the
+  related-songs radio, recommendations, downloads) skip local tracks
+  explicitly; a mixed playlist downloads only its online tracks and the
+  UI says how many local tracks were skipped. Lyrics for local tracks
+  are matched by file title/artist/duration through LRCLIB (synced when
+  available; InnerTube is never queried with a made-up ID).
+- Honest limits: a local entry refers to a MediaStore ID on *this*
+  phone — a backup restored on another phone keeps the entries, but the
+  files may not exist there. A missing/moved file (or revoked audio
+  permission) fails with a clear message and the queue skips to the next
+  track (bounded, so an all-broken queue cannot loop forever) instead of
+  hanging silently. Ringtones/notifications/voice recordings are
+  filtered out by MediaStore's `IS_MUSIC` flag.
 
 **Offline downloads**
 
@@ -136,6 +222,25 @@ and inside the app.
 - Keep-screen-on while lyrics are open (on by default, toggle in the
   lyrics header or Settings): the display ignores the phone's screen
   timeout only on the lyrics screen, never on tabs or the player.
+- **Lyrics translation + romanization** (`0.7.1-lyrics-xfade`): toggles
+  in the lyrics header. Translation to Indonesian uses a free, key-less
+  path — MyMemory (`autodetect|id`, line breaks preserved, verified
+  live from the build server on English/Korean/Japanese lines) with the
+  public Google Translate endpoint as fallback — requested in small
+  line-aligned chunks with progress, then **cached permanently per
+  song** (validated against a hash of the source lines), so a song is
+  only ever translated once and works offline afterwards. Honest
+  limits, stated in the UI: the anonymous MyMemory quota per IP is
+  limited, so a failure or partial result shows an honest message with
+  tap-to-retry while the original lyrics keep displaying; lyrics that
+  are already Indonesian are called out as such. Romanization is fully
+  local (no network, no library): Hangul syllable decomposition, Kana
+  (Hepburn, including yoon/sokuon/long vowels), Cyrillic, and Arabic
+  (consonant skeleton — short vowels are usually unwritten, so it is an
+  approximation). Hanzi is deliberately **not** romanized: correct
+  pinyin needs a large per-character dictionary, so Hanzi lines stay
+  as-is and the UI says so. Romanization/translation appear as smaller
+  lines under each original line and follow the active-line emphasis.
 - Lyrics are cached on disk per song (bounded, LRU). Downloaded songs
   additionally get a **permanent per-song lyrics file** fetched in
   parallel with the audio (older downloads are backfilled when online),
@@ -175,7 +280,8 @@ and inside the app.
   when the service starts; devices without an equalizer get an honest
   message instead of a broken screen.
 - **Android Auto**: WaveList declares itself as a media app and exposes a
-  browse tree (Recently played / Liked Songs / Playlists / Downloads)
+  browse tree (Recently played / Liked Songs / Playlists / Downloads /
+  Local library when audio permission is granted)
   through `MediaLibraryService`. Selecting a track resolves it (local
   download when available) plus the next few tracks from the same list,
   so next works in the car. Voice search is not implemented.
@@ -198,7 +304,7 @@ and inside the app.
 **Interface**
 
 - Dark Material 3 UI (Jetpack Compose), bottom navigation
-  (**Home | Search | Playlists | Downloads**), mini-player, a full
+  (**Home | Search | Playlists | Local | Downloads**), mini-player, a full
   player screen with artwork, progress, queue, immersive lyrics,
   shuffle/repeat, like, add-to-playlist, and sleep timer, plus a
   **Settings** screen (stream quality, equalizer, sleep timer).
@@ -269,9 +375,15 @@ flowchart LR
 │       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
 │       │   ├── HistoryStore.kt     Persistent listening history (JSON)
 │       │   ├── LyricsCache.kt      On-disk lyrics cache (JSON, LRU)
+│       │   ├── LyricsTranslate.kt  Lyrics translation (MyMemory/Google,
+│       │   │                       permanent per-song cache) + local
+│       │   │                       romanization (Hangul/Kana/Cyrillic/Arabic)
 │       │   ├── DownloadStore.kt    Offline downloads, resume, persistent queue
 │       │   ├── DownloadService.kt  Download engine + foreground service
 │       │   ├── MetadataCache.kt    Bounded search/related metadata cache
+│       │   ├── PlaylistImport.kt   Spotify/YouTube playlist import UI
+│       │   ├── BackupManager.kt    JSON backup export/import (merge)
+│       │   ├── StatsScreen.kt      Listening stats + share card
 │       │   └── core/               UniFFI-generated Kotlin bindings
 │       │                           (generated at build time, not in Git)
 │       ├── res/                    Widget layout/drawables, Android Auto
@@ -285,7 +397,7 @@ flowchart LR
 │   └── src/
 │       ├── lib.rs              InnerTube client, cache, UniFFI exports
 │       └── bin/
-│           ├── probe.rs        Live smoke test (search → stream → related)
+│           ├── probe.rs        Live smoke test (search → stream → import)
 │           └── uniffi-bindgen.rs
 ├── assets/logo.svg             Logo (same geometry as the adaptive icon)
 ├── gradle/libs.versions.toml   Pinned dependency versions
@@ -310,6 +422,8 @@ block** and must be made from an IO dispatcher/thread.
 | `resolveStreamQuality(videoId, quality)` | Like `resolveStream`, but picks the format closest to the quality target (`HIGH` best, `SAVER` ~70 kbps, `ULTRA_SAVER` ~48 kbps). Cached per quality. |
 | `resolveStreamExcludingQuality(videoId, client, quality)` | Quality-aware variant of `resolveStreamExcluding`. |
 | `invalidateStream(videoId)` | Drop a cached stream URL so a bad one is never reused. |
+| `fetchPlaylist(link)` | Fetch a public Spotify / YouTube / YouTube Music playlist (max 200 tracks). YouTube tracks carry their original `videoId`; Spotify tracks must be matched via search. |
+| `matchImportedTrack(title, artist, durationSeconds, candidates)` | Best search candidate for an imported track by title/artist/duration score, or `null` when nothing is a confident match. |
 | `coreVersion()` | Rust crate version. |
 
 Types crossing the boundary:
@@ -486,7 +600,10 @@ related songs → download the track exactly like the app does (4 parallel
 segments, deliberately interrupted halfway and resumed per segment,
 final hash compared with the streamed bytes) → lyrics → the itag/bitrate
 chosen per stream-quality mode, with the saver renditions read back
-ExoPlayer-style.
+ExoPlayer-style → import a real public Spotify playlist (every track
+matched through search + scoring, match rate printed, ≥70% required)
+and a real public YouTube playlist larger than one browse page
+(continuation + the 200-track cap verified).
 
 ```bash
 cd core
@@ -560,6 +677,23 @@ exact display size, keep progress updates from recomposing the whole
 player screen, ship `arm64-v8a` only, and buffer generously (20–60 s) so
 playback survives poor networks.
 
+**Public playlist import without API keys.** Spotify's embed page
+(`open.spotify.com/embed/playlist/<id>`) embeds a `__NEXT_DATA__` JSON
+with the playlist name and `trackList` (title, artist subtitle,
+duration in ms) — but only the first 100 tracks, even for longer
+editorial playlists (proven against a 150-track playlist returning
+exactly 100). YouTube/YouTube Music playlists browse anonymously via
+InnerTube `browse` with `browseId = "VL" + listId`, 100 tracks per
+page plus a continuation token; auto-generated Mix/radio (`RD…`) lists
+are rejected with an explanation instead of importing a shifting
+queue. Matching Spotify tracks by search is scored (title 55%, artist
+30%, duration 15%, penalties for karaoke/cover/live/remix/sped-up
+unless the source title asks for them) with a confidence threshold —
+below it the track is honestly reported unmatched. On 18 Dec 2026 the
+probe matched 20/20 tracks of the public *Top Hits Indonesia* Spotify
+playlist and imported 200 tracks (cap, flagged as truncated) from a
+public YouTube playlist.
+
 ## Roadmap
 
 - [x] Search → play (Rust core + Media3 player)
@@ -569,6 +703,28 @@ playback survives poor networks.
 - [x] Synced lyrics, home/recommendations, listening history, app logo
 - [x] Widget, equalizer, sleep timer, Android Auto, data-saver mode
 - [x] Signed release build (R8, Baseline Profile)
+- [x] Playlist import (Spotify/YouTube), JSON backup, listening stats
+- [x] Lyrics translation (Indonesian) + romanization, gapless + crossfade
+- [x] Local library (MediaStore files mixed with online tracks)
+- [ ] Chromecast / DLNA — evaluated in `0.7.2-local-cast`, deliberately
+  **not** shipped half-working. Findings: the Default Media Receiver
+  needs no developer-console registration (custom/styled receivers do,
+  one-time US$5), and Google lists Opus/WebM among supported Cast audio
+  formats, so WaveList's usual itag 251 *might* play — but that is
+  unverified, the receiver would fetch the googlevideo URL directly
+  (IP-bound URLs, and the plain-GET throttling measured earlier bypasses
+  the app's chunked fetching), local/downloaded files would need an
+  on-phone LAN HTTP server, and the sender stack
+  (play-services-cast-framework + mediarouter + AppCompat, ≈3.4 MB of
+  AARs before R8 against a ≈5.7 MB release APK, `FragmentActivity` +
+  AppCompat theme, Google Play Services required) is a large dependency
+  for a feature that cannot be tested here — no Cast device or DLNA
+  renderer is available to the build server. Requirements to do it
+  properly later: a real Chromecast/Google TV (and ideally a DLNA
+  renderer) to test against, a cast-specific AAC format pick in the Rust
+  core as the safe path, an on-phone HTTP server for local files, and a
+  session-player swap design that preserves queue/related/crossfade/EQ
+  behavior. Until then WaveList does not pretend to cast.
 
 ## Disclaimer
 

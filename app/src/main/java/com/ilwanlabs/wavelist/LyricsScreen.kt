@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -74,7 +75,9 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ilwanlabs.wavelist.core.Lyrics
 import com.ilwanlabs.wavelist.core.Song
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -126,6 +129,84 @@ fun LyricsScreen(
         }
     }
     val listState = rememberLazyListState()
+
+    // --- Terjemahan (ID) + romanisasi (0.7.1) ------------------------------
+    // Toggle diingat persisten; terjemahan diminta sekali lalu disimpan
+    // permanen per lagu (LyricsTranslationStore), romanisasi murni lokal.
+    val settingsStore = remember { SettingsStore(context) }
+    var translateOn by remember { mutableStateOf(settingsStore.lyricsTranslate) }
+    var romanizeOn by remember { mutableStateOf(settingsStore.lyricsRomanize) }
+    var translation by remember(song.videoId) { mutableStateOf<List<String?>?>(null) }
+    var translationLoading by remember(song.videoId) { mutableStateOf(false) }
+    var translationProgress by remember(song.videoId) { mutableStateOf("") }
+    var translationError by remember(song.videoId) { mutableStateOf<String?>(null) }
+    var translationRetry by remember(song.videoId) { mutableIntStateOf(0) }
+    val translationStore = remember { LyricsTranslationStore(context) }
+    // Penjaga race: lagu bisa berganti selagi terjemahan dimuat; hasil
+    // untuk lagu lama tidak boleh menempel ke lagu baru.
+    val currentVideoId by rememberUpdatedState(song.videoId)
+
+    LaunchedEffect(song.videoId, lyrics, translateOn, translationRetry) {
+        val current = lyrics ?: return@LaunchedEffect
+        if (!translateOn) return@LaunchedEffect
+        val forVideoId = song.videoId
+        val sourceLines = current.lines.map { it.text }
+        val cached = withContext(Dispatchers.IO) {
+            translationStore.get(song.videoId, sourceLines)
+        }
+        if (cached != null) {
+            if (currentVideoId != forVideoId) return@LaunchedEffect
+            translation = cached
+            translationError = null
+            return@LaunchedEffect
+        }
+        if (translation != null && translationRetry == 0) return@LaunchedEffect
+        translationLoading = true
+        translationError = null
+        try {
+            val result = withContext(Dispatchers.IO) {
+                LyricsTranslator.translateToIndonesian(sourceLines) { done, total ->
+                    translationProgress =
+                        if (total > 1) "Menerjemahkan… $done/$total bagian"
+                        else "Menerjemahkan…"
+                }
+            }
+            if (currentVideoId != forVideoId) return@LaunchedEffect
+            translation = result.lines
+            translationError = result.error
+            if (result.complete) {
+                withContext(Dispatchers.IO) {
+                    translationStore.save(forVideoId, sourceLines, result.lines)
+                }
+            }
+        } catch (e: Exception) {
+            // Lirik asli tetap tampil; kegagalan hanya jadi catatan jujur.
+            translationError = "Terjemahan gagal dimuat: " +
+                (e.message ?: e.javaClass.simpleName)
+        } finally {
+            translationLoading = false
+            translationProgress = ""
+        }
+    }
+
+    val lyricTexts = remember(lyrics) { lyrics?.lines?.map { it.text } ?: emptyList() }
+    val scripts = remember(lyricTexts) { lyricsScripts(lyricTexts) }
+    val romanizable = remember(lyricTexts) { hasRomanizableScript(lyricTexts) }
+    val romanizedLines = remember(lyricTexts, romanizeOn) {
+        if (!romanizeOn) emptyList()
+        else lyricTexts.map { romanizeLine(it) }
+    }
+    // Terjemahan yang hampir semua sama dengan aslinya = lirik memang
+    // sudah Bahasa Indonesia; katakan terus terang, jangan pura-pura.
+    val translationLooksIndonesian = remember(translation, lyricTexts) {
+        val t = translation ?: return@remember false
+        val pairs = lyricTexts.indices.filter {
+            lyricTexts[it].isNotBlank() && t.getOrNull(it) != null
+        }
+        pairs.size >= 4 && pairs.count {
+            t[it].equals(lyricTexts[it], ignoreCase = true)
+        } >= pairs.size * 4 / 5
+    }
 
     // --- Warna dominan artwork -------------------------------------------
     var dominant by remember { mutableStateOf(Color(0xFF0B2E2A)) }
@@ -313,6 +394,69 @@ fun LyricsScreen(
                 }
             }
 
+            // Toggle terjemahan + romanisasi (hanya bila lirik ada).
+            if (lyrics != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LyricsTogglePill(
+                        label = "Terjemahan",
+                        active = translateOn,
+                        onClick = {
+                            translateOn = !translateOn
+                            settingsStore.lyricsTranslate = translateOn
+                        },
+                    )
+                    if (scripts.isNotEmpty()) {
+                        LyricsTogglePill(
+                            label = "Romanisasi",
+                            active = romanizeOn,
+                            onClick = {
+                                romanizeOn = !romanizeOn
+                                settingsStore.lyricsRomanize = romanizeOn
+                            },
+                        )
+                    }
+                    when {
+                        translateOn && translationLoading -> Text(
+                            translationProgress.ifBlank { "Menerjemahkan…" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        translateOn && translationLooksIndonesian -> Text(
+                            "Lirik tampaknya sudah Bahasa Indonesia",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        romanizeOn && !romanizable &&
+                            LyricsScript.HANZI in scripts -> Text(
+                            "Romanisasi aksara Hanzi belum didukung",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.75f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (translateOn && translationError != null) {
+                    Text(
+                        translationError!! + " Ketuk di sini untuk coba lagi.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFFD9A0),
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                translation = null
+                                translationRetry++
+                            }
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             // Area lirik.
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -377,6 +521,12 @@ fun LyricsScreen(
                                 ?: (line.startMs + 4_000)
                             LyricLineRow(
                                 text = line.text,
+                                subLines = listOfNotNull(
+                                    romanizedLines.getOrNull(index)
+                                        ?.takeIf { romanizeOn },
+                                    translation?.getOrNull(index)
+                                        ?.takeIf { translateOn },
+                                ),
                                 synced = synced,
                                 active = synced && index == activeIndex,
                                 distance = if (synced && activeIndex >= 0) {
@@ -445,6 +595,7 @@ fun LyricsScreen(
 @Composable
 private fun LyricLineRow(
     text: String,
+    subLines: List<String> = emptyList(),
     synced: Boolean,
     active: Boolean,
     distance: Int,
@@ -523,9 +674,7 @@ private fun LyricLineRow(
         )
     } else baseStyle
 
-    Text(
-        text = text,
-        style = style,
+    Column(
         modifier = Modifier.fillMaxWidth()
             .graphicsLayer {
                 this.alpha = alpha
@@ -535,7 +684,53 @@ private fun LyricLineRow(
             }
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(vertical = 11.dp),
-    )
+    ) {
+        Text(text = text, style = style)
+        // Romanisasi lalu terjemahan, lebih kecil dan redup di bawah
+        // baris asli; baris aktif membuat keduanya ikut terang lewat
+        // alpha kolom ini.
+        for (sub in subLines) {
+            Text(
+                text = sub,
+                fontSize = 17.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White.copy(alpha = if (active) 0.88f else 0.72f),
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (active) Color.White.copy(alpha = 0.92f)
+                else Color.Black.copy(alpha = 0.38f),
+            )
+            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = if (active) {
+                    "$label aktif. Ketuk untuk mematikan."
+                } else {
+                    "$label mati. Ketuk untuk mengaktifkan."
+                }
+            }
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color(0xFF0B2E2A)
+            else Color.White.copy(alpha = 0.85f),
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable

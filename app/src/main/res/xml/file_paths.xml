@@ -4,4 +4,6 @@
      untuk dibuka installer sistem. -->
 <paths>
     <files-path name="updates" path="updates/" />
+    <!-- Cadangan JSON + kartu statistik yang dibagikan (cache). -->
+    <cache-path name="shared" path="shared/" />
 </paths>

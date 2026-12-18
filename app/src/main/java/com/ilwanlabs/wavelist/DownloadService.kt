@@ -155,7 +155,8 @@ object DownloadEngine {
     fun enqueue(context: Context, songs: List<Song>, quality: StreamQuality): Int {
         init(context)
         var added = 0
-        for (song in songs.distinctBy { it.videoId }) {
+        // Lagu lokal (local:<id>) sudah ada di HP, tidak pernah diunduh.
+        for (song in songs.filter { !it.isLocal }.distinctBy { it.videoId }) {
             if (records.containsKey(song.videoId)) continue
             val existing = items.firstOrNull { it.song.videoId == song.videoId }
             if (existing != null) {
@@ -177,7 +178,7 @@ object DownloadEngine {
                 else "Mengunduh $added lagu (antre satu per satu)…"
             )
             startService(context)
-        } else if (songs.isNotEmpty()) {
+        } else if (songs.any { !it.isLocal }) {
             emit("Semua lagu ini sudah terunduh")
         }
         return added

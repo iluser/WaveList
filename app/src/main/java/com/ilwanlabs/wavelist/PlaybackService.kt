@@ -9,10 +9,12 @@ import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -34,6 +36,10 @@ import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import java.io.File
 import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** Info equalizer perangkat untuk layar Pengaturan. */
 data class EqInfo(
@@ -57,6 +63,32 @@ class PlaybackService : MediaLibraryService() {
 
     private var mediaSession: MediaLibrarySession? = null
     private var player: ExoPlayer? = null
+
+    // Crossfade (0.7.1): player KEDUA yang hanya hidup selama tumpang-
+    // tindih antar-lagu. Player utama tetap pemilik MediaSession,
+    // notifikasi, widget, Android Auto, dan EQ (audio session-nya tidak
+    // pernah berubah) — player kedua tidak punya sesi, tidak mengambil
+    // audio focus, dan hanya memutar awal lagu berikutnya sambil volume
+    // keduanya diramp equal-power. Di akhir overlap player utama maju
+    // ke lagu berikutnya pada posisi yang sama, lalu player kedua mati.
+    // Batas jujur: selama detik-detik overlap, lagu yang masuk belum
+    // kena EQ/bass boost (audio session berbeda); sesudah handover EQ
+    // berlaku penuh lagi. Crossfade 0 (default) = perilaku lama persis:
+    // transisi gapless ExoPlayer dari jendela [sebelumnya, kini,
+    // berikutnya] yang sudah di-prefetch UI.
+    private var mediaSourceFactory: DefaultMediaSourceFactory? = null
+    private var crossfadePlayer: ExoPlayer? = null
+    private var crossfadeState = CrossfadeState.IDLE
+    private var crossfadeFromId: String? = null
+    private var crossfadeToId: String? = null
+    private var crossfadeStartedElapsedMs = 0L
+    private var crossfadeEffectiveMs = 0L
+    private var crossfadeSecondaryPlaying = false
+    private var crossfadeHandoverDeadlineMs = 0L
+    private var crossfadeInternalSeekUntilMs = 0L
+    private var crossfadeTickScheduled = false
+    private var crossfadeRestoreFromVolume = 1f
+    private var crossfadeRestoreStartedMs = 0L
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private val settings by lazy { SettingsStore(this) }
@@ -89,18 +121,18 @@ class PlaybackService : MediaLibraryService() {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(30_000)
-        val exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(
-                DefaultMediaSourceFactory(
-                    // HTTP lewat ChunkedHttpDataSource: googlevideo
-                    // men-throttle Range terbuka (probe: 35 KB/s) tapi
-                    // melayani chunk Range 512 KB jauh lebih cepat
-                    // (1,00 MB/s). File lokal tetap jalur DefaultDataSource.
-                    DefaultDataSource.Factory(
-                        this, ChunkedHttpDataSource.Factory(httpFactory)
-                    )
-                )
+        val sourceFactory = DefaultMediaSourceFactory(
+            // HTTP lewat ChunkedHttpDataSource: googlevideo
+            // men-throttle Range terbuka (probe: 35 KB/s) tapi
+            // melayani chunk Range 512 KB jauh lebih cepat
+            // (1,00 MB/s). File lokal tetap jalur DefaultDataSource.
+            DefaultDataSource.Factory(
+                this, ChunkedHttpDataSource.Factory(httpFactory)
             )
+        )
+        mediaSourceFactory = sourceFactory
+        val exoPlayer = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(sourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -113,6 +145,11 @@ class PlaybackService : MediaLibraryService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player = exoPlayer
+        // Gapless eksplisit: jangan pernah jeda di batas antar-item;
+        // lagu berikutnya sudah ada di jendela player (prefetch UI /
+        // antrean Android Auto) jadi transisi berurutan tanpa jeda
+        // selama buffer-nya siap.
+        exoPlayer.setPauseAtEndOfMediaItems(false)
         exoPlayer.addListener(playerListener)
         setupAudioEffects(exoPlayer)
         // Session activity eksplisit ke MainActivity sendiri. Tanpa ini,
@@ -167,6 +204,7 @@ class PlaybackService : MediaLibraryService() {
      * Unduhan hidup di DownloadService terpisah — tidak disentuh.
      */
     fun stopPlaybackAndForeground() {
+        cancelCrossfade(restoreVolume = false)
         SleepTimer.clearFromService()
         mainHandler.removeCallbacks(sleepTick)
         sleepTickScheduled = false
@@ -201,6 +239,9 @@ class PlaybackService : MediaLibraryService() {
         runCatching { bassBoost?.release() }
         equalizer = null
         bassBoost = null
+        mainHandler.removeCallbacks(crossfadeTick)
+        crossfadePlayer?.release()
+        crossfadePlayer = null
         mediaSession?.run {
             player.release()
             release()
@@ -216,7 +257,60 @@ class PlaybackService : MediaLibraryService() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = updateWidget()
-        override fun onMediaItemTransition(item: MediaItem?, reason: Int) = updateWidget()
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Jeda (pengguna/headset/focus) di tengah overlap: player
+            // kedua harus ikut berhenti, jangan bunyi sendirian.
+            if (!playWhenReady && crossfadeState != CrossfadeState.IDLE) {
+                cancelCrossfade(restoreVolume = true)
+            }
+        }
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            // Seek manual di tengah overlap membatalkan crossfade;
+            // seek handover kita sendiri dikecualikan lewat jendela waktu.
+            if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                crossfadeState != CrossfadeState.IDLE &&
+                SystemClock.elapsedRealtime() > crossfadeInternalSeekUntilMs
+            ) {
+                cancelCrossfade(restoreVolume = true)
+            }
+        }
+        override fun onPlayerError(error: PlaybackException) {
+            // Error lagu yang sedang fade-out: batalkan overlap, jalur
+            // fallback klien UI yang menangani lagu utamanya. Saat
+            // HANDOVER player kedua justru dipertahankan sampai batas
+            // waktu supaya tetap ada suara selama fallback bekerja.
+            if (crossfadeState == CrossfadeState.FADING) {
+                cancelCrossfade(restoreVolume = true)
+            }
+        }
+        override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            when (crossfadeState) {
+                CrossfadeState.FADING -> {
+                    if (item?.mediaId == crossfadeToId &&
+                        reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+                    ) {
+                        // Lagu lama habis alami sesaat sebelum tick
+                        // handover: samakan posisi lagu baru dengan
+                        // player kedua, jangan ulang dari 0.
+                        beginCrossfadeHandover(alreadyAdvanced = true)
+                    } else if (item?.mediaId != crossfadeFromId) {
+                        // Pengguna skip / stop di tengah overlap.
+                        cancelCrossfade(restoreVolume = true)
+                    }
+                }
+                CrossfadeState.HANDOVER -> {
+                    if (item != null && item.mediaId != crossfadeToId) {
+                        cancelCrossfade(restoreVolume = true)
+                    }
+                }
+                else -> Unit
+            }
+            updateWidget()
+        }
         override fun onMediaMetadataChanged(metadata: MediaMetadata) = updateWidget()
         override fun onPlaybackStateChanged(state: Int) = updateWidget()
     }
@@ -239,8 +333,11 @@ class PlaybackService : MediaLibraryService() {
 
     /** Dipanggil UI sesudah SleepTimer diubah; service yang mengeksekusi. */
     fun refreshSleepTimer() {
+        if (SleepTimer.active && crossfadeState != CrossfadeState.IDLE) {
+            cancelCrossfade(restoreVolume = true)
+        }
         if (!SleepTimer.active) {
-            player?.volume = 1f
+            if (crossfadeState == CrossfadeState.IDLE) player?.volume = 1f
             return
         }
         if (!sleepTickScheduled) {
@@ -287,6 +384,233 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    // --- Crossfade + gapless (0.7.1) ----------------------------------------
+    //
+    // Gapless adalah perilaku bawaan transisi playlist ExoPlayer dan
+    // sudah ditopang prefetch lagu berikutnya oleh UI; yang ditambah di
+    // sini hanya overlap volume opsional. Semua kegagalan crossfade
+    // (player kedua error/buffering lama, pengguna skip/jeda/seek,
+    // sleep timer, stop) membatalkan overlap dan mengembalikan volume
+    // player utama — playback utama tidak pernah bergantung padanya.
+
+    private enum class CrossfadeState { IDLE, FADING, HANDOVER, RESTORING }
+
+    private fun ensureCrossfadeTick() {
+        if (!crossfadeTickScheduled) {
+            crossfadeTickScheduled = true
+            mainHandler.post(crossfadeTick)
+        }
+    }
+
+    private val crossfadeTick = object : Runnable {
+        override fun run() {
+            crossfadeTickScheduled = false
+            val p = player ?: return
+            val seconds = settings.crossfadeSeconds
+            when (crossfadeState) {
+                CrossfadeState.IDLE -> {
+                    if (seconds > 0) maybeStartCrossfade(p, seconds)
+                }
+                CrossfadeState.FADING -> tickCrossfadeFading(p, seconds)
+                CrossfadeState.HANDOVER -> tickCrossfadeHandover(p)
+                CrossfadeState.RESTORING -> tickCrossfadeRestoring(p)
+            }
+            if (seconds > 0 || crossfadeState != CrossfadeState.IDLE) {
+                crossfadeTickScheduled = true
+                // Saat jeda/tidak bunyi cukup denyut lambat; 200 ms
+                // hanya perlu selama lagu berjalan / overlap aktif.
+                val delayMs = if (crossfadeState == CrossfadeState.IDLE &&
+                    !p.isPlaying
+                ) 1_000L else 200L
+                mainHandler.postDelayed(this, delayMs)
+            }
+        }
+    }
+
+    private fun maybeStartCrossfade(p: ExoPlayer, seconds: Int) {
+        if (!p.isPlaying || !p.playWhenReady) return
+        if (p.playbackState != Player.STATE_READY) return
+        if (p.repeatMode == Player.REPEAT_MODE_ONE) return
+        if (SleepTimer.active) return
+        val duration = p.duration
+        if (duration <= 0) return
+        val nextIndex = p.nextMediaItemIndex
+        if (nextIndex == C.INDEX_UNSET) return
+        val current = p.currentMediaItem ?: return
+        val next = p.getMediaItemAt(nextIndex)
+        if (next.mediaId == current.mediaId) return
+        val remaining = duration - p.currentPosition
+        // Lagu pendek: overlap dibatasi sepertiga durasi supaya awal
+        // lagu tidak langsung tertimpa lagu berikutnya.
+        val planned = minOf(seconds * 1_000L, duration / 3)
+        if (remaining > planned + 400L) return
+        val effective = minOf(planned, remaining)
+        if (effective < 800L) return
+
+        val secondary = crossfadePlayer ?: buildCrossfadePlayer().also {
+            crossfadePlayer = it
+        }
+        crossfadeFromId = current.mediaId
+        crossfadeToId = next.mediaId
+        crossfadeEffectiveMs = effective
+        crossfadeStartedElapsedMs = SystemClock.elapsedRealtime()
+        crossfadeSecondaryPlaying = false
+        crossfadeState = CrossfadeState.FADING
+        secondary.volume = 0f
+        secondary.setMediaItem(next)
+        secondary.prepare()
+        secondary.play()
+    }
+
+    private fun buildCrossfadePlayer(): ExoPlayer {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(10_000, 30_000, 500, 1_500)
+            .build()
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory ?: DefaultMediaSourceFactory(this))
+            .setLoadControl(loadControl)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                // JANGAN ambil audio focus: player utama pemiliknya;
+                // merebutnya akan menjeda lagu yang sedang fade-out.
+                /* handleAudioFocus = */ false,
+            )
+            .setHandleAudioBecomingNoisy(false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build().also { secondary ->
+                secondary.setPauseAtEndOfMediaItems(false)
+                secondary.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        // Lagu masuk gagal di player kedua: batalkan
+                        // overlap; transisi gapless biasa tetap terjadi
+                        // dan fallback klien UI menangani bila perlu.
+                        if (crossfadeState == CrossfadeState.FADING) {
+                            cancelCrossfade(restoreVolume = true)
+                        }
+                    }
+                })
+            }
+    }
+
+    private fun tickCrossfadeFading(p: ExoPlayer, seconds: Int) {
+        val secondary = crossfadePlayer
+        if (secondary == null || seconds <= 0 || SleepTimer.active) {
+            cancelCrossfade(restoreVolume = true)
+            return
+        }
+        if (secondary.isPlaying) crossfadeSecondaryPlaying = true
+        val elapsed = SystemClock.elapsedRealtime() - crossfadeStartedElapsedMs
+        // Player kedua tidak kunjung bunyi (buffering jaringan): jangan
+        // tenggelamkan lagu lama demi lagu masuk yang belum siap.
+        if (!crossfadeSecondaryPlaying &&
+            elapsed > minOf(2_500L, crossfadeEffectiveMs / 2)
+        ) {
+            cancelCrossfade(restoreVolume = true)
+            return
+        }
+        val fraction = (elapsed.toFloat() / crossfadeEffectiveMs).coerceIn(0f, 1f)
+        val (outVolume, inVolume) = crossfadeVolumes(fraction)
+        p.volume = outVolume
+        secondary.volume = inVolume
+        val remaining = if (p.duration > 0) p.duration - p.currentPosition else Long.MAX_VALUE
+        if (fraction >= 1f || remaining <= 250L) {
+            beginCrossfadeHandover(alreadyAdvanced = false)
+        }
+    }
+
+    /**
+     * Player utama maju ke lagu berikutnya pada posisi yang sudah
+     * dimainkan player kedua; player kedua tetap bunyi sampai player
+     * utama terbukti bunyi di posisi yang sama (atau batas waktu),
+     * supaya handover tidak menimbulkan jeda/ulang dari awal.
+     */
+    private fun beginCrossfadeHandover(alreadyAdvanced: Boolean) {
+        val p = player ?: return
+        val secondary = crossfadePlayer ?: return
+        if (!alreadyAdvanced) {
+            if (p.nextMediaItemIndex == C.INDEX_UNSET) {
+                cancelCrossfade(restoreVolume = true)
+                return
+            }
+            crossfadeInternalSeekUntilMs = SystemClock.elapsedRealtime() + 1_500L
+            val targetPosition = secondary.currentPosition.coerceAtLeast(0)
+            p.seekToNextMediaItem()
+            if (targetPosition > 0) p.seekTo(targetPosition)
+            p.play()
+        } else {
+            crossfadeInternalSeekUntilMs = SystemClock.elapsedRealtime() + 1_500L
+            val targetPosition = secondary.currentPosition.coerceAtLeast(0)
+            if (targetPosition > 0) p.seekTo(targetPosition)
+        }
+        p.volume = 0f
+        secondary.volume = 1f
+        crossfadeHandoverDeadlineMs = SystemClock.elapsedRealtime() + 4_000L
+        crossfadeState = CrossfadeState.HANDOVER
+    }
+
+    private fun tickCrossfadeHandover(p: ExoPlayer) {
+        val secondary = crossfadePlayer
+        if (secondary == null) {
+            finishCrossfadeHandover(p)
+            return
+        }
+        val mainReady = p.isPlaying &&
+            p.currentMediaItem?.mediaId == crossfadeToId &&
+            abs(p.currentPosition - secondary.currentPosition) < 1_500L
+        if (mainReady ||
+            SystemClock.elapsedRealtime() > crossfadeHandoverDeadlineMs
+        ) {
+            finishCrossfadeHandover(p)
+        }
+    }
+
+    private fun finishCrossfadeHandover(p: ExoPlayer) {
+        crossfadePlayer?.let {
+            it.stop()
+            it.clearMediaItems()
+            it.volume = 0f
+        }
+        crossfadeState = CrossfadeState.IDLE
+        crossfadeFromId = null
+        crossfadeToId = null
+        if (!SleepTimer.active) p.volume = 1f
+    }
+
+    /** Batalkan overlap; volume utama dipulihkan halus (bukan lompat). */
+    private fun cancelCrossfade(restoreVolume: Boolean) {
+        crossfadePlayer?.let {
+            it.stop()
+            it.clearMediaItems()
+            it.volume = 0f
+        }
+        crossfadeFromId = null
+        crossfadeToId = null
+        val p = player
+        if (restoreVolume && p != null && !SleepTimer.active && p.volume < 0.99f) {
+            crossfadeRestoreFromVolume = p.volume
+            crossfadeRestoreStartedMs = SystemClock.elapsedRealtime()
+            crossfadeState = CrossfadeState.RESTORING
+            ensureCrossfadeTick()
+        } else {
+            crossfadeState = CrossfadeState.IDLE
+            if (p != null && !SleepTimer.active) p.volume = 1f
+        }
+    }
+
+    private fun tickCrossfadeRestoring(p: ExoPlayer) {
+        val elapsed = SystemClock.elapsedRealtime() - crossfadeRestoreStartedMs
+        val fraction = (elapsed / 400f).coerceIn(0f, 1f)
+        p.volume = crossfadeRestoreFromVolume +
+            (1f - crossfadeRestoreFromVolume) * fraction
+        if (fraction >= 1f) {
+            p.volume = 1f
+            crossfadeState = CrossfadeState.IDLE
+        }
+    }
+
     // --- Equalizer + bass boost ---------------------------------------------
 
     private fun setupAudioEffects(exoPlayer: ExoPlayer) {
@@ -324,6 +648,7 @@ class PlaybackService : MediaLibraryService() {
                         .coerceAtLeast(0)
                 } else Long.MAX_VALUE
             }
+            if (settings.crossfadeSeconds > 0) ensureCrossfadeTick()
             mainHandler.postDelayed(this, 2_000)
         }
     }
@@ -555,7 +880,15 @@ class PlaybackService : MediaLibraryService() {
             browsableItem(ID_LIKED, LIKED_PLAYLIST_NAME, "Lagu favorit Bos"),
             browsableItem(ID_PLAYLISTS, "Playlist", "Semua playlist lokal"),
             browsableItem(ID_DOWNLOADS, "Unduhan", "Bisa diputar offline"),
-        )
+        ) + if (hasLocalAudioPermission(this)) {
+            listOf(
+                browsableItem(
+                    ID_LOCAL, "Perpustakaan lokal", "Lagu dari HP ini",
+                )
+            )
+        } else {
+            emptyList()
+        }
         parentId == ID_RECENT ->
             HistoryStore(this).load().take(50).map { songItem(it.song) }
         parentId == ID_LIKED ->
@@ -578,6 +911,9 @@ class PlaybackService : MediaLibraryService() {
             DownloadStore(this).load().values
                 .sortedByDescending { it.downloadedAt }
                 .map { songItem(it.song) }
+        parentId == ID_LOCAL ->
+            // Tanpa izin daftarnya kosong (node-nya pun tidak ditampilkan).
+            queryLocalTracks(this).take(500).map { songItem(it.song) }
         else -> null
     }
 
@@ -589,7 +925,8 @@ class PlaybackService : MediaLibraryService() {
             playlists.firstOrNull { it.liked }?.songs ?: emptyList(),
         ) + playlists.filter { !it.liked }.map { it.songs } + listOf(
             DownloadStore(this).load().values
-                .sortedByDescending { it.downloadedAt }.map { it.song }
+                .sortedByDescending { it.downloadedAt }.map { it.song },
+            queryLocalTracks(this).map { it.song },
         )
     }
 
@@ -608,8 +945,18 @@ class PlaybackService : MediaLibraryService() {
         return playableItem(song)
     }
 
-    /** MediaItem siap putar: file unduhan lokal bila ada, selain itu stream. */
+    /** MediaItem siap putar: file lokal/unduhan bila ada, selain itu stream. */
     private fun playableItem(song: Song): MediaItem? {
+        val localUri = song.localContentUri()
+        if (localUri != null) {
+            // Lagu HP sendiri; tanpa izin audio URI-nya tidak terbaca.
+            if (!hasLocalAudioPermission(this)) return null
+            return MediaItem.Builder()
+                .setMediaId(song.videoId)
+                .setUri(localUri)
+                .setMediaMetadata(songItem(song).mediaMetadata)
+                .build()
+        }
         val downloadStore = DownloadStore(this)
         val localFile: File? = downloadStore.load()[song.videoId]
             ?.let { downloadStore.fileFor(it) }
@@ -645,7 +992,20 @@ class PlaybackService : MediaLibraryService() {
         private const val ID_PLAYLISTS = "playlists"
         private const val ID_PLAYLIST_PREFIX = "playlist:"
         private const val ID_DOWNLOADS = "downloads"
+        private const val ID_LOCAL = "local-library"
         /** Lagu terpilih + berikutnya yang di-resolve untuk Android Auto. */
         private const val AUTO_QUEUE_WINDOW = 5
     }
+}
+
+
+/**
+ * Ramp volume crossfade equal-power: jumlah daya kedua lagu tetap
+ * (cos^2 + sin^2 = 1) sehingga titik tengah tidak terasa tenggelam
+ * seperti ramp linear. Mengembalikan (volume lagu lama, lagu masuk).
+ */
+fun crossfadeVolumes(fraction: Float): Pair<Float, Float> {
+    val f = fraction.coerceIn(0f, 1f)
+    val angle = f * (PI / 2).toFloat()
+    return cos(angle) to sin(angle)
 }

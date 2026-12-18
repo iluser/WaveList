@@ -36,6 +36,31 @@ pub struct Song {
     pub thumbnail_url: Option<String>,
 }
 
+/// Satu lagu dari playlist luar (impor 0.7.0). `video_id` terisi untuk
+/// YouTube/YouTube Music (lagunya langsung ketemu, tanpa pencarian);
+/// kosong untuk Spotify, yang dicocokkan lewat pencarian + skor.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImportedTrack {
+    pub title: String,
+    pub artist: String,
+    pub duration_seconds: u32,
+    pub video_id: Option<String>,
+    pub thumbnail_url: Option<String>,
+}
+
+/// Hasil mengambil playlist publik dari link luar.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImportedPlaylist {
+    pub name: String,
+    /// "Spotify" atau "YouTube Music".
+    pub source: String,
+    pub tracks: Vec<ImportedTrack>,
+    /// true bila sumber mungkin punya lagu lebih banyak dari yang
+    /// dikembalikan (batas 200 WaveList / batas 100 halaman embed
+    /// Spotify) — UI wajib menyebutkannya, tidak diam-diam memotong.
+    pub maybe_truncated: bool,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct StreamInfo {
     pub url: String,
@@ -821,6 +846,19 @@ fn innertube_lyrics(video_id: &str) -> CoreResult<Option<Lyrics>> {
     Ok(Some(Lyrics { lines, synced: false, source }))
 }
 
+/// Id yang boleh ditanyakan ke InnerTube. Lagu lokal (0.7.2, id
+/// "local:<id MediaStore>" dari Kotlin, dikirim kosong) tidak punya
+/// video YouTube: liriknya murni LRCLIB dari judul/artis/durasi file,
+/// dan InnerTube tidak boleh ditanya dengan id karangan.
+fn innertube_id(video_id: &str) -> Option<&str> {
+    let id = video_id.trim();
+    if id.is_empty() || id.starts_with("local:") {
+        None
+    } else {
+        Some(id)
+    }
+}
+
 fn lyrics_impl(
     video_id: &str,
     title: &str,
@@ -828,13 +866,18 @@ fn lyrics_impl(
     duration_seconds: u32,
 ) -> CoreResult<Lyrics> {
     // Sinkron dulu (LRCLIB): InnerTube anonim hanya memberi lirik polos.
+    let online_id = innertube_id(video_id);
     let mut errors: Vec<String> = Vec::new();
     match lrclib_lyrics(title, artist, duration_seconds) {
         Ok(Some(l)) if l.synced => return Ok(l),
         Ok(plain) => {
             // Simpan lirik polos LRCLIB sebagai cadangan terakhir,
-            // utamakan polos resmi YouTube Music bila ada.
-            match innertube_lyrics(video_id) {
+            // utamakan polos resmi YouTube Music bila ada (lagu online).
+            let inner = match online_id {
+                Some(id) => innertube_lyrics(id),
+                None => Ok(None),
+            };
+            match inner {
                 Ok(Some(l)) => return Ok(l),
                 Ok(None) => {
                     if let Some(l) = plain {
@@ -851,7 +894,11 @@ fn lyrics_impl(
         }
         Err(e) => {
             errors.push(e.to_string());
-            match innertube_lyrics(video_id) {
+            let inner = match online_id {
+                Some(id) => innertube_lyrics(id),
+                None => Ok(None),
+            };
+            match inner {
                 Ok(Some(l)) => return Ok(l),
                 Ok(None) => {}
                 Err(e2) => errors.push(e2.to_string()),
@@ -1025,6 +1072,403 @@ fn resolve_impl(
     Ok(info)
 }
 
+
+// ---------------------------------------------------------------------------
+// Impor playlist publik (0.7.0): Spotify (halaman embed, tanpa API key)
+// + YouTube/YouTube Music (InnerTube browse VL<listId> + continuation).
+// Terbukti hidup di wkmserver 18 Des 2026: embed Spotify mengembalikan
+// __NEXT_DATA__ berisi entity.trackList (judul/subtitle=artis/durasi ms,
+// maks 100 lagu pertama); browse WEB_REMIX mengembalikan 100 lagu per
+// halaman + continuationItemRenderer untuk halaman berikutnya.
+// ---------------------------------------------------------------------------
+
+pub const MAX_IMPORT_TRACKS: usize = 200;
+
+enum PlaylistLink {
+    Spotify(String),
+    YouTube(String),
+}
+
+/// Kenali link playlist publik. Menerima bentuk yang biasa dibagikan:
+/// open.spotify.com/playlist/<id> (+ /intl-xx/, /embed/, ?si=...,
+/// spotify:playlist:<id>), music.youtube.com/playlist?list=...,
+/// youtube.com/playlist?list=..., youtube.com/watch?v=...&list=...,
+/// youtu.be/...?list=... Teks lain di sekitar link (hasil tempel dari
+/// aplikasi chat) ditoleransi dengan mencari pola di dalam teks.
+fn parse_playlist_link(input: &str) -> Option<PlaylistLink> {
+    let text = input.trim();
+    // Spotify: .../playlist/<22 char alnum> atau spotify:playlist:<id>
+    for marker in ["spotify.com/playlist/", "spotify.com/embed/playlist/", "spotify:playlist:"] {
+        if let Some(pos) = text.find(marker) {
+            let rest = &text[pos + marker.len()..];
+            let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if id.len() >= 10 {
+                return Some(PlaylistLink::Spotify(id));
+            }
+        }
+    }
+    // Spotify dengan segmen bahasa: open.spotify.com/intl-id/playlist/<id>
+    if text.contains("spotify.com/") && text.contains("/playlist/") {
+        if let Some(pos) = text.find("/playlist/") {
+            let rest = &text[pos + "/playlist/".len()..];
+            let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            if id.len() >= 10 {
+                return Some(PlaylistLink::Spotify(id));
+            }
+        }
+    }
+    // YouTube: parameter list= pada host youtube/youtu.be.
+    let lower = text.to_lowercase();
+    if lower.contains("youtube.com") || lower.contains("youtu.be") {
+        for marker in ["list=", "list%3d"] {
+            if let Some(pos) = lower.find(marker) {
+                let rest = &text[pos + marker.len()..];
+                let id: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .collect();
+                // RD... = radio/mix otomatis, bukan playlist yang bisa
+                // diimpor utuh; tolak dengan jelas di pemanggil lewat
+                // ketiadaan hasil + pesan generik tidak cukup — jadi
+                // kembalikan apa adanya dan browse akan gagal terbaca.
+                if id.len() >= 10 {
+                    return Some(PlaylistLink::YouTube(id));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_spotify_embed(html: &str) -> CoreResult<ImportedPlaylist> {
+    let marker = "id=\"__NEXT_DATA__\"";
+    let start = html
+        .find(marker)
+        .and_then(|p| html[p..].find('>').map(|q| p + q + 1))
+        .ok_or_else(|| CoreError::Parse(
+            "halaman embed Spotify tidak memuat data playlist (playlist privat?)".to_string(),
+        ))?;
+    let end = html[start..]
+        .find("</script>")
+        .map(|q| start + q)
+        .ok_or_else(|| CoreError::Parse("data embed Spotify terpotong".to_string()))?;
+    let data: Value = serde_json::from_str(&html[start..end])
+        .map_err(|e| CoreError::Parse(format!("data embed Spotify: {e}")))?;
+    let entity = data
+        .pointer("/props/pageProps/state/data/entity")
+        .ok_or_else(|| CoreError::Parse(
+            "struktur embed Spotify berubah / playlist tidak publik".to_string(),
+        ))?;
+    let name = entity
+        .get("name")
+        .or_else(|| entity.get("title"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Playlist Spotify")
+        .trim()
+        .to_string();
+    let list = entity
+        .get("trackList")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| CoreError::Parse("daftar lagu Spotify kosong".to_string()))?;
+    let mut tracks = Vec::new();
+    for t in list {
+        if t.get("entityType").and_then(|v| v.as_str()).unwrap_or("track") != "track" {
+            continue; // episode podcast dsb. bukan lagu
+        }
+        let title = t.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let artist = t
+            .get("subtitle")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .replace('\u{00a0}', " ")
+            .trim()
+            .to_string();
+        let duration_seconds = t
+            .get("duration")
+            .and_then(|v| v.as_u64())
+            .map(|ms| ((ms + 500) / 1000) as u32)
+            .unwrap_or(0);
+        tracks.push(ImportedTrack {
+            title,
+            artist,
+            duration_seconds,
+            video_id: None,
+            thumbnail_url: None,
+        });
+        if tracks.len() >= MAX_IMPORT_TRACKS {
+            break;
+        }
+    }
+    if tracks.is_empty() {
+        return Err(CoreError::Parse("tidak ada lagu di playlist Spotify ini".to_string()));
+    }
+    // Halaman embed hanya memuat 100 lagu pertama (terbukti: playlist
+    // editorial 150 lagu kembali tepat 100). Tepat 100 = mungkin terpotong.
+    let maybe_truncated = list.len() >= 100;
+    Ok(ImportedPlaylist {
+        name,
+        source: "Spotify".to_string(),
+        tracks,
+        maybe_truncated,
+    })
+}
+
+fn fetch_spotify_playlist(id: &str) -> CoreResult<ImportedPlaylist> {
+    let url = format!("https://open.spotify.com/embed/playlist/{id}");
+    let resp = http()
+        .get(&url)
+        .header("User-Agent", WEB_REMIX.user_agent)
+        .header("Accept-Language", "id,en;q=0.8")
+        .send()
+        .map_err(|e| CoreError::Network(e.to_string()))?;
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        return Err(CoreError::Blocked(
+            "playlist Spotify tidak ketemu — pastikan link playlist publik yang benar".to_string(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(CoreError::Http(format!("Spotify embed status {status}")));
+    }
+    let html = resp.text().map_err(|e| CoreError::Network(e.to_string()))?;
+    parse_spotify_embed(&html)
+}
+
+/// Judul playlist dari header browse (musicResponsiveHeaderRenderer/
+/// musicDetailHeaderRenderer -> title runs), dicari rekursif.
+fn find_playlist_title(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            for key in ["musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer"] {
+                if let Some(h) = map.get(key) {
+                    let title = h.get("title").map(runs_of).unwrap_or_default();
+                    if !title.trim().is_empty() {
+                        return Some(title.trim().to_string());
+                    }
+                }
+            }
+            map.values().find_map(find_playlist_title)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_playlist_title),
+        _ => None,
+    }
+}
+
+fn find_continuation_token(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if let Some(tok) = value
+                .pointer("/continuationItemRenderer/continuationEndpoint/continuationCommand/token")
+                .and_then(|v| v.as_str())
+            {
+                return Some(tok.to_string());
+            }
+            map.values().find_map(find_continuation_token)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_continuation_token),
+        _ => None,
+    }
+}
+
+fn fetch_youtube_playlist(list_id: &str) -> CoreResult<ImportedPlaylist> {
+    if list_id.starts_with("RD") {
+        return Err(CoreError::Blocked(
+            "itu link Mix/radio otomatis YouTube, bukan playlist biasa — \
+             buka playlist aslinya lalu bagikan link playlist-nya"
+                .to_string(),
+        ));
+    }
+    ensure_visitor()?;
+    // Album/EP YouTube Music: list OLAK5uy_... browseId-nya VL + list.
+    let browse_id = if list_id.starts_with("VL") {
+        list_id.to_string()
+    } else {
+        format!("VL{list_id}")
+    };
+    let mut resp = post_innertube(BROWSE_URL, &WEB_REMIX, json!({ "browseId": browse_id }))?;
+    let name = find_playlist_title(&resp).unwrap_or_else(|| "Playlist YouTube".to_string());
+    let mut songs: Vec<Song> = Vec::new();
+    let mut maybe_truncated = false;
+    loop {
+        collect_songs(&resp, &mut songs);
+        if songs.len() >= MAX_IMPORT_TRACKS {
+            songs.truncate(MAX_IMPORT_TRACKS);
+            maybe_truncated = find_continuation_token(&resp).is_some();
+            break;
+        }
+        match find_continuation_token(&resp) {
+            Some(token) => {
+                resp = post_innertube(BROWSE_URL, &WEB_REMIX, json!({ "continuation": token }))?;
+            }
+            None => break,
+        }
+    }
+    if songs.is_empty() {
+        return Err(CoreError::Parse(
+            "tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah"
+                .to_string(),
+        ));
+    }
+    let tracks = songs
+        .into_iter()
+        .map(|s| ImportedTrack {
+            title: s.title,
+            artist: s.artist,
+            duration_seconds: s.duration_seconds,
+            video_id: Some(s.video_id),
+            thumbnail_url: s.thumbnail_url,
+        })
+        .collect();
+    Ok(ImportedPlaylist {
+        name,
+        source: "YouTube Music".to_string(),
+        tracks,
+        maybe_truncated,
+    })
+}
+
+fn fetch_playlist_impl(link: &str) -> CoreResult<ImportedPlaylist> {
+    match parse_playlist_link(link) {
+        Some(PlaylistLink::Spotify(id)) => fetch_spotify_playlist(&id),
+        Some(PlaylistLink::YouTube(id)) => fetch_youtube_playlist(&id),
+        None => Err(CoreError::Parse(
+            "link tidak dikenali — tempel link playlist publik Spotify \
+             (open.spotify.com/playlist/…) atau YouTube/YouTube Music \
+             (…/playlist?list=…)"
+                .to_string(),
+        )),
+    }
+}
+
+// --- Pencocokan lagu Spotify -> hasil pencarian YouTube Music -----------
+
+/// Judul dibersihkan untuk perbandingan: buang "(feat. …)", "[…]",
+/// akhiran " - Remastered …"/" - Single Version" dsb.
+fn clean_title(s: &str) -> String {
+    let mut t = s.to_string();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        loop {
+            let Some(a) = t.find(open) else { break };
+            let Some(b) = t[a..].find(close).map(|q| a + q) else { break };
+            let inner = t[a + 1..b].to_lowercase();
+            if inner.contains("feat") || inner.contains("ft.") || inner.contains("with ") {
+                t.replace_range(a..=b, " ");
+            } else {
+                break;
+            }
+        }
+    }
+    let lower = t.to_lowercase();
+    for kw in [" feat.", " feat ", " ft.", " featuring "] {
+        if let Some(p) = lower.find(kw) {
+            t.truncate(p);
+            break;
+        }
+    }
+    if let Some(p) = t.find(" - ") {
+        let tail = t[p + 3..].to_lowercase();
+        if ["remaster", "single version", "radio edit", "album version", "mono", "stereo"]
+            .iter()
+            .any(|k| tail.contains(k))
+        {
+            t.truncate(p);
+        }
+    }
+    normalize(&t)
+}
+
+fn token_dice(a: &str, b: &str) -> f64 {
+    let sa: std::collections::HashSet<&str> = a.split_whitespace().collect();
+    let sb: std::collections::HashSet<&str> = b.split_whitespace().collect();
+    if sa.is_empty() || sb.is_empty() {
+        return 0.0;
+    }
+    let inter = sa.intersection(&sb).count() as f64;
+    2.0 * inter / (sa.len() + sb.len()) as f64
+}
+
+fn text_sim(want: &str, got: &str) -> f64 {
+    if want.is_empty() || got.is_empty() {
+        return 0.0;
+    }
+    if want == got {
+        return 1.0;
+    }
+    if got.contains(want) || want.contains(got) {
+        return 0.92;
+    }
+    token_dice(want, got)
+}
+
+/// Skor 0..1 kandidat terhadap lagu sumber: judul 55%, artis 30%,
+/// durasi 15%. Kandidat karaoke/cover/live/remix/sped-up dsb. yang
+/// tidak diminta judul sumber kena penalti besar.
+fn match_score(title: &str, artist: &str, duration: u32, cand: &Song) -> f64 {
+    let want_title = clean_title(title);
+    let got_title = clean_title(&cand.title);
+    let title_sim = text_sim(&want_title, &got_title);
+    // Artis: cocok bila salah satu nama sumber muncul di artis kandidat
+    // (atau sebaliknya); nama kanal "X - Topic" dinormalisasi biasa saja.
+    let want_artist = normalize(artist);
+    let got_artist = normalize(&cand.artist);
+    let mut artist_sim = text_sim(&want_artist, &got_artist);
+    for part in artist.split([',', '&']) {
+        let p = normalize(part.trim());
+        if p.len() >= 3 && (got_artist.contains(&p) || (!got_artist.is_empty() && p.contains(&got_artist))) {
+            artist_sim = artist_sim.max(0.95);
+        }
+    }
+    if want_artist.is_empty() {
+        artist_sim = 0.5;
+    }
+    let dur_sim = if duration == 0 || cand.duration_seconds == 0 {
+        0.5
+    } else {
+        let diff = (duration as i64 - cand.duration_seconds as i64).abs();
+        match diff {
+            0..=2 => 1.0,
+            3..=5 => 0.9,
+            6..=10 => 0.7,
+            11..=20 => 0.4,
+            _ => 0.05,
+        }
+    };
+    let mut score = 0.55 * title_sim + 0.30 * artist_sim + 0.15 * dur_sim;
+    let raw_want = normalize(title);
+    let raw_got = normalize(&cand.title);
+    for bad in [
+        "karaoke", "cover", "live", "remix", "sped up", "slowed", "nightcore",
+        "instrumental", "8d audio", "lyric video", "official video",
+    ] {
+        if raw_got.contains(bad) && !raw_want.contains(bad) {
+            score -= 0.22;
+        }
+    }
+    score
+}
+
+/// Kandidat terbaik bila cukup yakin (skor >= 0,62 dan judul mirip);
+/// None = jujur gagal, bukan asal pilih hasil pertama.
+fn pick_match(title: &str, artist: &str, duration: u32, candidates: &[Song]) -> Option<Song> {
+    let mut best: Option<(f64, &Song)> = None;
+    for cand in candidates {
+        let score = match_score(title, artist, duration, cand);
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, cand));
+        }
+    }
+    let (score, song) = best?;
+    let title_sim = text_sim(&clean_title(title), &clean_title(&song.title));
+    if score >= 0.62 && title_sim >= 0.5 {
+        Some(song.clone())
+    } else {
+        None
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Ekspor UniFFI
 // ---------------------------------------------------------------------------
@@ -1059,8 +1503,10 @@ pub fn related_songs(video_id: String) -> CoreResult<Vec<Song>> {
 }
 
 /// Lirik lagu: sinkron (LRCLIB, dicocokkan judul/artis/durasi) bila ada,
-/// selain itu lirik polos YouTube Music (InnerTube anonim). Error bila
-/// memang tidak tersedia — lirik tidak pernah dikarang. Blocking — IO.
+/// selain itu lirik polos YouTube Music (InnerTube anonim). Untuk lagu
+/// lokal kirim video_id kosong (atau "local:..."): InnerTube dilewati,
+/// lirik murni LRCLIB dari judul/artis file. Error bila memang tidak
+/// tersedia — lirik tidak pernah dikarang. Blocking — IO.
 #[uniffi::export]
 pub fn lyrics(
     video_id: String,
@@ -1131,6 +1577,27 @@ pub fn resolve_stream_excluding_many_quality(
     resolve_impl(video_id.trim(), &excluded, quality)
 }
 
+/// Ambil daftar lagu playlist publik dari link Spotify / YouTube /
+/// YouTube Music (maks 200 lagu). Blocking — panggil dari thread IO.
+/// Lagu YouTube membawa video_id asli; lagu Spotify harus dicocokkan
+/// lewat search_songs + match_imported_track.
+#[uniffi::export]
+pub fn fetch_playlist(link: String) -> CoreResult<ImportedPlaylist> {
+    fetch_playlist_impl(link.trim())
+}
+
+/// Pilih hasil pencarian yang paling cocok untuk satu lagu sumber
+/// (skor judul+artis+durasi). None bila tidak ada yang cukup yakin.
+#[uniffi::export]
+pub fn match_imported_track(
+    title: String,
+    artist: String,
+    duration_seconds: u32,
+    candidates: Vec<Song>,
+) -> Option<Song> {
+    pick_match(title.trim(), artist.trim(), duration_seconds, &candidates)
+}
+
 /// Buang URL stream ter-cache untuk videoId (mis. sesudah player kena 403,
 /// supaya URL buruk tidak dipakai ulang).
 #[uniffi::export]
@@ -1150,6 +1617,16 @@ mod tests {
         let g = greeting("Bos".to_string());
         assert!(g.contains("Bos"));
         assert!(g.contains(&core_version()));
+    }
+
+    #[test]
+    fn innertube_id_skips_local_songs() {
+        // Lagu lokal tidak boleh ditanyakan ke InnerTube.
+        assert_eq!(innertube_id(""), None);
+        assert_eq!(innertube_id("   "), None);
+        assert_eq!(innertube_id("local:12345"), None);
+        assert_eq!(innertube_id("_BJpBN9ZReQ"), Some("_BJpBN9ZReQ"));
+        assert_eq!(innertube_id("  _BJpBN9ZReQ "), Some("_BJpBN9ZReQ"));
     }
 
     #[test]
@@ -1299,5 +1776,74 @@ mod tests {
         ]}});
         let saver_big = pick_audio(&big_only, &VISIONOS, AudioQuality::Saver).unwrap();
         assert_eq!(saver_big.itag, 140);
+    }
+
+    #[test]
+    fn playlist_link_forms() {
+        let spotify = |l: &str| match parse_playlist_link(l) {
+            Some(PlaylistLink::Spotify(id)) => id,
+            _ => panic!("bukan spotify: {l}"),
+        };
+        assert_eq!(spotify("https://open.spotify.com/playlist/6YQTSB9FfIYYX21cYmyEjJ?si=abc"),
+                   "6YQTSB9FfIYYX21cYmyEjJ");
+        assert_eq!(spotify("https://open.spotify.com/intl-id/playlist/37i9dQZF1DXcBWIGoYBM5M"),
+                   "37i9dQZF1DXcBWIGoYBM5M");
+        assert_eq!(spotify("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+                   "37i9dQZF1DXcBWIGoYBM5M");
+        let yt = |l: &str| match parse_playlist_link(l) {
+            Some(PlaylistLink::YouTube(id)) => id,
+            _ => panic!("bukan youtube: {l}"),
+        };
+        assert_eq!(yt("https://music.youtube.com/playlist?list=PL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE"),
+                   "PL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE");
+        assert_eq!(yt("https://www.youtube.com/watch?v=abc123&list=PLYh7MdIxq4pDXC1hOH2q4qn1gUfmvbT9q"),
+                   "PLYh7MdIxq4pDXC1hOH2q4qn1gUfmvbT9q");
+        assert!(parse_playlist_link("https://open.spotify.com/track/abc").is_none());
+        assert!(parse_playlist_link("halo dunia").is_none());
+    }
+
+    #[test]
+    fn spotify_embed_fixture() {
+        let html = r#"<html><script id="__NEXT_DATA__" type="application/json">
+        {"props":{"pageProps":{"state":{"data":{"entity":{
+          "name":"Top Hits Indonesia",
+          "trackList":[
+            {"title":"Teh Hijau","subtitle":"Tulus","duration":223935,"entityType":"track"},
+            {"title":"Sesi Potret","subtitle":"eńau, Ari Lesmana","duration":251667,"entityType":"track"},
+            {"title":"Episode 1","subtitle":"Podcast","duration":1000,"entityType":"episode"}
+          ]}}}}}}
+        </script></html>"#;
+        let pl = parse_spotify_embed(html).expect("embed terbaca");
+        assert_eq!(pl.name, "Top Hits Indonesia");
+        assert_eq!(pl.tracks.len(), 2);
+        assert_eq!(pl.tracks[0].duration_seconds, 224);
+        assert_eq!(pl.tracks[1].artist, "eńau, Ari Lesmana");
+        assert!(!pl.maybe_truncated);
+        assert!(parse_spotify_embed("<html>tanpa data</html>").is_err());
+    }
+
+    #[test]
+    fn match_scoring_picks_real_song_not_cover() {
+        let mk = |id: &str, title: &str, artist: &str, dur: u32| Song {
+            video_id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: None,
+            duration_seconds: dur,
+            thumbnail_url: None,
+        };
+        let cands = vec![
+            mk("cover", "Evaluasi (Cover)", "Kanal Cover", 197),
+            mk("karaoke", "Evaluasi Karaoke", "Karaoke Indo", 197),
+            mk("asli", "Evaluasi", "Hindia", 198),
+            mk("lain", "Secukupnya", "Hindia", 209),
+        ];
+        let picked = pick_match("Evaluasi", "Hindia", 197, &cands).expect("ada yang cocok");
+        assert_eq!(picked.video_id, "asli");
+        // Lagu yang memang tidak ada: jujur None, bukan asal pilih.
+        assert!(pick_match("Judul Antah Berantah Xyz", "Artis Xyz", 123, &cands).is_none());
+        // Judul Spotify ber-feat cocok dengan judul polos YTM.
+        let feat = vec![mk("x", "Sesi Potret", "eńau, Ari Lesmana", 252)];
+        assert!(pick_match("Sesi Potret (feat. Ari Lesmana)", "eńau, Ari Lesmana", 252, &feat).is_some());
     }
 }

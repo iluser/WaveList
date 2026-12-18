@@ -1,6 +1,6 @@
 [package]
 name = "wavelist-core"
-version = "0.6.3"
+version = "0.7.0"
 edition = "2021"
 description = "Inti Rust WaveList — klien InnerTube anonim, cache stream, antrean"
 license = "MIT"

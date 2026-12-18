@@ -79,7 +79,7 @@ object WaveListWidgetUpdater {
         val url = state.artworkUrl
         if (url != null && url != cachedArtworkUrl) {
             io.execute {
-                val bitmap = fetchBitmap(url)
+                val bitmap = fetchBitmap(context, url)
                 if (bitmap != null) {
                     cachedArtworkUrl = url
                     cachedArtwork = bitmap
@@ -100,7 +100,13 @@ object WaveListWidgetUpdater {
     private fun artworkFor(url: String?): Bitmap? =
         if (url != null && url == cachedArtworkUrl) cachedArtwork else null
 
-    private fun fetchBitmap(url: String): Bitmap? = runCatching {
+    private fun fetchBitmap(context: Context, url: String): Bitmap? = runCatching {
+        // Sampul album lagu lokal adalah URI konten MediaStore.
+        if (url.startsWith("content://")) {
+            return@runCatching context.contentResolver
+                .openInputStream(android.net.Uri.parse(url))
+                ?.use { BitmapFactory.decodeStream(it) }
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8_000
             readTimeout = 8_000

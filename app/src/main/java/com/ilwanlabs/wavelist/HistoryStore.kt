@@ -6,14 +6,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Satu lagu di riwayat: terakhir diputar + berapa kali diputar. */
+/**
+ * Satu lagu di riwayat: terakhir diputar + berapa kali diputar.
+ * [playTimestamps] = waktu tiap putaran (terbaru di depan, maks
+ * [MAX_PLAY_TIMESTAMPS]) dicatat sejak 0.7.0 untuk statistik
+ * mingguan/bulanan/jam favorit yang jujur; entri lama kosong dan
+ * statistik memperlakukannya sebagai perkiraan (lihat StatsScreen).
+ */
 data class HistoryEntry(
     val song: Song,
     val lastPlayedAt: Long,
     val playCount: Int,
+    val playTimestamps: List<Long> = emptyList(),
 )
 
 const val MAX_HISTORY_ENTRIES = 200
+const val MAX_PLAY_TIMESTAMPS = 60
 
 /**
  * Riwayat putar persisten (JSON atomik + .bak, pola sama dengan
@@ -60,6 +68,7 @@ class HistoryStore(context: Context) {
                     .put("song", songToJson(e.song))
                     .put("lastPlayedAt", e.lastPlayedAt)
                     .put("playCount", e.playCount)
+                    .put("plays", JSONArray(e.playTimestamps.take(MAX_PLAY_TIMESTAMPS)))
             )
         }
         return JSONObject().put("version", 1).put("entries", arr).toString()
@@ -72,10 +81,19 @@ class HistoryStore(context: Context) {
             val obj = arr.optJSONObject(i) ?: continue
             val song = songFromJson(obj.optJSONObject("song")) ?: continue
             if (out.any { it.song.videoId == song.videoId }) continue
+            val playsArr = obj.optJSONArray("plays")
+            val plays = mutableListOf<Long>()
+            if (playsArr != null) {
+                for (j in 0 until minOf(playsArr.length(), MAX_PLAY_TIMESTAMPS)) {
+                    val ts = playsArr.optLong(j, 0)
+                    if (ts > 0) plays += ts
+                }
+            }
             out += HistoryEntry(
                 song = song,
                 lastPlayedAt = obj.optLong("lastPlayedAt", 0),
                 playCount = obj.optInt("playCount", 1).coerceAtLeast(1),
+                playTimestamps = plays.sortedDescending(),
             )
             if (out.size >= MAX_HISTORY_ENTRIES) break
         }
@@ -94,6 +112,8 @@ fun recordPlay(
         song = song,
         lastPlayedAt = now,
         playCount = (existing?.playCount ?: 0) + 1,
+        playTimestamps = (listOf(now) + (existing?.playTimestamps ?: emptyList()))
+            .take(MAX_PLAY_TIMESTAMPS),
     )
     return (listOf(updated) + entries.filter { it.song.videoId != song.videoId })
         .take(MAX_HISTORY_ENTRIES)

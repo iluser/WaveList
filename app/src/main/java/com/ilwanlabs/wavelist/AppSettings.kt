@@ -86,6 +86,31 @@ class SettingsStore(context: Context) {
             prefs.edit().putBoolean(KEY_LYRICS_KEEP_SCREEN_ON, value).apply()
         }
 
+    /**
+     * Crossfade antar-lagu dalam detik (0-12, default 0 = perilaku lama
+     * gapless tanpa tumpang-tindih). Dieksekusi PlaybackService dengan
+     * player kedua; lihat komentar di sana untuk batas jujurnya.
+     */
+    var crossfadeSeconds: Int
+        get() = prefs.getInt(KEY_CROSSFADE_SECONDS, 0).coerceIn(0, 12)
+        set(value) {
+            prefs.edit().putInt(KEY_CROSSFADE_SECONDS, value.coerceIn(0, 12)).apply()
+        }
+
+    /** Toggle terjemahan lirik ke Bahasa Indonesia (default mati). */
+    var lyricsTranslate: Boolean
+        get() = prefs.getBoolean(KEY_LYRICS_TRANSLATE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LYRICS_TRANSLATE, value).apply()
+        }
+
+    /** Toggle romanisasi lirik non-Latin (default mati). */
+    var lyricsRomanize: Boolean
+        get() = prefs.getBoolean(KEY_LYRICS_ROMANIZE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LYRICS_ROMANIZE, value).apply()
+        }
+
     fun loadEq(): EqSettings = EqSettings(
         enabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
         presetIndex = prefs.getInt(KEY_EQ_PRESET, -1),
@@ -116,6 +141,9 @@ class SettingsStore(context: Context) {
         const val KEY_BASS_ENABLED = "bass_enabled"
         const val KEY_BASS_STRENGTH = "bass_strength"
         const val KEY_LYRICS_KEEP_SCREEN_ON = "lyrics_keep_screen_on"
+        const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        const val KEY_LYRICS_TRANSLATE = "lyrics_translate"
+        const val KEY_LYRICS_ROMANIZE = "lyrics_romanize"
     }
 }
 
