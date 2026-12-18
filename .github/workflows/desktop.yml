@@ -53,6 +53,9 @@ jobs:
             version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Generate app icons from logo
+        working-directory: desktop
+        run: npx "@tauri-apps/cli@^2" icon public/logo.svg
       - name: Build Tauri app
         working-directory: desktop
         run: npx "@tauri-apps/cli@^2" build
