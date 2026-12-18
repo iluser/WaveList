@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -39,7 +40,21 @@ import java.security.MessageDigest
  *
  * Sopan ke GitHub: cek otomatis maks 1x/6 jam, memakai ETag
  * (If-None-Match) supaya jawaban 304 tidak menghabiskan rate limit.
+ *
+ * Rilis desktop (WaveList Desktop, tag `desktop-vX.Y.Z`) hidup di repo
+ * yang sama, jadi endpoint `releases/latest` TIDAK bisa dipakai lagi:
+ * rilis terbaru bisa saja rilis desktop tanpa APK. Updater membaca
+ * daftar 20 rilis terakhir lalu memilih rilis Android (tag semver
+ * polos `vX.Y.Z`, bukan draft/prerelease, punya APK yang cocok)
+ * dengan versi tertinggi — lihat [selectAndroidUpdate].
  */
+
+// === PROBE-EXTRACT-START ===
+// Bagian murni tanpa dependensi Android (kecuali java.io.File di
+// UpdateState). scripts/probe-updater-selection.py mengekstrak wilayah
+// di antara kedua penanda ini apa adanya, mengompilasinya dengan
+// kotlinc, dan menguji logika pemilihan rilis dengan fixture JSON.
+// Jangan pakai API Android/org.json di dalam wilayah ini.
 
 data class UpdateAsset(
     val name: String,
@@ -112,6 +127,61 @@ fun pickUpdateAsset(assets: List<UpdateAsset>, supportedAbis: List<String>): Upd
     return apks.first()
 }
 
+private val ANDROID_RELEASE_TAG_REGEX = Regex("""^v\d+\.\d+\.\d+$""")
+
+/**
+ * Tag rilis Android = semver polos `vX.Y.Z` persis. Tag desktop
+ * (`desktop-vX.Y.Z`) dan tag ber-suffix lain bukan rilis Android.
+ */
+fun isAndroidReleaseTag(tag: String?): Boolean =
+    tag != null && ANDROID_RELEASE_TAG_REGEX.matches(tag.trim())
+
+/** Prefix URL unduhan asset resmi repo ini; asset lain ditolak. */
+const val RELEASE_DOWNLOAD_PREFIX =
+    "https://github.com/iluser/WaveList/releases/download/"
+
+/**
+ * Bentuk [UpdateInfo] dari satu rilis GitHub, atau null bila rilis itu
+ * bukan kandidat pembaruan Android: draft/prerelease, tag bukan
+ * `vX.Y.Z` (mis. `desktop-v0.1.0`), atau tidak punya APK yang cocok
+ * untuk ABI perangkat. Asset dari luar repo resmi dibuang.
+ */
+fun parseReleaseInfo(
+    tag: String?,
+    draft: Boolean,
+    prerelease: Boolean,
+    title: String?,
+    body: String?,
+    htmlUrl: String?,
+    assets: List<UpdateAsset>,
+    supportedAbis: List<String>,
+): UpdateInfo? {
+    if (draft || prerelease) return null
+    val cleanTag = tag?.trim()?.takeIf { isAndroidReleaseTag(it) } ?: return null
+    val version = parseSemver(cleanTag) ?: return null
+    val officialAssets = assets.filter { it.url.startsWith(RELEASE_DOWNLOAD_PREFIX) }
+    val asset = pickUpdateAsset(officialAssets, supportedAbis) ?: return null
+    return UpdateInfo(
+        tag = cleanTag,
+        version = version,
+        title = title?.ifBlank { null } ?: "WaveList $cleanTag",
+        whatsNew = extractWhatsNew(body),
+        htmlUrl = htmlUrl ?: "",
+        asset = asset,
+    )
+}
+
+/**
+ * Pilih pembaruan Android dari daftar rilis: hanya tag `vX.Y.Z` yang
+ * punya APK cocok, versi semver tertinggi menang. Urutan daftar dari
+ * GitHub (terbaru dibuat duluan) tidak menentukan — rilis desktop
+ * yang lebih baru tidak boleh menutupi rilis Android di bawahnya.
+ */
+fun selectAndroidUpdate(candidates: List<UpdateInfo>): UpdateInfo? =
+    candidates
+        .filter { isAndroidReleaseTag(it.tag) && it.asset != null }
+        .maxWithOrNull { a, b -> compareSemver(a.version, b.version) }
+
 /** Ambil bagian "What's new" catatan rilis, dibersihkan dari markdown. */
 fun extractWhatsNew(body: String?): String {
     if (body.isNullOrBlank()) return ""
@@ -131,11 +201,16 @@ fun extractWhatsNew(body: String?): String {
         .take(600)
 }
 
+// === PROBE-EXTRACT-END ===
+
 // ---------------------------------------------------------------------------
 
 object UpdateManager {
-    private const val LATEST_RELEASE_URL =
-        "https://api.github.com/repos/iluser/WaveList/releases/latest"
+    // Daftar rilis, BUKAN releases/latest: rilis terbaru repo bisa
+    // rilis desktop (tag desktop-v*) tanpa APK. 20 cukup untuk
+    // melewati beberapa rilis desktop berturut-turut.
+    private const val RELEASES_URL =
+        "https://api.github.com/repos/iluser/WaveList/releases?per_page=20"
     private const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
     private const val SNOOZE_MS = 3L * 24 * 60 * 60 * 1000
 
@@ -281,9 +356,12 @@ object UpdateManager {
         }
     }
 
-    /** null = 304 Not Modified (cache masih berlaku). */
+    /**
+     * Ambil daftar rilis lalu pilih pembaruan Android tertinggi.
+     * null = 304 Not Modified (cache masih berlaku).
+     */
     private fun fetchLatest(ctx: Context): Result<UpdateInfo?> = runCatching {
-        val conn = (URL(LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(RELEASES_URL).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/vnd.github+json")
@@ -300,8 +378,11 @@ object UpdateManager {
                         prefs(ctx).edit().putString(KEY_ETAG, etag).apply()
                     }
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    parseRelease(body)
-                        ?: throw IllegalStateException("Data rilis GitHub tidak terbaca.")
+                    parseReleaseList(body)
+                        ?: throw IllegalStateException(
+                            "Tidak ada rilis Android (tag vX.Y.Z ber-APK) " +
+                                "di 20 rilis terakhir GitHub."
+                        )
                 }
                 403, 429 -> throw IllegalStateException(
                     "GitHub membatasi permintaan sementara (rate limit). " +
@@ -316,36 +397,47 @@ object UpdateManager {
         }
     }
 
-    private fun parseRelease(jsonText: String): UpdateInfo? {
-        val root = JSONObject(jsonText)
-        if (root.optBoolean("draft") || root.optBoolean("prerelease")) return null
-        val tag = root.optString("tag_name").ifBlank { return null }
-        val version = parseSemver(tag) ?: return null
+    /**
+     * Parse jawaban `GET /releases?per_page=20` (array JSON) dan pilih
+     * rilis Android tertinggi yang punya APK cocok. Rilis desktop,
+     * draft, prerelease, dan rilis tanpa APK dilewati oleh
+     * [parseReleaseInfo]/[selectAndroidUpdate].
+     */
+    private fun parseReleaseList(jsonText: String): UpdateInfo? {
+        val releases = JSONArray(jsonText)
+        val candidates = mutableListOf<UpdateInfo>()
+        for (i in 0 until releases.length()) {
+            val root = releases.optJSONObject(i) ?: continue
+            parseRelease(root)?.let { candidates += it }
+        }
+        return selectAndroidUpdate(candidates)
+    }
+
+    private fun parseRelease(root: JSONObject): UpdateInfo? {
         val assets = mutableListOf<UpdateAsset>()
         val arr = root.optJSONArray("assets")
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val a = arr.optJSONObject(i) ?: continue
-                val url = a.optString("browser_download_url")
-                // Hanya asset rilis resmi repo ini yang diterima.
-                if (!url.startsWith("https://github.com/iluser/WaveList/releases/download/")) {
-                    continue
-                }
                 assets += UpdateAsset(
                     name = a.optString("name"),
-                    url = url,
+                    url = a.optString("browser_download_url"),
                     sizeBytes = a.optLong("size", 0L),
                     digest = a.optString("digest").ifBlank { null },
                 )
             }
         }
-        return UpdateInfo(
-            tag = tag,
-            version = version,
-            title = root.optString("name").ifBlank { "WaveList $tag" },
-            whatsNew = extractWhatsNew(root.optString("body")),
+        // Penyaringan draft/prerelease/tag/URL resmi/APK ada di
+        // parseReleaseInfo (murni, teruji probe).
+        return parseReleaseInfo(
+            tag = root.optString("tag_name"),
+            draft = root.optBoolean("draft"),
+            prerelease = root.optBoolean("prerelease"),
+            title = root.optString("name"),
+            body = root.optString("body"),
             htmlUrl = root.optString("html_url"),
-            asset = pickUpdateAsset(assets, Build.SUPPORTED_ABIS.toList()),
+            assets = assets,
+            supportedAbis = Build.SUPPORTED_ABIS.toList(),
         )
     }
 
@@ -648,7 +740,9 @@ object UpdateManager {
 
     private const val KEY_AUTO_CHECK = "auto_check"
     private const val KEY_LAST_CHECK = "last_check_ms"
-    private const val KEY_ETAG = "etag"
+    // Kunci baru sejak endpoint pindah ke daftar rilis: ETag lama
+    // milik releases/latest tidak berlaku untuk URL ini.
+    private const val KEY_ETAG = "etag_releases_list"
     private const val KEY_SNOOZED_TAG = "snoozed_tag"
     private const val KEY_SNOOZE_UNTIL = "snooze_until_ms"
     private const val KEY_SKIPPED_TAG = "skipped_tag"

@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Izin bawaan jendela utama WaveList: core Tauri, dialog file (backup), global shortcut (tombol media).",
+  "identifier": "default",
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "global-shortcut:default"
+  ],
+  "windows": [
+    "main"
+  ]
+}

@@ -5,6 +5,8 @@
 # WaveList
 
 A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
+A desktop companion for Linux and Windows lives in `desktop/` (see
+*Desktop (Linux & Windows)* below).
 
 WaveList searches and streams music, builds an endless queue of related songs
 while you listen, imports public playlists from Spotify and
@@ -31,6 +33,7 @@ and inside the app.
 - [Project structure](#project-structure)
 - [Core API](#core-api)
 - [How playback works](#how-playback-works)
+- [Desktop (Linux & Windows)](#desktop-linux--windows)
 - [Getting started](#getting-started)
 - [Development](#development)
 - [Design decisions and hard-won lessons](#design-decisions-and-hard-won-lessons)
@@ -495,6 +498,85 @@ failure.
    one after it is cache-warmed with a delay so prefetching never starves
    the track that is currently playing.
 
+## Desktop (Linux & Windows)
+
+WaveList Desktop is a [Tauri v2](https://v2.tauri.app) companion app in
+`desktop/` that brings the core WaveList experience — search, streaming
+playback with an endless related-songs queue, local playlists and liked
+songs, and synced lyrics, still with no account required — to Linux and
+Windows. The UI runs in the system webview (WebKitGTK on Linux, WebView2
+on Windows) and the networking lives in a Rust backend, so the installers
+stay small compared to Electron-style apps.
+
+**Anti-throttling stream proxy.** As measured on Android (see *Design
+decisions*), googlevideo throttles long plain-GET downloads to roughly
+35 KB/s, which is too slow for smooth playback. The desktop backend
+therefore serves audio to the webview through a local proxy on
+`127.0.0.1` that fetches the stream upstream in ranged chunks, the same
+trick the Android player uses — the webview never talks to googlevideo
+directly.
+
+### Download
+
+Desktop builds are published on the
+[Releases page](https://github.com/iluser/WaveList/releases) under
+`desktop-vX.Y.Z` tags, separate from the Android `vX.Y.Z` tags:
+
+| Platform | File |
+| --- | --- |
+| Linux (portable) | `WaveList-Desktop-<version>-linux-x64.AppImage` |
+| Linux (Debian/Ubuntu) | `WaveList-Desktop-<version>-linux-x64.deb` |
+| Windows | `WaveList-Desktop-<version>-windows-x64-setup.exe` |
+
+The builds are **unsigned**, so expect first-run warnings:
+
+- **Windows:** SmartScreen may say "Windows protected your PC". Click
+  *More info* → *Run anyway*.
+- **Linux AppImage:** make it executable first, then run it:
+
+  ```bash
+  chmod +x WaveList-Desktop-<version>-linux-x64.AppImage
+  ./WaveList-Desktop-<version>-linux-x64.AppImage
+  ```
+
+- **Linux .deb:** `sudo apt install ./WaveList-Desktop-<version>-linux-x64.deb`
+
+Desktop updates are manual for now: download the newer `desktop-v*`
+release and install it over the old one. The Android in-app updater is
+unaffected by desktop releases — it reads the release list and picks the
+highest Android `vX.Y.Z` release that ships a matching APK, ignoring
+`desktop-v*` tags entirely.
+
+### Build from source
+
+Prerequisites: Node.js 22 and Rust (stable). On Linux also install the
+Tauri system dependencies:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev \
+  librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev \
+  build-essential libssl-dev file wget
+```
+
+On Windows, install the Visual Studio C++ Build Tools; WebView2 ships
+with Windows 10/11 (the installer bootstraps it when missing). Then, on
+either platform:
+
+```bash
+cd desktop
+npm ci
+npx "@tauri-apps/cli@^2" build
+# Installers: desktop/src-tauri/target/release/bundle/
+#   appimage/*.AppImage, deb/*.deb        (Linux)
+#   nsis/*-setup.exe                      (Windows)
+```
+
+Release builds run in GitHub Actions
+(`.github/workflows/desktop.yml`): pushing a `desktop-v*` tag builds
+Linux (ubuntu-22.04) and Windows installers and attaches them to that
+tag's GitHub Release; the workflow can also be run manually
+(`workflow_dispatch`) to get test installers as run artifacts.
+
 ## Getting started
 
 ### Prerequisites
@@ -706,6 +788,10 @@ public YouTube playlist.
 - [x] Playlist import (Spotify/YouTube), JSON backup, listening stats
 - [x] Lyrics translation (Indonesian) + romanization, gapless + crossfade
 - [x] Local library (MediaStore files mixed with online tracks)
+- [x] Desktop app (Tauri v2, Linux + Windows) with `desktop-v*` releases
+      built by GitHub Actions; Android updater ignores desktop tags
+- [ ] Signed desktop builds (Windows code signing) and desktop
+      auto-update — builds are unsigned for now, updates are manual
 - [ ] Chromecast / DLNA — evaluated in `0.7.2-local-cast`, deliberately
   **not** shipped half-working. Findings: the Default Media Receiver
   needs no developer-console registration (custom/styled receivers do,

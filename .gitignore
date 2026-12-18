@@ -11,3 +11,9 @@ app/src/main/java/com/ilwanlabs/wavelist/core/
 *.keystore
 *.jks
 wavelist-signing.properties
+
+# desktop Tauri: hasil build frontend + cargo tidak masuk repo
+desktop/dist/
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

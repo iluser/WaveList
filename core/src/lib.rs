@@ -23,10 +23,12 @@ use serde_json::{json, Value};
 uniffi::setup_scaffolding!();
 
 // ---------------------------------------------------------------------------
-// Tipe yang diekspor ke Kotlin
+// Tipe yang diekspor ke Kotlin (UniFFI) dan ke frontend desktop (serde,
+// camelCase: videoId, durationSeconds, thumbnailUrl, ...)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Song {
     pub video_id: String,
     pub title: String,
@@ -39,7 +41,8 @@ pub struct Song {
 /// Satu lagu dari playlist luar (impor 0.7.0). `video_id` terisi untuk
 /// YouTube/YouTube Music (lagunya langsung ketemu, tanpa pencarian);
 /// kosong untuk Spotify, yang dicocokkan lewat pencarian + skor.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportedTrack {
     pub title: String,
     pub artist: String,
@@ -49,7 +52,8 @@ pub struct ImportedTrack {
 }
 
 /// Hasil mengambil playlist publik dari link luar.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportedPlaylist {
     pub name: String,
     /// "Spotify" atau "YouTube Music".
@@ -61,7 +65,8 @@ pub struct ImportedPlaylist {
     pub maybe_truncated: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamInfo {
     pub url: String,
     pub itag: i32,
@@ -79,7 +84,8 @@ pub struct StreamInfo {
 /// High = format audio terbaik yang tersedia (~160 kbps Opus),
 /// Saver ~70 kbps, UltraSaver ~48 kbps. Inti memilih format ber-URL
 /// langsung terdekat di bawah/di sekitar target dari yang tersedia.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AudioQuality {
     High,
     Saver,
@@ -103,14 +109,16 @@ impl AudioQuality {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LyricLine {
     /// Milidetik dari awal lagu; -1 untuk lirik polos tanpa timestamp.
     pub start_ms: i64,
     pub text: String,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Lyrics {
     pub lines: Vec<LyricLine>,
     pub synced: bool,
@@ -1845,5 +1853,26 @@ mod tests {
         // Judul Spotify ber-feat cocok dengan judul polos YTM.
         let feat = vec![mk("x", "Sesi Potret", "eńau, Ari Lesmana", 252)];
         assert!(pick_match("Sesi Potret (feat. Ari Lesmana)", "eńau, Ari Lesmana", 252, &feat).is_some());
+    }
+    #[test]
+    fn serde_camel_case_untuk_desktop() {
+        let song = Song {
+            video_id: "abc".into(), title: "T".into(), artist: "A".into(),
+            album: None, duration_seconds: 197, thumbnail_url: None,
+        };
+        let v = serde_json::to_value(&song).unwrap();
+        assert_eq!(v["videoId"], json!("abc"));
+        assert_eq!(v["durationSeconds"], json!(197));
+        assert_eq!(v["thumbnailUrl"], Value::Null);
+        let back: Song = serde_json::from_value(v).unwrap();
+        assert_eq!(back.video_id, "abc");
+        assert_eq!(serde_json::to_value(AudioQuality::UltraSaver).unwrap(), json!("ultraSaver"));
+        let pl: ImportedPlaylist = serde_json::from_value(json!({
+            "name": "P", "source": "Spotify", "maybeTruncated": true,
+            "tracks": [{"title": "T", "artist": "A", "durationSeconds": 10,
+                        "videoId": null, "thumbnailUrl": null}]
+        })).unwrap();
+        assert!(pl.maybe_truncated);
+        assert_eq!(pl.tracks[0].duration_seconds, 10);
     }
 }

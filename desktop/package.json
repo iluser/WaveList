@@ -1,0 +1,1 @@
+{"dependencies":{"@tauri-apps/api":"^2","@tauri-apps/plugin-dialog":"^2"},"devDependencies":{"@tauri-apps/cli":"^2.13.1","typescript":"^5.7.0","vite":"^6.0.0"},"name":"wavelist-desktop","private":true,"scripts":{"build":"tsc --noEmit && vite build","dev":"vite","preview":"vite preview --port 5173 --strictPort","typecheck":"tsc --noEmit"},"type":"module","version":"0.1.0"}

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" role="img" aria-label="WaveList logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101834"/>
+      <stop offset="0.55" stop-color="#0A2430"/>
+      <stop offset="1" stop-color="#06302C"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#bg)"/>
+  <!-- Waveform bars: wave + list -->
+  <rect x="24.75" y="41" width="6.5" height="26" rx="3.25" fill="#22D3EE"/>
+  <rect x="34.75" y="34" width="6.5" height="40" rx="3.25" fill="#2DD4BF"/>
+  <rect x="44.75" y="27" width="6.5" height="54" rx="3.25" fill="#5EEAD4"/>
+  <!-- Play -->
+  <path d="M61,38.5 q0,-3.5 3.2,-1.7 l18.6,13.6 q2.8,2 0,4 l-18.6,13.6 q-3.2,1.8 -3.2,-1.7 z" fill="#9BE15D"/>
+</svg>
