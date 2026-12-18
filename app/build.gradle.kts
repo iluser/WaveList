@@ -16,8 +16,8 @@ android {
         applicationId = "com.ilwanlabs.wavelist"
         minSdk = 24 // Android 7.0+: Redmi 6A (8.1/9/10) dan sejenisnya bisa pasang
         targetSdk = 35
-        versionCode = 18
-        versionName = "0.7.2-local-cast"
+        versionCode = 19
+        versionName = "0.7.3-updater-fix"
     }
 
     // Signing rilis: keystore + kredensial di LUAR repo
