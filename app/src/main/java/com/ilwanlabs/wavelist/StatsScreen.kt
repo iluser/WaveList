@@ -3,9 +3,14 @@ package com.ilwanlabs.wavelist
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +27,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import android.widget.Toast
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +53,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 /**
@@ -169,76 +183,371 @@ fun fmtMinutes(minutes: Long): String = when {
     else -> "${minutes / 60} jam ${minutes % 60} menit"
 }
 
-/** Render kartu statistik jadi gambar lalu bagikan (share sheet). */
-fun shareStatsCard(context: Context, stats: ListeningStats, period: StatsPeriod) {
+/**
+ * Kartu recap untuk dibagikan (0.8.0): portrait 1080x1350, gradasi
+ * brand indigo->teal, waveform dekoratif, angka menit besar, lagu
+ * teratas + artwork, artis teratas, jam favorit. Maks ~5 blok info
+ * supaya terbaca sekilas di status/chat.
+ *
+ * Layout/warna yang sama digambar scripts/render-recap-preview.py dari
+ * data dummy — ubah di sini, ubah juga di sana.
+ */
+
+private fun recapPeriodLabel(period: StatsPeriod): String = when (period) {
+    StatsPeriod.WEEK -> "Minggu ini"
+    StatsPeriod.MONTH -> "Bulan ini"
+    StatsPeriod.ALL -> "Sepanjang waktu"
+}
+
+/** Potong teks dengan elipsis sampai muat [maxWidth] menurut [paint]. */
+private fun ellipsize(text: String, paint: Paint, maxWidth: Float): String {
+    val clean = text.trim().ifBlank { "—" }
+    if (paint.measureText(clean) <= maxWidth) return clean
+    var cut = clean
+    while (cut.isNotEmpty() && paint.measureText("$cut…") > maxWidth) {
+        cut = cut.dropLast(1).trimEnd()
+    }
+    return if (cut.isEmpty()) "…" else "$cut…"
+}
+
+/**
+ * Muat artwork sinkron dengan timeout pendek (panggil dari IO).
+ * Gagal/timeout = null, pemanggil menggambar placeholder.
+ */
+private fun loadArtworkBitmap(url: String?): Bitmap? {
+    val target = thumbAt(url, 360) ?: return null
+    var conn: HttpURLConnection? = null
+    return try {
+        conn = (URL(target).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 2500
+            readTimeout = 2500
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "WaveList/0.8.0")
+        }
+        conn.inputStream.use { BitmapFactory.decodeStream(it) }
+    } catch (_: Exception) {
+        null
+    } finally {
+        conn?.disconnect()
+    }
+}
+
+/** Crop tengah jadi persegi lalu skalakan ke [size]x[size]. */
+private fun squareBitmap(source: Bitmap, size: Int): Bitmap {
+    val side = minOf(source.width, source.height)
+    val cropped = Bitmap.createBitmap(
+        source, (source.width - side) / 2, (source.height - side) / 2, side, side,
+    )
+    return if (side == size) cropped
+    else Bitmap.createScaledBitmap(cropped, size, size, true)
+}
+
+/** Logo WaveList di canvas: geometri sama dengan WaveListLogo/ikon. */
+private fun drawRecapLogo(canvas: AndroidCanvas, left: Float, top: Float, size: Float) {
+    val u = size / 108f
+    val bg = Paint().apply {
+        isAntiAlias = true
+        shader = LinearGradient(
+            left, top, left + size, top + size,
+            intArrayOf(
+                AndroidColor.rgb(16, 24, 52),
+                AndroidColor.rgb(10, 36, 48),
+                AndroidColor.rgb(6, 48, 44),
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    canvas.drawRoundRect(
+        RectF(left, top, left + size, top + size), size * 0.22f, size * 0.22f, bg,
+    )
+    fun bar(x: Float, y: Float, h: Float, color: Int) {
+        val paint = Paint().apply { isAntiAlias = true; this.color = color }
+        canvas.drawRoundRect(
+            RectF(left + x * u, top + y * u, left + (x + 6.5f) * u, top + (y + h) * u),
+            3.25f * u, 3.25f * u, paint,
+        )
+    }
+    bar(24.75f, 41f, 26f, AndroidColor.rgb(34, 211, 238))
+    bar(34.75f, 34f, 40f, AndroidColor.rgb(45, 212, 191))
+    bar(44.75f, 27f, 54f, AndroidColor.rgb(94, 234, 212))
+    val play = Path().apply {
+        moveTo(left + 61f * u, top + 38.5f * u)
+        quadTo(left + 61f * u, top + 35f * u, left + 64.2f * u, top + 36.8f * u)
+        lineTo(left + 82.8f * u, top + 50.4f * u)
+        quadTo(left + 85.6f * u, top + 52.4f * u, left + 82.8f * u, top + 54.4f * u)
+        lineTo(left + 64.2f * u, top + 68f * u)
+        quadTo(left + 61f * u, top + 69.8f * u, left + 61f * u, top + 66.3f * u)
+        close()
+    }
+    canvas.drawPath(play, Paint().apply {
+        isAntiAlias = true
+        color = AndroidColor.rgb(155, 225, 93)
+    })
+}
+
+/**
+ * Render bitmap recap (blocking: artwork dimuat sinkron — panggil dari
+ * Dispatchers.IO, jangan dari thread UI).
+ */
+fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     val width = 1080
     val height = 1350
+    val margin = 72f
+    val contentWidth = width - margin * 2
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
-    canvas.drawColor(AndroidColor.rgb(12, 18, 16))
-    val accent = AndroidColor.rgb(155, 225, 93)
-    val white = AndroidColor.rgb(231, 240, 233)
-    val muted = AndroidColor.rgb(169, 189, 176)
-    fun paint(color: Int, size: Float, bold: Boolean = false) = Paint().apply {
+
+    val cyan = AndroidColor.rgb(34, 211, 238)
+    val teal = AndroidColor.rgb(45, 212, 191)
+    val mint = AndroidColor.rgb(94, 234, 212)
+    val green = AndroidColor.rgb(155, 225, 93)
+    val white = AndroidColor.rgb(242, 247, 243)
+    val muted = AndroidColor.rgb(169, 198, 188)
+
+    // Latar gradasi brand indigo pekat -> teal gelap.
+    canvas.drawRect(
+        0f, 0f, width.toFloat(), height.toFloat(),
+        Paint().apply {
+            shader = LinearGradient(
+                0f, 0f, width.toFloat(), height.toFloat(),
+                intArrayOf(
+                    AndroidColor.rgb(16, 24, 52),
+                    AndroidColor.rgb(10, 36, 48),
+                    AndroidColor.rgb(6, 48, 44),
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        },
+    )
+    // Lingkaran dekoratif samar.
+    fun glow(cx: Float, cy: Float, r: Float, color: Int, alpha: Int) {
+        canvas.drawCircle(cx, cy, r, Paint().apply {
+            isAntiAlias = true
+            this.color = color
+            this.alpha = alpha
+        })
+    }
+    glow(990f, 40f, 280f, cyan, 26)
+    glow(-40f, 1280f, 340f, teal, 22)
+    glow(1040f, 900f, 200f, green, 16)
+
+    fun paint(
+        color: Int, size: Float, bold: Boolean = false, letterSpacing: Float = 0f,
+    ) = Paint().apply {
         this.color = color
         textSize = size
         isAntiAlias = true
         typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        this.letterSpacing = letterSpacing
     }
-    var y = 140f
-    canvas.drawText("WaveList", 80f, y, paint(accent, 64f, bold = true))
-    y += 80f
-    canvas.drawText("Statistik dengar · ${period.label}", 80f, y, paint(white, 46f, bold = true))
-    y += 110f
-    canvas.drawText(fmtMinutes(stats.totalMinutes), 80f, y, paint(accent, 96f, bold = true))
-    y += 64f
-    canvas.drawText(
-        "${stats.totalPlays} putaran tercatat" +
-            (stats.favoriteHour?.let { " · jam favorit %02d.00".format(it) } ?: ""),
-        80f, y, paint(muted, 40f),
-    )
-    y += 110f
-    canvas.drawText("Lagu teratas", 80f, y, paint(white, 44f, bold = true))
-    y += 70f
-    for ((index, s) in stats.topSongs.take(5).withIndex()) {
-        val title = s.entry.song.title.take(34)
-        canvas.drawText("${index + 1}. $title", 80f, y, paint(white, 42f))
-        y += 52f
-        canvas.drawText(
-            "    ${s.entry.song.artist.take(36)} · ${s.plays}×",
-            80f, y, paint(muted, 36f),
+    fun card(left: Float, top: Float, right: Float, bottom: Float) {
+        canvas.drawRoundRect(
+            RectF(left, top, right, bottom), 36f, 36f,
+            Paint().apply {
+                isAntiAlias = true
+                color = AndroidColor.WHITE
+                alpha = 26
+            },
         )
-        y += 72f
+        canvas.drawRoundRect(
+            RectF(left, top, right, bottom), 36f, 36f,
+            Paint().apply {
+                isAntiAlias = true
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+                color = AndroidColor.WHITE
+                alpha = 40
+            },
+        )
     }
-    if (stats.topArtists.isNotEmpty()) {
-        y += 30f
-        canvas.drawText("Artis teratas", 80f, y, paint(white, 44f, bold = true))
-        y += 70f
-        for ((index, a) in stats.topArtists.take(3).withIndex()) {
-            canvas.drawText(
-                "${index + 1}. ${a.artist.take(34)} · ${a.plays}×",
-                80f, y, paint(white, 42f),
-            )
-            y += 64f
-        }
-    }
+
+    // Header: logo + nama + periode.
+    drawRecapLogo(canvas, margin, 72f, 104f)
+    canvas.drawText("WaveList", 204f, 138f, paint(white, 58f, bold = true))
     canvas.drawText(
-        "Dihitung dari riwayat putar di HP ini",
-        80f, height - 80f, paint(muted, 34f),
+        "Recap dengar · ${recapPeriodLabel(period)}",
+        204f, 192f, paint(muted, 37f),
     )
+
+    // Total menit: angka sangat besar (menyusut bila angkanya panjang).
+    canvas.drawText(
+        "TOTAL DENGAR", margin, 302f,
+        paint(cyan, 34f, bold = true, letterSpacing = 0.18f),
+    )
+    val minutesText = "%,d".format(Locale("id", "ID"), stats.totalMinutes)
+    var minutesSize = 190f
+    while (minutesSize > 72f &&
+        paint(white, minutesSize, bold = true).measureText(minutesText) > contentWidth
+    ) {
+        minutesSize -= 10f
+    }
+    canvas.drawText(minutesText, margin, 452f, paint(white, minutesSize, bold = true))
+    canvas.drawText(
+        "menit dengar · ${stats.totalPlays} putaran tercatat",
+        margin, 512f, paint(muted, 42f),
+    )
+
+    // Lagu teratas + artwork (placeholder gradasi+inisial bila gagal).
+    canvas.drawText(
+        "LAGU TERATAS", margin, 596f,
+        paint(cyan, 34f, bold = true, letterSpacing = 0.18f),
+    )
+    card(margin, 624f, width - margin, 864f)
+    val top = stats.topSongs.firstOrNull()
+    val artLeft = margin + 28f
+    val artTop = 654f
+    val artSize = 180f
+    val artRect = RectF(artLeft, artTop, artLeft + artSize, artTop + artSize)
+    val artwork = top?.let { loadArtworkBitmap(it.entry.song.thumbnailUrl) }
+    if (artwork != null) {
+        canvas.save()
+        canvas.clipPath(Path().apply {
+            addRoundRect(artRect, 28f, 28f, Path.Direction.CW)
+        })
+        canvas.drawBitmap(squareBitmap(artwork, 360), null, artRect, Paint().apply {
+            isAntiAlias = true
+            isFilterBitmap = true
+        })
+        canvas.restore()
+    } else {
+        canvas.drawRoundRect(artRect, 28f, 28f, Paint().apply {
+            isAntiAlias = true
+            shader = LinearGradient(
+                artLeft, artTop, artLeft + artSize, artTop + artSize,
+                cyan, green, Shader.TileMode.CLAMP,
+            )
+        })
+        val initial = top?.entry?.song?.title?.trim()?.firstOrNull()
+            ?.uppercase() ?: "♪"
+        val initialPaint = paint(AndroidColor.rgb(8, 32, 28), 84f, bold = true)
+        canvas.drawText(
+            initial,
+            artLeft + (artSize - initialPaint.measureText(initial)) / 2f,
+            artTop + artSize / 2f + 30f,
+            initialPaint,
+        )
+    }
+    val textLeft = artLeft + artSize + 32f
+    val textWidth = width - margin - 28f - textLeft
+    val titlePaint = paint(white, 48f, bold = true)
+    canvas.drawText(
+        ellipsize(top?.entry?.song?.title ?: "Belum ada lagu teratas", titlePaint, textWidth),
+        textLeft, 716f, titlePaint,
+    )
+    val artistPaint = paint(muted, 40f)
+    canvas.drawText(
+        ellipsize(top?.entry?.song?.artist ?: "", artistPaint, textWidth),
+        textLeft, 770f, artistPaint,
+    )
+    if (top != null) {
+        canvas.drawText(
+            "${top.plays}× diputar", textLeft, 822f, paint(green, 36f, bold = true),
+        )
+    }
+
+    // Artis teratas + jam favorit, dua kartu sejajar.
+    val halfWidth = (contentWidth - 24f) / 2f
+    val leftCardRight = margin + halfWidth
+    val rightCardLeft = leftCardRight + 24f
+    card(margin, 916f, leftCardRight, 1106f)
+    card(rightCardLeft, 916f, width - margin, 1106f)
+    canvas.drawText(
+        "ARTIS TERATAS", margin + 28f, 968f,
+        paint(cyan, 30f, bold = true, letterSpacing = 0.14f),
+    )
+    val topArtist = stats.topArtists.firstOrNull()
+    val artistNamePaint = paint(white, 52f, bold = true)
+    canvas.drawText(
+        ellipsize(topArtist?.artist ?: "—", artistNamePaint, halfWidth - 56f),
+        margin + 28f, 1034f, artistNamePaint,
+    )
+    canvas.drawText(
+        topArtist?.let { "${it.plays}× diputar" } ?: "belum ada data",
+        margin + 28f, 1080f, paint(muted, 34f),
+    )
+    canvas.drawText(
+        "JAM FAVORIT", rightCardLeft + 28f, 968f,
+        paint(cyan, 30f, bold = true, letterSpacing = 0.14f),
+    )
+    canvas.drawText(
+        stats.favoriteHour?.let { "%02d.00".format(it) } ?: "—",
+        rightCardLeft + 28f, 1034f, paint(white, 52f, bold = true),
+    )
+    val hourSubPaint = paint(muted, 34f)
+    canvas.drawText(
+        ellipsize(
+            if (stats.favoriteHour != null) "paling sering dengar"
+            else "belum ada data",
+            hourSubPaint, halfWidth - 56f,
+        ),
+        rightCardLeft + 28f, 1080f, hourSubPaint,
+    )
+
+    // Waveform dekoratif membulat di atas footer.
+    val barHeights = listOf(
+        26f, 44f, 62f, 38f, 74f, 52f, 30f, 66f, 88f, 48f, 34f, 70f,
+        56f, 92f, 42f, 28f, 64f, 80f, 50f, 36f, 72f, 58f, 40f, 84f,
+        46f, 30f, 68f, 54f, 90f, 44f, 32f, 62f, 76f, 48f, 36f, 58f,
+    )
+    val barColors = listOf(cyan, teal, mint, green)
+    val barWidth = 14f
+    val barGap = (contentWidth - barHeights.size * barWidth) / (barHeights.size - 1)
+    barHeights.forEachIndexed { index, h ->
+        val left = margin + index * (barWidth + barGap)
+        canvas.drawRoundRect(
+            RectF(left, 1218f - h, left + barWidth, 1218f),
+            barWidth / 2f, barWidth / 2f,
+            Paint().apply {
+                isAntiAlias = true
+                color = barColors[index % barColors.size]
+                alpha = 110
+            },
+        )
+    }
+
+    // Footer.
+    canvas.drawText(
+        "WaveList · dengarkan musikmu", margin, 1296f, paint(white, 38f, bold = true),
+    )
+    val footNote = "dari riwayat di HP ini"
+    val footNotePaint = paint(muted, 30f)
+    canvas.drawText(
+        footNote,
+        width - margin - footNotePaint.measureText(footNote), 1296f, footNotePaint,
+    )
+    return bitmap
+}
+
+/** Render + tulis kartu recap ke cache/shared (blocking, dari IO). */
+fun writeStatsCardFile(
+    context: Context, stats: ListeningStats, period: StatsPeriod,
+): File {
+    val bitmap = renderStatsCardBitmap(stats, period)
     val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-    val file = File(dir, "wavelist-statistik.png")
+    val file = File(dir, "wavelist-recap.png")
     FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    return file
+}
+
+/** Buka share sheet untuk file kartu recap yang sudah ditulis. */
+fun shareStatsCardFile(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(
         context, "${context.packageName}.fileprovider", file,
     )
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "Statistik dengar WaveList")
+        putExtra(Intent.EXTRA_SUBJECT, "Recap dengar WaveList")
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Bagikan statistik"))
+    context.startActivity(Intent.createChooser(intent, "Bagikan recap"))
+}
+
+/** Render kartu recap lalu bagikan (blocking — panggil dari IO). */
+fun shareStatsCard(context: Context, stats: ListeningStats, period: StatsPeriod) {
+    shareStatsCardFile(context, writeStatsCardFile(context, stats, period))
 }
 
 @Composable
@@ -248,6 +557,8 @@ fun StatsScreen(
     onPlaySongs: (List<com.ilwanlabs.wavelist.core.Song>, Int, String) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var sharingCard by remember { mutableStateOf(false) }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val primary = MaterialTheme.colorScheme.primary
     var period by remember { mutableStateOf(StatsPeriod.ALL) }
@@ -281,8 +592,43 @@ fun StatsScreen(
                         )
                     }
                     if (stats.totalPlays > 0) {
-                        Button(onClick = { shareStatsCard(context, stats, period) }) {
-                            Text("Bagikan")
+                        Button(
+                            onClick = {
+                                if (!sharingCard) {
+                                    sharingCard = true
+                                    scope.launch {
+                                        try {
+                                            // Render + muat artwork di IO,
+                                            // share sheet dibuka di UI.
+                                            val file = withContext(Dispatchers.IO) {
+                                                writeStatsCardFile(context, stats, period)
+                                            }
+                                            shareStatsCardFile(context, file)
+                                        } catch (e: Exception) {
+                                            Toast.makeText(
+                                                context,
+                                                "Bagikan recap gagal: " +
+                                                    (e.message
+                                                        ?: e.javaClass.simpleName),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        } finally {
+                                            sharingCard = false
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !sharingCard,
+                        ) {
+                            if (sharingCard) {
+                                CircularProgressIndicator(
+                                    Modifier.size(16.dp), strokeWidth = 2.dp,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Menyiapkan…")
+                            } else {
+                                Text("Bagikan")
+                            }
                         }
                     }
                 }

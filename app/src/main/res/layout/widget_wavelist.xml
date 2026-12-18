@@ -1,79 +1,94 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Widget WaveList: artwork + judul/artis + prev/play/next di atas
-     latar gelap senada logo/UI. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Widget WaveList (0.8.0): latar gradasi warna dominan artwork
+     (bitmap digambar WaveListWidgetUpdater; fallback gradasi brand),
+     artwork sudut membulat, judul bold, tombol play lingkaran aksen. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/widget_bg"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingEnd="8dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:layout_height="match_parent">
 
     <ImageView
-        android:id="@+id/widget_artwork"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:id="@+id/widget_bg_image"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:contentDescription="@null"
-        android:scaleType="centerCrop"
-        android:src="@drawable/widget_logo" />
+        android:scaleType="fitXY"
+        android:src="@drawable/widget_bg" />
 
     <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
-        android:layout_weight="1"
-        android:orientation="vertical">
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp">
 
-        <TextView
-            android:id="@+id/widget_title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="WaveList"
-            android:textColor="#E7F0E9"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/widget_artwork"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop"
+            android:src="@drawable/widget_logo" />
 
-        <TextView
-            android:id="@+id/widget_artist"
-            android:layout_width="match_parent"
+        <LinearLayout
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Ketuk untuk putar"
-            android:textColor="#A9BDB0"
-            android:textSize="12sp" />
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="WaveList"
+                android:textColor="#F2F7F3"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Ketuk untuk putar"
+                android:textColor="#C4D8CC"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <ImageButton
+            android:id="@+id/widget_prev"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/widget_btn_bg"
+            android:contentDescription="Sebelumnya"
+            android:padding="11dp"
+            android:src="@drawable/ic_widget_prev" />
+
+        <ImageButton
+            android:id="@+id/widget_play"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/widget_play_bg"
+            android:contentDescription="Putar atau jeda"
+            android:padding="15dp"
+            android:src="@drawable/ic_widget_play_dark" />
+
+        <ImageButton
+            android:id="@+id/widget_next"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/widget_btn_bg"
+            android:contentDescription="Berikutnya"
+            android:padding="11dp"
+            android:src="@drawable/ic_widget_next" />
     </LinearLayout>
-
-    <ImageButton
-        android:id="@+id/widget_prev"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="Sebelumnya"
-        android:padding="9dp"
-        android:src="@drawable/ic_widget_prev" />
-
-    <ImageButton
-        android:id="@+id/widget_play"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="Putar atau jeda"
-        android:padding="8dp"
-        android:src="@drawable/ic_widget_play" />
-
-    <ImageButton
-        android:id="@+id/widget_next"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
-        android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:contentDescription="Berikutnya"
-        android:padding="9dp"
-        android:src="@drawable/ic_widget_next" />
-</LinearLayout>
+</FrameLayout>

@@ -1,435 +1,439 @@
 <p align="center">
-  <img src="assets/logo.svg" width="112" height="112" alt="WaveList logo">
+  <img src="assets/logo.svg" width="112" height="112" alt="Logo WaveList">
 </p>
 
 # WaveList
 
-A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
-A desktop companion for Linux and Windows lives in `desktop/` (see
-*Desktop (Linux & Windows)* below).
+[Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
 
-WaveList searches and streams music, builds an endless queue of related songs
-while you listen, imports public playlists from Spotify and
-YouTube/YouTube Music, plays the music files already on your phone, and
-keeps your playlists on-device — no account required.
-The interface follows familiar streaming-app patterns (search, playlists,
-liked songs, queue, shuffle, repeat, offline downloads, synced lyrics,
-a home screen with listening history, a home-screen widget, equalizer,
-sleep timer, Android Auto, and a data-saver mode), while the networking and
-parsing work lives in a native Rust library so the UI stays responsive.
+Pemutar musik Android yang cepat dan ringan, dengan UI Kotlin yang ramping
+dan inti Rust. Pendamping desktop untuk Linux dan Windows ada di `desktop/`
+(lihat *Desktop (Linux & Windows)* di bawah).
 
-The logo — three waveform bars flowing into a play triangle on a deep
-indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
-as the Android adaptive icon (with a monochrome layer for themed icons)
-and inside the app.
+WaveList mencari dan memutar musik secara streaming, menyusun antrean lagu
+terkait yang tidak ada habisnya selagi kamu mendengarkan, mengimpor playlist
+publik dari Spotify dan YouTube/YouTube Music, memutar file musik yang sudah
+ada di HP-mu, dan menyimpan playlist di perangkat — tanpa perlu akun.
+Antarmukanya mengikuti pola aplikasi streaming yang sudah familiar (pencarian,
+playlist, lagu disukai, antrean, acak, ulang, unduhan offline, lirik
+tersinkron, layar Beranda dengan riwayat dengar, widget layar utama,
+equalizer, sleep timer, Android Auto, dan mode hemat data), sementara urusan
+jaringan dan parsing ditangani library native Rust supaya UI tetap responsif.
 
-> **Status:** early development (`0.7.2-local-cast`). Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
-> Debug and signed release (R8) builds; see *Release build* below.
+Logonya — tiga batang gelombang suara yang mengalir menjadi segitiga play di
+atas gradien indigo tua ke teal — didefinisikan sekali di `assets/logo.svg`
+dan dipakai ulang sebagai ikon adaptif Android (dengan lapisan monokrom untuk
+themed icon) serta di dalam aplikasi.
 
-## Table of contents
+> **Status:** pengembangan awal — Android `v0.7.3` adalah rilis terbaru
+> (`0.8.0` sedang disiapkan, belum dirilis); Desktop `v0.1.0`.
+> Android 7.0+ (API 24+), APK terpisah `arm64-v8a` dan `armeabi-v7a` — HP lama
+> seperti Redmi 6A (Android 8.1/9/10, arm64) dan perangkat 32-bit (build
+> armeabi-v7a) bisa memasangnya. Perangkat RAM kecil otomatis mendapat cache
+> gambar yang lebih kecil.
+> Ada build debug dan build rilis bertanda tangan (R8); lihat *Build rilis* di
+> bawah.
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Project structure](#project-structure)
-- [Core API](#core-api)
-- [How playback works](#how-playback-works)
+## Daftar isi
+
+- [Fitur](#fitur)
+- [Arsitektur](#arsitektur)
+- [Struktur proyek](#struktur-proyek)
+- [API inti](#api-inti)
+- [Cara pemutaran bekerja](#cara-pemutaran-bekerja)
 - [Desktop (Linux & Windows)](#desktop-linux--windows)
-- [Getting started](#getting-started)
-- [Development](#development)
-- [Design decisions and hard-won lessons](#design-decisions-and-hard-won-lessons)
+- [Memulai](#memulai)
+- [Pengembangan](#pengembangan)
+- [Keputusan desain dan pelajaran berharga](#keputusan-desain-dan-pelajaran-berharga)
 - [Roadmap](#roadmap)
-- [Disclaimer](#disclaimer)
+- [Penafian](#penafian)
 
-## Features
+## Fitur
 
-**Playback**
+**Pemutaran**
 
-- Search songs with debounced auto-search; tap a result to play instantly.
-- Background playback with media notification, lock-screen controls, and
-  headset/Bluetooth support via a Media3 `MediaLibraryService`.
-- Seek, next/previous, shuffle, and repeat (off / all / one). The full
-  player is an opaque full-screen sheet (artwork-colour gradient, drag
-  handle, chevron-down / swipe-down / Back to return to the tab you came
-  from) — the tab bar is never left half-covered behind it. A real
-  **stop** (distinct from pause) lives in the player, as an ✕ on the
-  mini-player, and as a stop button in the media notification: it ends
-  playback, clears the queue, dismisses the notification and
-  mini-player, and cancels any sleep timer, while downloads keep
-  running in their own service.
-- **Gapless + optional crossfade** (`0.7.1-lyrics-xfade`): sequential
-  queue/album playback transitions without a pause (the next track is
-  prefetched into the player window and `pauseAtEndOfMediaItems` is
-  explicitly off). Settings adds a **crossfade slider, 0–12 seconds,
-  default 0** (0 = the previous gapless behavior, unchanged). Above 0,
-  a second, session-less ExoPlayer plays the start of the next track
-  while equal-power volume ramps overlap the two; the main player —
-  which keeps owning the MediaSession, notification, widget, Android
-  Auto, and the EQ audio session — then advances to the next track at
-  the same position and the second player stops. It works for the
-  related-songs radio, shuffle, repeat-all, downloads, and Android
-  Auto queues, and any failure (second player buffering/error, user
-  skip/pause/seek, sleep timer, stop) cancels the overlap and restores
-  volume — main playback never depends on it. Repeat-one and an active
-  sleep timer skip crossfade. Honest limit, stated in Settings: during
-  the overlap seconds the incoming track is not yet through the
-  equalizer/bass boost (different audio session); EQ applies in full
-  again after the handover.
-- Next-track prefetching so skipping feels instant, with a playback buffer
-  tuned for unstable networks. Streams are fetched in bounded 512 KB
-  Range chunks (see the throttling lesson below), playback errors retry
-  through the remaining InnerTube clients in order, and if buffering
-  shows the network cannot sustain the chosen quality, quality steps
-  down automatically (with an on-screen explanation) and recovers for
-  later tracks when the buffer is healthy again.
+- Cari lagu dengan auto-search yang di-debounce; ketuk hasil untuk langsung
+  memutar.
+- Pemutaran di latar belakang dengan notifikasi media, kontrol layar kunci,
+  dan dukungan headset/Bluetooth lewat `MediaLibraryService` Media3.
+- Geser posisi (seek), berikutnya/sebelumnya, acak, dan ulang (mati / semua /
+  satu). Pemutar penuhnya berupa sheet layar penuh yang opak (gradien warna
+  artwork, drag handle, chevron-bawah / geser ke bawah / Back untuk kembali
+  ke tab asal) — tab bar tidak pernah tertinggal setengah tertutup di
+  belakangnya. Tombol **stop** sungguhan (beda dari jeda) ada di pemutar,
+  sebagai ✕ di mini-player, dan sebagai tombol stop di notifikasi media:
+  stop mengakhiri pemutaran, mengosongkan antrean, menghilangkan notifikasi
+  dan mini-player, serta membatalkan sleep timer, sementara unduhan tetap
+  jalan di service-nya sendiri.
+- **Gapless + crossfade opsional** (`0.7.1-lyrics-xfade`): pemutaran antrean/
+  album berurutan berpindah lagu tanpa jeda (lagu berikutnya di-prefetch ke
+  jendela pemutar dan `pauseAtEndOfMediaItems` dimatikan secara eksplisit).
+  Pengaturan menambah **slider crossfade 0–12 detik, default 0** (0 = perilaku
+  gapless sebelumnya, tidak berubah). Di atas 0, ExoPlayer kedua tanpa sesi
+  memutar awal lagu berikutnya selagi ramp volume equal-power menumpuk
+  keduanya; pemutar utama — yang tetap memegang MediaSession, notifikasi,
+  widget, Android Auto, dan sesi audio EQ — lalu maju ke lagu berikutnya pada
+  posisi yang sama dan pemutar kedua berhenti. Ini bekerja untuk radio lagu
+  terkait, acak, ulang-semua, unduhan, dan antrean Android Auto, dan kegagalan
+  apa pun (pemutar kedua buffering/error, pengguna skip/jeda/seek, sleep
+  timer, stop) membatalkan tumpang tindih dan memulihkan volume — pemutaran
+  utama tidak pernah bergantung padanya. Ulang-satu dan sleep timer aktif
+  melewatkan crossfade. Batas jujurnya, disebutkan di Pengaturan: selama detik
+  tumpang tindih, lagu yang masuk belum melewati equalizer/bass boost (sesi
+  audio berbeda); EQ berlaku penuh lagi setelah serah terima.
+- Prefetch lagu berikutnya supaya skip terasa instan, dengan buffer pemutaran
+  yang disetel untuk jaringan tidak stabil. Stream diambil dalam potongan
+  Range terbatas 512 KB (lihat pelajaran throttling di bawah), error pemutaran
+  dicoba lagi lewat klien InnerTube sisanya secara berurutan, dan kalau
+  buffering menunjukkan jaringan tidak sanggup mempertahankan kualitas
+  terpilih, kualitas turun otomatis (dengan penjelasan di layar) lalu pulih
+  untuk lagu-lagu berikutnya saat buffer sehat lagi.
 
-**Queue and related songs**
+**Antrean dan lagu terkait**
 
-- Every playback context (search results, a playlist, liked songs) is
-  followed by an automatically generated **related songs** tail — an
-  endless radio in the style of mainstream streaming apps.
-- The player shows the full **Up next** queue; tap any entry to jump to it.
-- When the queue runs low it refills itself from the last track, with
-  deduplication, so playback never just stops.
+- Setiap konteks pemutaran (hasil pencarian, playlist, lagu disukai) diikuti
+  ekor **lagu terkait** yang dibuat otomatis — radio tanpa akhir ala aplikasi
+  streaming arus utama.
+- Pemutar menampilkan antrean **Berikutnya** secara penuh; ketuk entri mana
+  pun untuk melompat ke sana.
+- Saat antrean menipis, ia mengisi dirinya sendiri dari lagu terakhir, dengan
+  deduplikasi, jadi pemutaran tidak pernah berhenti begitu saja.
 
-**Playlists**
+**Playlist**
 
-- Create, rename, and delete playlists; add songs from search results or
-  the player; remove songs; duplicates are prevented.
-- A built-in **Liked Songs** playlist, filled via the heart button.
-- Play a playlist in order or shuffled. Playlists are stored locally as
-  JSON with atomic writes and a backup copy — no account, no server, and a
-  corrupted file cannot crash the app.
+- Buat, ganti nama, dan hapus playlist; tambahkan lagu dari hasil pencarian
+  atau pemutar; hapus lagu; duplikat dicegah.
+- Playlist bawaan **Lagu Disukai**, diisi lewat tombol hati.
+- Putar playlist berurutan atau diacak. Playlist disimpan lokal sebagai JSON
+  dengan penulisan atomik dan salinan cadangan — tanpa akun, tanpa server,
+  dan file yang rusak tidak bisa membuat aplikasi crash.
 
-**Playlist import, backup, and listening stats** (`0.7.0-import`)
+**Impor playlist, cadangan, dan statistik dengar** (`0.7.0-import`)
 
-- **Import a public playlist** by pasting a Spotify
-  (`open.spotify.com/playlist/…`) or YouTube / YouTube Music
-  (`…/playlist?list=…`) link. YouTube tracks keep their original
-  video IDs (InnerTube `browse` with continuation, max 200 tracks).
-  Spotify needs no API key or account: title/artist/duration come from
-  the public embed page, then each track is matched against YouTube
-  Music search with a title + artist + duration score in the Rust core
-  (karaoke/cover/live/remix candidates are penalized unless asked
-  for). Matching runs one track at a time with a polite delay, shows
-  per-track progress and matched/failed results, and only saves after
-  you confirm the playlist name — a partial failure never sinks the
-  whole import, and unmatched tracks are reported, never silently
-  replaced. Honest limits, stated in the UI: Spotify's public embed
-  page only exposes the first 100 tracks, and WaveList imports at
-  most 200. Private playlists and auto-generated Mix/radio links
-  cannot be imported.
-- **Backup export/import**: one JSON file with playlists (including
-  Liked Songs), listening history, and important settings (stream /
-  download quality, lyrics keep-screen-on, crossfade, equalizer), via the system
-  file picker (SAF) or the share sheet. Import **merges** without
-  duplicates (same-name playlists merge their songs, history merges
-  per track) and applies the backed-up settings. Downloaded audio is
-  deliberately not included — it is large and can be re-downloaded
-  from the restored playlists; the UI says so.
-- **Listening stats** from the local play history: estimated total
-  minutes (track duration × play count), top tracks and artists for
-  the last week / month / all time, favorite listening hour with a
-  24-hour bar chart, and a shareable stats card image. Per-play
-  timestamps are recorded from this version onward; older history
-  only has totals + last-played time, so early week/month and
-  favorite-hour figures are approximations — the screen says so.
-  Stats cover only what WaveList recorded on this phone (max 200
-  history entries), never your history on other services.
+- **Impor playlist publik** dengan menempelkan tautan Spotify
+  (`open.spotify.com/playlist/…`) atau YouTube / YouTube Music
+  (`…/playlist?list=…`). Lagu YouTube mempertahankan ID video aslinya
+  (InnerTube `browse` dengan continuation, maks 200 lagu). Spotify tidak butuh
+  API key atau akun: judul/artis/durasi diambil dari halaman embed publik,
+  lalu tiap lagu dicocokkan ke pencarian YouTube Music dengan skor judul +
+  artis + durasi di inti Rust (kandidat karaoke/cover/live/remix diberi
+  penalti kecuali memang diminta). Pencocokan berjalan satu lagu sekali jalan
+  dengan jeda yang sopan, menampilkan progres per lagu serta hasil cocok/
+  gagal, dan hanya menyimpan setelah kamu mengonfirmasi nama playlist —
+  kegagalan sebagian tidak pernah menenggelamkan seluruh impor, dan lagu yang
+  tidak cocok dilaporkan, tidak pernah diganti diam-diam. Batas jujurnya,
+  disebutkan di UI: halaman embed publik Spotify hanya membuka 100 lagu
+  pertama, dan WaveList mengimpor paling banyak 200. Playlist privat dan
+  tautan Mix/radio buatan otomatis tidak bisa diimpor.
+- **Ekspor/impor cadangan**: satu file JSON berisi playlist (termasuk Lagu
+  Disukai), riwayat dengar, dan pengaturan penting (kualitas stream/unduhan,
+  lirik layar tetap menyala, crossfade, equalizer), lewat pemilih file sistem
+  (SAF) atau share sheet. Impor **menggabungkan** tanpa duplikat (playlist
+  bernama sama menggabungkan lagunya, riwayat digabung per lagu) dan
+  menerapkan pengaturan dari cadangan. Audio unduhan sengaja tidak disertakan
+  — ukurannya besar dan bisa diunduh ulang dari playlist yang dipulihkan; UI
+  mengatakannya.
+- **Statistik dengar** dari riwayat putar lokal: perkiraan total menit
+  (durasi lagu × jumlah putar), lagu dan artis teratas untuk seminggu /
+  sebulan / sepanjang waktu terakhir, jam dengar favorit dengan grafik batang
+  24 jam, dan kartu statistik bergambar yang bisa dibagikan. Timestamp per
+  pemutaran dicatat mulai versi ini; riwayat lama hanya punya total + waktu
+  terakhir diputar, jadi angka minggu/bulan dan jam favorit di awal adalah
+  perkiraan — layarnya mengatakannya. Statistik hanya mencakup yang dicatat
+  WaveList di HP ini (maks 200 entri riwayat), tidak pernah riwayatmu di
+  layanan lain.
 
-**Local library — music files on your phone** (`0.7.2-local-cast`)
+**Library lokal — file musik di HP-mu** (`0.7.2-local-cast`)
 
-- A **Local** tab lists the music already on the phone via MediaStore
-  (title/artist/album/duration, album artwork, search, and sorting by
-  title/artist/album/newest/duration; play-all and shuffle included).
-  Permission is the narrow `READ_MEDIA_AUDIO` on API 33+ and legacy
-  `READ_EXTERNAL_STORAGE` (capped at API 32) on older phones. Without
-  permission the tab explains why it is needed and offers the request
-  button (or a shortcut to system Settings after a permanent denial) —
-  every online feature keeps working either way, and nothing is uploaded.
-- Local tracks are first-class queue citizens: they play from their
-  MediaStore content URI (no resolving, no data usage, works offline),
-  mix freely with online tracks in playlists, Liked Songs, the queue,
-  history, and listening stats, and appear in Android Auto browse when
-  permission is granted. Internally a local track's ID is
-  `local:<MediaStore id>`, so existing playlists/history/backup files
-  needed no format change. Online-only paths (stream resolving, the
-  related-songs radio, recommendations, downloads) skip local tracks
-  explicitly; a mixed playlist downloads only its online tracks and the
-  UI says how many local tracks were skipped. Lyrics for local tracks
-  are matched by file title/artist/duration through LRCLIB (synced when
-  available; InnerTube is never queried with a made-up ID).
-- Honest limits: a local entry refers to a MediaStore ID on *this*
-  phone — a backup restored on another phone keeps the entries, but the
-  files may not exist there. A missing/moved file (or revoked audio
-  permission) fails with a clear message and the queue skips to the next
-  track (bounded, so an all-broken queue cannot loop forever) instead of
-  hanging silently. Ringtones/notifications/voice recordings are
-  filtered out by MediaStore's `IS_MUSIC` flag.
+- Tab **Lokal** mendaftar musik yang sudah ada di HP lewat MediaStore
+  (judul/artis/album/durasi, artwork album, pencarian, dan pengurutan menurut
+  judul/artis/album/terbaru/durasi; putar-semua dan acak termasuk). Izinnya
+  sempit: `READ_MEDIA_AUDIO` di API 33+ dan `READ_EXTERNAL_STORAGE` lama
+  (dibatasi sampai API 32) di HP lama. Tanpa izin, tab menjelaskan kenapa izin
+  dibutuhkan dan menawarkan tombol permintaan (atau pintasan ke Pengaturan
+  sistem setelah penolakan permanen) — semua fitur online tetap jalan apa pun
+  pilihannya, dan tidak ada yang diunggah.
+- Lagu lokal adalah warga antrean kelas satu: diputar dari URI konten
+  MediaStore-nya (tanpa resolving, tanpa kuota data, jalan offline),
+  bercampur bebas dengan lagu online di playlist, Lagu Disukai, antrean,
+  riwayat, dan statistik dengar, serta muncul di browse Android Auto saat
+  izin diberikan. Di dalam, ID lagu lokal adalah `local:<id MediaStore>`,
+  jadi playlist/riwayat/file cadangan yang sudah ada tidak perlu ganti format.
+  Jalur khusus-online (resolving stream, radio lagu terkait, rekomendasi,
+  unduhan) melewatkan lagu lokal secara eksplisit; playlist campuran hanya
+  mengunduh lagu online-nya dan UI menyebutkan berapa lagu lokal yang
+  dilewatkan. Lirik lagu lokal dicocokkan menurut judul file/artis/durasi
+  lewat LRCLIB (tersinkron bila tersedia; InnerTube tidak pernah ditanya
+  dengan ID karangan).
+- Batas jujurnya: entri lokal merujuk ID MediaStore di HP *ini* — cadangan
+  yang dipulihkan di HP lain mempertahankan entrinya, tapi file-nya mungkin
+  tidak ada di sana. File yang hilang/berpindah (atau izin audio dicabut)
+  gagal dengan pesan yang jelas dan antrean melompat ke lagu berikutnya
+  (terbatas, jadi antrean yang semuanya rusak tidak bisa berputar selamanya)
+  alih-alih menggantung diam-diam. Nada dering/notifikasi/rekaman suara
+  disaring oleh flag `IS_MUSIC` MediaStore.
 
-**Offline downloads**
+**Unduhan offline**
 
-- Download any song from search results, a playlist, or the player, or
-  download a whole playlist at once. Downloads run one at a time in a
-  **foreground service** with a progress notification (percent, speed,
-  ETA, cancel), so they keep going with the UI closed and survive
-  Doze/OEM battery killers. The queue — including failed items with a
-  human-readable reason and one-tap retry — is persistent across app
-  restarts; a failed download is never silently dropped. Network drops
-  retry automatically with backoff and **resume from the `.part` file**
-  via HTTP Range instead of restarting from zero, which matters on
-  slow/unstable connections. Each track downloads as **4 parallel
-  segments** of bounded 512 KB Range chunks — googlevideo throttles a
-  single long request to roughly playback pacing (measured: 35 KB/s
-  for a 3.5 MB track vs 5.3 MB/s segmented) — with per-segment resume
-  state, adaptive connection count on very slow networks, and playback
-  always taking priority over download bandwidth. A separate
-  **download quality** setting (follow stream / High / Saver / Ultra
-  saver) trades file size for download time. Progress rings and bars
-  show the true byte percentage with smoothed speed and ETA.
-- Downloaded songs play from local files — no resolving, no data usage,
-  and they keep playing in airplane mode. A dedicated **Downloads** tab
-  lists them with total size, play-all/shuffle, and delete (single or all).
-- Files are written to a `.part` file first, verified against
-  `Content-Length` when available, and only then renamed into place, so a
-  half-finished download is never mistaken for a complete one. An HTTP 403
-  mid-download retries once through the fallback InnerTube client, exactly
-  like playback. Download metadata is persistent JSON with atomic writes
-  and a backup copy, same as playlists.
-- Note: downloads keep the source format (usually WebM/Opus). WaveList
-  plays them natively; some external players may not.
+- Unduh lagu apa pun dari hasil pencarian, playlist, atau pemutar, atau unduh
+  satu playlist sekaligus. Unduhan berjalan satu per satu di **foreground
+  service** dengan notifikasi progres (persen, kecepatan, ETA, batal),
+  jadi tetap jalan saat UI ditutup dan selamat dari Doze/pembunuh baterai OEM.
+  Antreannya — termasuk item gagal dengan alasan yang mudah dibaca manusia dan
+  coba-lagi sekali ketuk — persisten melewati restart aplikasi; unduhan gagal
+  tidak pernah dibuang diam-diam. Jaringan putus dicoba lagi otomatis dengan
+  backoff dan **dilanjutkan dari file `.part`** lewat HTTP Range alih-alih
+  mulai dari nol, yang penting di koneksi lambat/tidak stabil. Tiap lagu
+  diunduh sebagai **4 segmen paralel** potongan Range terbatas 512 KB —
+  googlevideo men-throttle satu request panjang menjadi kira-kira pacing
+  pemutaran (terukur: 35 KB/dtk untuk lagu 3,5 MB vs 5,3 MB/dtk tersegmen) —
+  dengan state resume per segmen, jumlah koneksi adaptif di jaringan sangat
+  lambat, dan pemutaran selalu diprioritaskan di atas bandwidth unduhan.
+  Pengaturan **kualitas unduhan** terpisah (ikuti stream / Tinggi / Hemat /
+  Super hemat) menukar ukuran file dengan waktu unduh. Cincin dan batang
+  progres menunjukkan persentase byte sebenarnya dengan kecepatan dan ETA
+  yang dihaluskan.
+- Lagu unduhan diputar dari file lokal — tanpa resolving, tanpa kuota data,
+  dan tetap jalan di mode pesawat. Tab **Unduhan** khusus mendaftarnya dengan
+  total ukuran, putar-semua/acak, dan hapus (satu atau semua).
+- File ditulis ke file `.part` dulu, diverifikasi terhadap `Content-Length`
+  bila tersedia, baru diganti namanya ke tempatnya, jadi unduhan setengah jadi
+  tidak pernah disangka lengkap. HTTP 403 di tengah unduhan dicoba lagi sekali
+  lewat klien InnerTube cadangan, persis seperti pemutaran. Metadata unduhan
+  adalah JSON persisten dengan penulisan atomik dan salinan cadangan, sama
+  seperti playlist.
+- Catatan: unduhan mempertahankan format sumber (biasanya WebM/Opus).
+  WaveList memutarnya secara native; sebagian pemutar eksternal mungkin
+  tidak bisa.
 
-**Smart cache**
+**Cache cerdas**
 
-- Search results and related-song lists are cached on disk as small JSON
-  (bounded entry counts, 1-day / 7-day expiry). Repeat searches render
-  instantly from cache and refresh in the background; offline, the cached
-  result still shows. This is metadata only — audio is cached solely via
-  explicit downloads.
-- Artwork uses an explicit Coil cache: 25% of heap in memory, 64 MB on
-  disk, at exact display sizes.
+- Hasil pencarian dan daftar lagu terkait di-cache di disk sebagai JSON kecil
+  (jumlah entri terbatas, kedaluwarsa 1 hari / 7 hari). Pencarian ulang tampil
+  instan dari cache dan diperbarui di latar belakang; offline, hasil cache
+  tetap tampil. Ini hanya metadata — audio hanya di-cache lewat unduhan
+  eksplisit.
+- Artwork memakai cache Coil eksplisit: 25% heap di memori, 64 MB di disk,
+  pada ukuran tampil persisnya.
 
-**Lyrics**
+**Lirik**
 
-- Immersive full-screen lyrics (Spotify/Apple Music style): a gradient
-  background derived from the artwork's dominant color, large typography
-  with the active line centered and neighboring lines fading by distance,
-  smooth auto-scroll that yields while you scroll manually (with a
-  "back to active line" pill), tap-a-line-to-seek, breathing dots during
-  long instrumental intros, and full player controls pinned at the
-  bottom. Sync is per line (the data source has no word timestamps); a
-  subtle sweep across the active line follows that line's duration. Synced
-  lyrics come from the public [LRCLIB](https://lrclib.net) API, matched by
-  title/artist/duration; plain lyrics from YouTube Music (anonymous
-  InnerTube) are the fallback, then plain LRCLIB lyrics. Lyrics are never
-  invented — unavailable means an honest "not available" state.
-- Keep-screen-on while lyrics are open (on by default, toggle in the
-  lyrics header or Settings): the display ignores the phone's screen
-  timeout only on the lyrics screen, never on tabs or the player.
-- **Lyrics translation + romanization** (`0.7.1-lyrics-xfade`): toggles
-  in the lyrics header. Translation to Indonesian uses a free, key-less
-  path — MyMemory (`autodetect|id`, line breaks preserved, verified
-  live from the build server on English/Korean/Japanese lines) with the
-  public Google Translate endpoint as fallback — requested in small
-  line-aligned chunks with progress, then **cached permanently per
-  song** (validated against a hash of the source lines), so a song is
-  only ever translated once and works offline afterwards. Honest
-  limits, stated in the UI: the anonymous MyMemory quota per IP is
-  limited, so a failure or partial result shows an honest message with
-  tap-to-retry while the original lyrics keep displaying; lyrics that
-  are already Indonesian are called out as such. Romanization is fully
-  local (no network, no library): Hangul syllable decomposition, Kana
-  (Hepburn, including yoon/sokuon/long vowels), Cyrillic, and Arabic
-  (consonant skeleton — short vowels are usually unwritten, so it is an
-  approximation). Hanzi is deliberately **not** romanized: correct
-  pinyin needs a large per-character dictionary, so Hanzi lines stay
-  as-is and the UI says so. Romanization/translation appear as smaller
-  lines under each original line and follow the active-line emphasis.
-- Lyrics are cached on disk per song (bounded, LRU). Downloaded songs
-  additionally get a **permanent per-song lyrics file** fetched in
-  parallel with the audio (older downloads are backfilled when online),
-  so a downloaded track always has its lyrics offline; deleting the
-  download deletes its lyrics. A lyrics failure never interrupts
-  playback or the audio download.
-- Motion follows Apple Music conventions throughout the app: spring
-  transitions between tabs, playlist list/detail, mini-player → player
-  (shared-element artwork), player → immersive lyrics, animated
-  play/pause and like buttons, artwork crossfades, a player background
-  that follows the artwork color, and staggered list entrances — UI
-  layer only, no per-frame list recomposition.
+- Lirik layar penuh imersif (gaya Spotify/Apple Music): latar gradien dari
+  warna dominan artwork, tipografi besar dengan baris aktif di tengah dan
+  baris tetangga memudar menurut jarak, auto-scroll mulus yang mengalah saat
+  kamu scroll manual (dengan pill "kembali ke baris aktif"), ketuk-baris-
+  untuk-seek, titik bernapas selama intro instrumental panjang, dan kontrol
+  pemutar penuh terpaku di bawah. Sinkronisasi per baris (sumber data tidak
+  punya timestamp per kata); sapuan halus melintasi baris aktif mengikuti
+  durasi baris itu. Lirik tersinkron datang dari API publik
+  [LRCLIB](https://lrclib.net), dicocokkan menurut judul/artis/durasi; lirik
+  polos dari YouTube Music (InnerTube anonim) adalah cadangannya, lalu lirik
+  polos LRCLIB. Lirik tidak pernah dikarang — tidak tersedia berarti keadaan
+  "tidak tersedia" yang jujur.
+- Layar tetap menyala selagi lirik terbuka (default menyala, toggle di header
+  lirik atau Pengaturan): layar mengabaikan timeout layar HP hanya di layar
+  lirik, tidak pernah di tab atau pemutar.
+- **Terjemahan lirik + romanisasi** (`0.7.1-lyrics-xfade`): toggle di header
+  lirik. Terjemahan ke Bahasa Indonesia memakai jalur gratis tanpa key —
+  MyMemory (`autodetect|id`, jeda baris dipertahankan, terverifikasi langsung
+  dari server build pada baris Inggris/Korea/Jepang) dengan endpoint publik
+  Google Translate sebagai cadangan — diminta dalam potongan kecil sejajar
+  baris dengan progres, lalu **di-cache permanen per lagu** (divalidasi
+  terhadap hash baris sumber), jadi lagu hanya diterjemahkan sekali dan
+  sesudahnya jalan offline. Batas jujurnya, disebutkan di UI: kuota MyMemory
+  anonim per IP terbatas, jadi kegagalan atau hasil sebagian menampilkan
+  pesan jujur dengan ketuk-untuk-coba-lagi selagi lirik asli tetap tampil;
+  lirik yang sudah Bahasa Indonesia disebutkan sebagai demikian. Romanisasi
+  sepenuhnya lokal (tanpa jaringan, tanpa library): dekomposisi suku kata
+  Hangul, Kana (Hepburn, termasuk yoon/sokuon/vokal panjang), Kiril, dan Arab
+  (kerangka konsonan — vokal pendek biasanya tidak ditulis, jadi ini
+  perkiraan). Hanzi sengaja **tidak** diromanisasi: pinyin yang benar butuh
+  kamus per-karakter yang besar, jadi baris Hanzi tetap apa adanya dan UI
+  mengatakannya. Romanisasi/terjemahan tampil sebagai baris lebih kecil di
+  bawah tiap baris asli dan mengikuti penekanan baris aktif.
+- Lirik di-cache di disk per lagu (terbatas, LRU). Lagu unduhan juga mendapat
+  **file lirik permanen per lagu** yang diambil paralel dengan audionya
+  (unduhan lama di-backfill saat online), jadi lagu unduhan selalu punya
+  liriknya offline; menghapus unduhan menghapus liriknya. Kegagalan lirik
+  tidak pernah mengganggu pemutaran atau unduhan audio.
+- Gerakan mengikuti konvensi Apple Music di seluruh aplikasi: transisi pegas
+  antar tab, daftar/detail playlist, mini-player → pemutar (artwork
+  shared-element), pemutar → lirik imersif, tombol putar/jeda dan suka yang
+  beranimasi, crossfade artwork, latar pemutar yang mengikuti warna artwork,
+  dan kemunculan daftar bertahap — hanya lapisan UI, tanpa rekomposisi daftar
+  per frame.
 
-**Home and history**
+**Beranda dan riwayat**
 
-- A **Home** tab with a greeting, **Recently played**, **Most played**
-  (with play counts), personal **recommendations** seeded from the last
-  played/liked song, your playlists, and a downloads summary. A first-run
-  empty state points at search with example queries instead of a blank
-  screen.
-- Listening history is persistent local JSON (atomic writes + backup,
-  max 200 entries, consecutive duplicates merged) and can be cleared from
-  Home. Only tracks that actually started playing are recorded.
+- Tab **Beranda** dengan sapaan, **Baru diputar**, **Paling sering diputar**
+  (dengan jumlah putar), **rekomendasi** pribadi yang di-seed dari lagu
+  terakhir diputar/disukai, playlist-mu, dan ringkasan unduhan. Keadaan
+  kosong saat pertama jalan menunjuk ke pencarian dengan contoh query alih-alih
+  layar kosong.
+- Riwayat dengar adalah JSON lokal persisten (penulisan atomik + cadangan,
+  maks 200 entri, duplikat berurutan digabung) dan bisa dibersihkan dari
+  Beranda. Hanya lagu yang benar-benar mulai diputar yang dicatat.
 
-**Widget, sleep timer, equalizer, Android Auto, data saver**
+**Widget, sleep timer, equalizer, Android Auto, hemat data**
 
-- A resizable **home-screen widget** (artwork, title/artist,
-  previous/play-pause/next; tap opens the app). It follows playback state
-  from the service and shows the logo with a "tap to play" prompt when
-  nothing has played yet.
-- **Sleep timer** in the player and Settings: 5/10/15/30/45/60 minutes or
-  end of the current track, with a live countdown and a short volume fade
-  before pausing. The service executes it, so it keeps working with the
-  UI closed.
-- **Equalizer** on the player's audio session: device presets, manual
-  per-band sliders, and bass boost. Settings persist and are re-applied
-  when the service starts; devices without an equalizer get an honest
-  message instead of a broken screen.
-- **Android Auto**: WaveList declares itself as a media app and exposes a
-  browse tree (Recently played / Liked Songs / Playlists / Downloads /
-  Local library when audio permission is granted)
-  through `MediaLibraryService`. Selecting a track resolves it (local
-  download when available) plus the next few tracks from the same list,
-  so next works in the car. Voice search is not implemented.
-- **Data-saver quality** in Settings: High (best format, ~160 kbps),
-  Saver (~70 kbps), or Ultra saver (~48 kbps). The Rust core picks the
-  direct-URL audio format closest to the target; the choice applies to
-  the next resolve and to new downloads, never to existing download files.
-- **In-app updates**: WaveList checks the official GitHub Releases of
-  this repository (at most once per 6 hours automatically, with ETag
-  caching, plus a manual check in Settings). A new version shows a
-  quiet card on Home (with *Later* snooze and *Skip this version*) and
-  a dot on the Settings gear — never a system-notification spam. The
-  APK matching the device ABI downloads inside the app with progress
-  and resume, is verified against the release size + SHA-256 digest,
-  package name, and the installed app's signing certificate, and then
-  opens the system installer (Android still asks the user to confirm;
-  on Android 8+ the one-time "install from this app" permission is
-  requested in context).
+- **Widget layar utama** yang bisa diubah ukurannya (artwork, judul/artis,
+  sebelumnya/putar-jeda/berikutnya; ketuk membuka aplikasi). Ia mengikuti
+  keadaan pemutaran dari service dan menampilkan logo dengan ajakan "ketuk
+  untuk memutar" saat belum ada yang diputar.
+- **Sleep timer** di pemutar dan Pengaturan: 5/10/15/30/45/60 menit atau akhir
+  lagu saat ini, dengan hitung mundur langsung dan fade volume singkat sebelum
+  menjeda. Service yang menjalankannya, jadi tetap bekerja saat UI ditutup.
+- **Equalizer** pada sesi audio pemutar: preset perangkat, slider manual per
+  band, dan bass boost. Pengaturan persisten dan diterapkan ulang saat
+  service mulai; perangkat tanpa equalizer mendapat pesan jujur alih-alih
+  layar rusak.
+- **Android Auto**: WaveList menyatakan dirinya aplikasi media dan membuka
+  pohon browse (Baru diputar / Lagu Disukai / Playlist / Unduhan / Library
+  lokal saat izin audio diberikan) lewat `MediaLibraryService`. Memilih lagu
+  me-resolve-nya (unduhan lokal bila tersedia) plus beberapa lagu berikutnya
+  dari daftar yang sama, jadi tombol berikutnya bekerja di mobil. Pencarian
+  suara belum diimplementasikan.
+- **Kualitas hemat data** di Pengaturan: Tinggi (format terbaik, ~160 kbps),
+  Hemat (~70 kbps), atau Super hemat (~48 kbps). Inti Rust memilih format
+  audio URL-langsung yang paling dekat target; pilihan berlaku untuk resolve
+  berikutnya dan unduhan baru, tidak pernah untuk file unduhan yang sudah ada.
+- **Pembaruan dalam aplikasi**: WaveList memeriksa GitHub Releases resmi repo
+  ini (paling sering sekali per 6 jam otomatis, dengan cache ETag, plus cek
+  manual di Pengaturan). Versi baru menampilkan kartu tenang di Beranda
+  (dengan *Nanti* untuk menunda dan *Lewati versi ini*) dan titik di roda gigi
+  Pengaturan — tidak pernah spam notifikasi sistem. APK yang cocok dengan ABI
+  perangkat diunduh di dalam aplikasi dengan progres dan resume, diverifikasi
+  terhadap ukuran rilis + digest SHA-256, nama paket, dan sertifikat
+  penandatanganan aplikasi terpasang, lalu membuka installer sistem (Android
+  tetap meminta konfirmasi pengguna; di Android 8+ izin sekali "pasang dari
+  aplikasi ini" diminta dalam konteksnya).
 
-**Interface**
+**Antarmuka**
 
-- Dark Material 3 UI (Jetpack Compose), bottom navigation
-  (**Home | Search | Playlists | Local | Downloads**), mini-player, a full
-  player screen with artwork, progress, queue, immersive lyrics,
-  shuffle/repeat, like, add-to-playlist, and sleep timer, plus a
-  **Settings** screen (stream quality, equalizer, sleep timer).
-- Thumbnails are requested at exactly their display size to save bandwidth
-  and memory.
+- UI Material 3 gelap (Jetpack Compose), navigasi bawah
+  (**Beranda | Cari | Playlist | Lokal | Unduhan**), mini-player, layar
+  pemutar penuh dengan artwork, progres, antrean, lirik imersif, acak/ulang,
+  suka, tambah-ke-playlist, dan sleep timer, plus layar **Pengaturan**
+  (kualitas stream, equalizer, sleep timer).
+- Thumbnail diminta persis pada ukuran tampilnya untuk menghemat bandwidth
+  dan memori.
 
-## Architecture
+## Arsitektur
 
-WaveList is deliberately split into a **thin Kotlin shell** and a **Rust
-core**, connected with [UniFFI](https://mozilla.github.io/uniffi-rs/):
+WaveList sengaja dibagi menjadi **shell Kotlin yang ramping** dan **inti
+Rust**, dihubungkan dengan [UniFFI](https://mozilla.github.io/uniffi-rs/):
 
 ```mermaid
 flowchart LR
-    subgraph Android["Android app (Kotlin)"]
-        UI["Compose UI<br/>Home · Search · Playlists · Downloads · Player · Lyrics"]
+    subgraph Android["Aplikasi Android (Kotlin)"]
+        UI["UI Compose<br/>Beranda · Cari · Playlist · Unduhan · Pemutar · Lirik"]
         MC["MediaController"]
         SVC["PlaybackService<br/>MediaSessionService + ExoPlayer"]
-        STORE["Playlist/Download/History stores<br/>local JSON + audio files"]
+        STORE["Store Playlist/Unduhan/Riwayat<br/>JSON lokal + file audio"]
         UI --> MC --> SVC
         UI --> STORE
     end
 
-    subgraph Core["Rust core (wavelist-core)"]
+    subgraph Core["Inti Rust (wavelist-core)"]
         SEARCH["search_songs"]
         RELATED["related_songs"]
-        RESOLVE["resolve_stream<br/>+ cache + client fallback"]
-        LYRICS["lyrics<br/>LRCLIB synced · InnerTube plain"]
+        RESOLVE["resolve_stream<br/>+ cache + fallback klien"]
+        LYRICS["lyrics<br/>LRCLIB tersinkron · InnerTube polos"]
     end
 
     UI -- "UniFFI (JNA)" --> SEARCH
     UI -- "UniFFI (JNA)" --> RELATED
     UI -- "UniFFI (JNA)" --> RESOLVE
     UI -- "UniFFI (JNA)" --> LYRICS
-    SEARCH --> YTM["YouTube Music<br/>InnerTube API (anonymous)"]
+    SEARCH --> YTM["YouTube Music<br/>API InnerTube (anonim)"]
     RELATED --> YTM
     RESOLVE --> YTM
     LYRICS --> YTM
-    LYRICS --> LRCLIB["LRCLIB API<br/>synced lyrics"]
-    SVC --> CDN["Audio stream CDN"]
+    LYRICS --> LRCLIB["API LRCLIB<br/>lirik tersinkron"]
+    SVC --> CDN["CDN stream audio"]
 ```
 
-**Why this split?**
+**Kenapa dibagi begini?**
 
-- The bottleneck in a music player is network latency, buffering, and
-  artwork — not UI code. Kotlin/Compose/Media3 is the mature path for
-  Android playback (notifications, lock screen, audio focus, Bluetooth),
-  so the shell stays thin and idiomatic.
-- Everything that talks to the network and parses responses lives in Rust:
-  one place for session handling, caching, retries, and client fallback,
-  with memory safety and no GC pauses on the hot path.
-- UniFFI generates the Kotlin bindings from the Rust API, so the boundary
-  is typed on both sides.
+- Bottleneck pemutar musik adalah latensi jaringan, buffering, dan artwork —
+  bukan kode UI. Kotlin/Compose/Media3 adalah jalur matang untuk pemutaran
+  Android (notifikasi, layar kunci, audio focus, Bluetooth), jadi shell-nya
+  tetap ramping dan idiomatik.
+- Semua yang bicara ke jaringan dan mem-parsing respons tinggal di Rust: satu
+  tempat untuk penanganan sesi, caching, retry, dan fallback klien, dengan
+  keamanan memori dan tanpa jeda GC di jalur panas.
+- UniFFI membuat binding Kotlin dari API Rust, jadi batasnya bertipe di kedua
+  sisi.
 
-## Project structure
+## Struktur proyek
 
 ```
 .
-├── app/                        Android application module
+├── app/                        Modul aplikasi Android
 │   └── src/main/
 │       ├── AndroidManifest.xml
 │       ├── java/com/ilwanlabs/wavelist/
-│       │   ├── MainActivity.kt     UI (Home/Search/Playlists/Downloads/
-│       │   │                       Player/Lyrics/Settings), queue logic
-│       │   ├── PlaybackService.kt  MediaLibraryService: ExoPlayer, Android
-│       │   │                       Auto browse, EQ, sleep timer, widget
-│       │   ├── AppSettings.kt      Stream quality + EQ settings, sleep state
-│       │   ├── WaveListWidget.kt   Home-screen widget (RemoteViews)
-│       │   ├── PlaylistStore.kt    Persistent local playlists (JSON)
-│       │   ├── HistoryStore.kt     Persistent listening history (JSON)
-│       │   ├── LyricsCache.kt      On-disk lyrics cache (JSON, LRU)
-│       │   ├── LyricsTranslate.kt  Lyrics translation (MyMemory/Google,
-│       │   │                       permanent per-song cache) + local
-│       │   │                       romanization (Hangul/Kana/Cyrillic/Arabic)
-│       │   ├── DownloadStore.kt    Offline downloads, resume, persistent queue
-│       │   ├── DownloadService.kt  Download engine + foreground service
-│       │   ├── MetadataCache.kt    Bounded search/related metadata cache
-│       │   ├── PlaylistImport.kt   Spotify/YouTube playlist import UI
-│       │   ├── BackupManager.kt    JSON backup export/import (merge)
-│       │   ├── StatsScreen.kt      Listening stats + share card
-│       │   └── core/               UniFFI-generated Kotlin bindings
-│       │                           (generated at build time, not in Git)
-│       ├── res/                    Widget layout/drawables, Android Auto
-│       │                           declaration, adaptive icon
-│       ├── baselineProfiles/       Hand-written Baseline Profile rules
+│       │   ├── MainActivity.kt     UI (Beranda/Cari/Playlist/Unduhan/
+│       │   │                       Pemutar/Lirik/Pengaturan), logika antrean
+│       │   ├── PlaybackService.kt  MediaLibraryService: ExoPlayer, browse
+│       │   │                       Android Auto, EQ, sleep timer, widget
+│       │   ├── AppSettings.kt      Pengaturan kualitas stream + EQ, state tidur
+│       │   ├── WaveListWidget.kt   Widget layar utama (RemoteViews)
+│       │   ├── PlaylistStore.kt    Playlist lokal persisten (JSON)
+│       │   ├── HistoryStore.kt     Riwayat dengar persisten (JSON)
+│       │   ├── LyricsCache.kt      Cache lirik di disk (JSON, LRU)
+│       │   ├── LyricsTranslate.kt  Terjemahan lirik (MyMemory/Google,
+│       │   │                       cache permanen per lagu) + romanisasi
+│       │   │                       lokal (Hangul/Kana/Kiril/Arab)
+│       │   ├── DownloadStore.kt    Unduhan offline, resume, antrean persisten
+│       │   ├── DownloadService.kt  Mesin unduhan + foreground service
+│       │   ├── MetadataCache.kt    Cache metadata pencarian/terkait terbatas
+│       │   ├── PlaylistImport.kt   UI impor playlist Spotify/YouTube
+│       │   ├── BackupManager.kt    Ekspor/impor cadangan JSON (gabung)
+│       │   ├── StatsScreen.kt      Statistik dengar + kartu bagikan
+│       │   └── core/               Binding Kotlin hasil UniFFI
+│       │                           (dibuat saat build, tidak di Git)
+│       ├── res/                    Layout/drawable widget, deklarasi
+│       │                           Android Auto, ikon adaptif
+│       ├── baselineProfiles/       Aturan Baseline Profile tulis tangan
 │       └── jniLibs/arm64-v8a/      libwavelist_core.so
-│                                   (generated at build time, not in Git)
-├── core/                       Rust crate `wavelist-core`
+│                                   (dibuat saat build, tidak di Git)
+├── core/                       Crate Rust `wavelist-core`
 │   ├── Cargo.toml
-│   ├── uniffi.toml             Kotlin binding package name
+│   ├── uniffi.toml             Nama paket binding Kotlin
 │   └── src/
-│       ├── lib.rs              InnerTube client, cache, UniFFI exports
+│       ├── lib.rs              Klien InnerTube, cache, ekspor UniFFI
 │       └── bin/
-│           ├── probe.rs        Live smoke test (search → stream → import)
+│           ├── probe.rs        Smoke test langsung (cari → stream → impor)
 │           └── uniffi-bindgen.rs
-├── assets/logo.svg             Logo (same geometry as the adaptive icon)
-├── gradle/libs.versions.toml   Pinned dependency versions
+├── assets/logo.svg             Logo (geometri sama dengan ikon adaptif)
+├── gradle/libs.versions.toml   Versi dependensi yang dipin
 └── scripts/
-    ├── build-rust.sh           Test → bindgen → cross-compile .so
-    ├── build.sh                Full build: Rust + assembleDebug
-    └── build-release.sh        Debug + signed release (R8)
+    ├── build-rust.sh           Tes → bindgen → cross-compile .so
+    ├── build.sh                Build penuh: Rust + assembleDebug
+    └── build-release.sh        Debug + rilis bertanda tangan (R8)
 ```
 
-## Core API
+## API inti
 
-The Rust core exports a small, blocking API through UniFFI. **All calls
-block** and must be made from an IO dispatcher/thread.
+Inti Rust mengekspor API blocking kecil lewat UniFFI. **Semua panggilan
+memblokir** dan harus dilakukan dari dispatcher/thread IO.
 
-| Function | Description |
+| Fungsi | Deskripsi |
 | --- | --- |
-| `searchSongs(query)` | Search YouTube Music (anonymous session). Returns up to ~20 songs. |
-| `relatedSongs(videoId)` | Related/radio songs for a track (automix panel, deduplicated, max 50). |
-| `lyrics(videoId, title, artist, durationSeconds)` | Synced lyrics from LRCLIB (matched by title/artist/duration), else plain lyrics from YouTube Music, else plain LRCLIB. Errors when unavailable. |
-| `resolveStream(videoId)` | Resolve the best direct audio stream URL. Cached in memory until shortly before expiry. |
-| `resolveStreamExcluding(videoId, client)` | Like `resolveStream`, but skips one InnerTube client — used to retry after an HTTP 403 from the player. |
-| `resolveStreamQuality(videoId, quality)` | Like `resolveStream`, but picks the format closest to the quality target (`HIGH` best, `SAVER` ~70 kbps, `ULTRA_SAVER` ~48 kbps). Cached per quality. |
-| `resolveStreamExcludingQuality(videoId, client, quality)` | Quality-aware variant of `resolveStreamExcluding`. |
-| `invalidateStream(videoId)` | Drop a cached stream URL so a bad one is never reused. |
-| `fetchPlaylist(link)` | Fetch a public Spotify / YouTube / YouTube Music playlist (max 200 tracks). YouTube tracks carry their original `videoId`; Spotify tracks must be matched via search. |
-| `matchImportedTrack(title, artist, durationSeconds, candidates)` | Best search candidate for an imported track by title/artist/duration score, or `null` when nothing is a confident match. |
-| `coreVersion()` | Rust crate version. |
+| `searchSongs(query)` | Cari di YouTube Music (sesi anonim). Mengembalikan sampai ~20 lagu. |
+| `relatedSongs(videoId)` | Lagu terkait/radio untuk sebuah lagu (panel automix, dideduplikasi, maks 50). |
+| `lyrics(videoId, title, artist, durationSeconds)` | Lirik tersinkron dari LRCLIB (dicocokkan judul/artis/durasi), kalau tidak ada lirik polos YouTube Music, kalau tidak ada lirik polos LRCLIB. Error bila tidak tersedia. |
+| `resolveStream(videoId)` | Resolve URL stream audio langsung terbaik. Di-cache di memori sampai sesaat sebelum kedaluwarsa. |
+| `resolveStreamExcluding(videoId, client)` | Seperti `resolveStream`, tapi melewatkan satu klien InnerTube — dipakai mencoba lagi setelah HTTP 403 dari pemutar. |
+| `resolveStreamQuality(videoId, quality)` | Seperti `resolveStream`, tapi memilih format terdekat target kualitas (`HIGH` terbaik, `SAVER` ~70 kbps, `ULTRA_SAVER` ~48 kbps). Di-cache per kualitas. |
+| `resolveStreamExcludingQuality(videoId, client, quality)` | Varian sadar-kualitas dari `resolveStreamExcluding`. |
+| `invalidateStream(videoId)` | Buang URL stream yang di-cache supaya yang buruk tidak pernah dipakai ulang. |
+| `fetchPlaylist(link)` | Ambil playlist publik Spotify / YouTube / YouTube Music (maks 200 lagu). Lagu YouTube membawa `videoId` aslinya; lagu Spotify harus dicocokkan lewat pencarian. |
+| `matchImportedTrack(title, artist, durationSeconds, candidates)` | Kandidat pencarian terbaik untuk lagu impor menurut skor judul/artis/durasi, atau `null` bila tidak ada yang cocok dengan yakin. |
+| `coreVersion()` | Versi crate Rust. |
 
-Types crossing the boundary:
+Tipe yang melintasi batas:
 
 ```kotlin
 data class Song(
@@ -447,92 +451,93 @@ data class StreamInfo(
     val mimeType: String,
     val bitrate: Long,
     val expiresInSeconds: Long?,
-    val clientName: String,   // InnerTube client that produced this URL
-    val userAgent: String,    // User-Agent the player must send
+    val clientName: String,   // Klien InnerTube yang menghasilkan URL ini
+    val userAgent: String,    // User-Agent yang harus dikirim pemutar
 )
 ```
 
 ```kotlin
 enum class AudioQuality { HIGH, SAVER, ULTRA_SAVER }
 
-data class LyricLine(val startMs: Long, val text: String) // startMs = -1 when plain
+data class LyricLine(val startMs: Long, val text: String) // startMs = -1 bila polos
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String)
 ```
 
-Errors are returned as a typed `CoreException` (`Network`, `Http`, `Parse`,
-`Rejected`, …) so the UI can show a precise message instead of a generic
-failure.
+Error dikembalikan sebagai `CoreException` bertipe (`Network`, `Http`,
+`Parse`, `Rejected`, …) supaya UI bisa menampilkan pesan yang presisi alih-alih
+kegagalan generik.
 
-## How playback works
+## Cara pemutaran bekerja
 
-1. **Search** runs against the InnerTube `search` endpoint with a song
-   filter. The response also establishes an anonymous session
-   (`visitorData`) that later requests reuse — without it, the player
-   endpoint answers `LOGIN_REQUIRED` from some networks.
-2. **Related songs** come from the InnerTube `next` endpoint using the
-   automix playlist `RDAMVM<videoId>`. The queue panel is parsed into
-   `Song`s; the seed track and duplicates are removed.
-3. **Stream resolution** asks the InnerTube `player` endpoint for direct
-   audio formats only (no signature deciphering, no DRM circumvention).
-   Clients are tried in order — `VISIONOS` first, then `ANDROID_VR`, then
-   `IOS` — for reasons documented below. The chosen URL, its client name,
-   and the required User-Agent are handed to ExoPlayer.
-4. **Failure recovery:** if ExoPlayer reports an HTTP error (typically
-   403), the UI shows the exact status code and client, invalidates the
-   cached URL, re-resolves excluding that client, and resumes from the
-   last position.
-5. **Lyrics** are fetched per track and cached on disk. Anonymous
-   InnerTube only exposes *plain* lyrics (next → lyrics tab → browse,
-   sourced from Musixmatch — verified experimentally), so synced lines
-   come from LRCLIB's public API with duration-aware matching; the
-   InnerTube plain text is the fallback.
-6. **Stream quality** (data saver) is chosen in the core: `HIGH` takes the
-   highest-bitrate direct format; `SAVER`/`ULTRA_SAVER` take the largest
-   format at or below target +25% (~70/~48 kbps), or the smallest
-   available when a client only offers large formats. URLs are cached per
-   quality, so switching modes never serves the wrong rendition.
-7. **Queue management** lives in the UI layer: a window of
-   previous/current/next media items is materialized in the player and
-   expanded as tracks change, while the full logical queue (context +
-   related tail) is kept as data. The next track is prefetched and the
-   one after it is cache-warmed with a delay so prefetching never starves
-   the track that is currently playing.
+1. **Pencarian** berjalan ke endpoint InnerTube `search` dengan filter lagu.
+   Responsnya juga membentuk sesi anonim (`visitorData`) yang dipakai ulang
+   request berikutnya — tanpanya, endpoint pemutar menjawab `LOGIN_REQUIRED`
+   dari sebagian jaringan.
+2. **Lagu terkait** datang dari endpoint InnerTube `next` memakai playlist
+   automix `RDAMVM<videoId>`. Panel antreannya di-parse menjadi `Song`; lagu
+   seed dan duplikat dibuang.
+3. **Resolving stream** meminta format audio langsung saja ke endpoint
+   InnerTube `player` (tanpa mengurai tanda tangan, tanpa mengakali DRM).
+   Klien dicoba berurutan — `VISIONOS` dulu, lalu `ANDROID_VR`, lalu `IOS` —
+   karena alasan yang didokumentasikan di bawah. URL terpilih, nama kliennya,
+   dan User-Agent yang dibutuhkan diserahkan ke ExoPlayer.
+4. **Pemulihan kegagalan:** kalau ExoPlayer melaporkan error HTTP (biasanya
+   403), UI menampilkan kode status dan klien persisnya, membuang URL cache,
+   me-resolve ulang dengan mengecualikan klien itu, dan melanjutkan dari
+   posisi terakhir.
+5. **Lirik** diambil per lagu dan di-cache di disk. InnerTube anonim hanya
+   membuka lirik *polos* (next → tab lirik → browse, bersumber Musixmatch —
+   terverifikasi eksperimental), jadi baris tersinkron datang dari API publik
+   LRCLIB dengan pencocokan sadar-durasi; teks polos InnerTube adalah
+   cadangannya.
+6. **Kualitas stream** (hemat data) dipilih di inti: `HIGH` mengambil format
+   langsung bitrate tertinggi; `SAVER`/`ULTRA_SAVER` mengambil format terbesar
+   pada atau di bawah target +25% (~70/~48 kbps), atau yang terkecil yang
+   tersedia bila klien hanya menawarkan format besar. URL di-cache per
+   kualitas, jadi berganti mode tidak pernah menyajikan rendition yang salah.
+7. **Pengelolaan antrean** tinggal di lapisan UI: jendela item media
+   sebelumnya/saat ini/berikutnya dimaterialkan di pemutar dan diperluas
+   seiring lagu berganti, sementara antrean logis penuh (konteks + ekor
+   terkait) disimpan sebagai data. Lagu berikutnya di-prefetch dan lagu
+   sesudahnya dihangatkan cache-nya dengan jeda supaya prefetch tidak pernah
+   membuat lagu yang sedang diputar kelaparan.
 
 ## Desktop (Linux & Windows)
 
-WaveList Desktop is a [Tauri v2](https://v2.tauri.app) companion app in
-`desktop/` that brings the core WaveList experience — search, streaming
-playback with an endless related-songs queue, local playlists and liked
-songs, and synced lyrics, still with no account required — to Linux and
-Windows. The UI runs in the system webview (WebKitGTK on Linux, WebView2
-on Windows) and the networking lives in a Rust backend, so the installers
-stay small compared to Electron-style apps.
+WaveList Desktop adalah aplikasi pendamping [Tauri v2](https://v2.tauri.app)
+di `desktop/` yang membawa pengalaman inti WaveList — pencarian, pemutaran
+streaming dengan antrean lagu terkait tanpa akhir, playlist lokal dan lagu
+disukai, serta lirik tersinkron, tetap tanpa perlu akun — ke Linux dan
+Windows. UI berjalan di webview sistem (WebKitGTK di Linux, WebView2 di
+Windows) dan jaringan tinggal di backend Rust, jadi installer-nya tetap kecil
+dibandingkan aplikasi gaya Electron.
 
-**Anti-throttling stream proxy.** As measured on Android (see *Design
-decisions*), googlevideo throttles long plain-GET downloads to roughly
-35 KB/s, which is too slow for smooth playback. The desktop backend
-therefore serves audio to the webview through a local proxy on
-`127.0.0.1` that fetches the stream upstream in ranged chunks, the same
-trick the Android player uses — the webview never talks to googlevideo
-directly.
+**Proxy stream anti-throttling.** Seperti terukur di Android (lihat
+*Keputusan desain*), googlevideo men-throttle unduhan GET-polos panjang
+menjadi kira-kira 35 KB/dtk, terlalu lambat untuk pemutaran mulus. Karena itu
+backend desktop menyajikan audio ke webview lewat proxy lokal di `127.0.0.1`
+yang mengambil stream dari hulu dalam potongan ranged, trik yang sama dengan
+yang dipakai pemutar Android — webview tidak pernah bicara langsung ke
+googlevideo.
 
-### Download
+### Unduh
 
-Desktop builds are published on the
-[Releases page](https://github.com/iluser/WaveList/releases) under
-`desktop-vX.Y.Z` tags, separate from the Android `vX.Y.Z` tags:
+Build desktop diterbitkan di
+[halaman Releases](https://github.com/iluser/WaveList/releases) dengan tag
+`desktop-vX.Y.Z`, terpisah dari tag Android `vX.Y.Z`:
 
 | Platform | File |
 | --- | --- |
-| Linux (portable) | `WaveList-Desktop-<version>-linux-x64.AppImage` |
+| Linux (portabel) | `WaveList-Desktop-<version>-linux-x64.AppImage` |
 | Linux (Debian/Ubuntu) | `WaveList-Desktop-<version>-linux-x64.deb` |
 | Windows | `WaveList-Desktop-<version>-windows-x64-setup.exe` |
 
-The builds are **unsigned**, so expect first-run warnings:
+Build-nya **tanpa tanda tangan**, jadi wajar ada peringatan saat pertama
+jalan:
 
-- **Windows:** SmartScreen may say "Windows protected your PC". Click
+- **Windows:** SmartScreen mungkin bilang "Windows protected your PC". Klik
   *More info* → *Run anyway*.
-- **Linux AppImage:** make it executable first, then run it:
+- **Linux AppImage:** buat bisa dieksekusi dulu, lalu jalankan:
 
   ```bash
   chmod +x WaveList-Desktop-<version>-linux-x64.AppImage
@@ -541,16 +546,16 @@ The builds are **unsigned**, so expect first-run warnings:
 
 - **Linux .deb:** `sudo apt install ./WaveList-Desktop-<version>-linux-x64.deb`
 
-Desktop updates are manual for now: download the newer `desktop-v*`
-release and install it over the old one. The Android in-app updater is
-unaffected by desktop releases — it reads the release list and picks the
-highest Android `vX.Y.Z` release that ships a matching APK, ignoring
-`desktop-v*` tags entirely.
+Pembaruan desktop untuk sekarang manual: unduh rilis `desktop-v*` yang lebih
+baru dan pasang menimpa yang lama. Updater dalam aplikasi Android tidak
+terpengaruh rilis desktop — ia membaca daftar rilis dan memilih rilis Android
+`vX.Y.Z` tertinggi yang membawa APK cocok, mengabaikan tag `desktop-v*`
+sepenuhnya.
 
-### Build from source
+### Build dari source
 
-Prerequisites: Node.js 22 and Rust (stable). On Linux also install the
-Tauri system dependencies:
+Prasyarat: Node.js 22 dan Rust (stable). Di Linux pasang juga dependensi
+sistem Tauri:
 
 ```bash
 sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev \
@@ -558,46 +563,46 @@ sudo apt install libwebkit2gtk-4.1-dev libappindicator3-dev \
   build-essential libssl-dev file wget
 ```
 
-On Windows, install the Visual Studio C++ Build Tools; WebView2 ships
-with Windows 10/11 (the installer bootstraps it when missing). Then, on
-either platform:
+Di Windows, pasang Visual Studio C++ Build Tools; WebView2 sudah termasuk di
+Windows 10/11 (installer memasangnya bila belum ada). Lalu, di platform mana
+pun:
 
 ```bash
 cd desktop
 npm ci
 npx "@tauri-apps/cli@^2" build
-# Installers: desktop/src-tauri/target/release/bundle/
+# Installer: desktop/src-tauri/target/release/bundle/
 #   appimage/*.AppImage, deb/*.deb        (Linux)
 #   nsis/*-setup.exe                      (Windows)
 ```
 
-Release builds run in GitHub Actions
-(`.github/workflows/desktop.yml`): pushing a `desktop-v*` tag builds
-Linux (ubuntu-22.04) and Windows installers and attaches them to that
-tag's GitHub Release; the workflow can also be run manually
-(`workflow_dispatch`) to get test installers as run artifacts.
+Build rilis berjalan di GitHub Actions
+(`.github/workflows/desktop.yml`): mendorong tag `desktop-v*` membangun
+installer Linux (ubuntu-22.04) dan Windows lalu melampirkannya ke GitHub
+Release tag itu; workflow juga bisa dijalankan manual (`workflow_dispatch`)
+untuk mendapat installer tes sebagai artefak run.
 
-## Getting started
+## Memulai
 
-### Prerequisites
+### Prasyarat
 
-| Component | Version used |
+| Komponen | Versi yang dipakai |
 | --- | --- |
-| JDK | 21 (17 target bytecode) |
+| JDK | 21 (bytecode target 17) |
 | Rust | stable, target `aarch64-linux-android` |
 | cargo-ndk | 4.1.2 |
 | Android SDK | platform 35, build-tools 35.0.0 |
 | Android NDK | 27.2.12479018 (r27c) |
 | Gradle | 8.9 (wrapper) |
 | Android Gradle Plugin | 8.7.3 |
-| Kotlin / Compose compiler | 2.0.21 |
+| Kotlin / compiler Compose | 2.0.21 |
 | Compose BOM | 2024.12.01 |
 | Media3 | 1.5.1 |
 | UniFFI | 0.28.3 |
 
-Versions are pinned in `gradle/libs.versions.toml` and `core/Cargo.toml`.
-The set is intentionally the newest combination that is mutually
-compatible with `compileSdk 35`; upgrade it as one set, not piecemeal.
+Versi dipin di `gradle/libs.versions.toml` dan `core/Cargo.toml`. Set ini
+sengaja kombinasi terbaru yang saling kompatibel dengan `compileSdk 35`;
+naikkan sebagai satu set, jangan sepotong-sepotong.
 
 ### Build
 
@@ -608,27 +613,27 @@ cd WaveList
 # APK: app/build/outputs/apk/debug/app-debug.apk
 ```
 
-`scripts/build.sh` runs the full pipeline: Rust unit tests → host build →
-UniFFI Kotlin binding generation → `cargo-ndk` cross-compile for
+`scripts/build.sh` menjalankan pipeline penuh: tes unit Rust → build host →
+pembuatan binding Kotlin UniFFI → cross-compile `cargo-ndk` untuk
 `arm64-v8a` → `assembleDebug`.
 
-### Release build
+### Build rilis
 
 ```bash
 ./scripts/build-release.sh
-# APKs: app/build/outputs/apk/debug/app-debug.apk
-#       app/build/outputs/apk/release/app-release.apk
+# APK: app/build/outputs/apk/debug/app-debug.apk
+#      app/build/outputs/apk/release/app-release.apk
 ```
 
-The release build uses R8 minification + resource shrinking and a
-hand-written Baseline Profile (`app/src/main/baselineProfiles/`, installed
-via ProfileInstaller). UniFFI/JNA keep rules in `app/proguard-rules.pro`
-are deliberately conservative — the generated bindings are reached via
-reflection/JNI and must not be obfuscated.
+Build rilis memakai minifikasi R8 + penyusutan resource dan Baseline Profile
+tulis tangan (`app/src/main/baselineProfiles/`, dipasang lewat
+ProfileInstaller). Aturan keep UniFFI/JNA di `app/proguard-rules.pro` sengaja
+konservatif — binding hasil generate dicapai lewat refleksi/JNI dan tidak
+boleh diobfuskasi.
 
-Signing credentials live **outside the repository**: create
-`~/wavelist-signing.properties` (mode `600`) on the build machine pointing
-at your keystore:
+Kredensial penandatanganan tinggal **di luar repo**: buat
+`~/wavelist-signing.properties` (mode `600`) di mesin build yang menunjuk ke
+keystore-mu:
 
 ```properties
 storeFile=/home/you/wavelist-release.keystore
@@ -637,18 +642,19 @@ keyAlias=wavelist
 keyPassword=…
 ```
 
-Without that file, `assembleRelease` produces an unsigned APK. **Back up
-the keystore**: losing it means future releases cannot upgrade the
-installed app in place. Note that a release-signed APK also cannot
-install over a debug-signed one (different certificate) — uninstall the
-debug build first, which removes its on-device playlists/downloads.
+Tanpa file itu, `assembleRelease` menghasilkan APK tanpa tanda tangan.
+**Cadangkan keystore-nya**: kehilangannya berarti rilis berikutnya tidak bisa
+meng-upgrade aplikasi terpasang di tempat. Perhatikan juga APK bertanda
+tangan rilis tidak bisa dipasang menimpa yang bertanda tangan debug
+(sertifikat berbeda) — copot build debug dulu, yang akan menghapus
+playlist/unduhan di perangkatnya.
 
-> **Note:** `gradle/wrapper/gradle-wrapper.jar` is a binary file and may be
-> absent from some source snapshots. If `./gradlew` fails to start,
-> regenerate the wrapper once with a local Gradle install:
+> **Catatan:** `gradle/wrapper/gradle-wrapper.jar` adalah file biner dan
+> mungkin tidak ada di sebagian snapshot source. Kalau `./gradlew` gagal
+> mulai, buat ulang wrapper sekali dengan instalasi Gradle lokal:
 > `gradle wrapper --gradle-version 8.9`.
 
-### Install the toolchain from scratch (Linux, user-level, no sudo)
+### Pasang toolchain dari nol (Linux, level pengguna, tanpa sudo)
 
 ```bash
 curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal --no-modify-path
@@ -664,163 +670,164 @@ yes | ~/Android/Sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=$HOME/Android
   "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
 ```
 
-The build scripts default to `~/Android/Sdk`; override with `ANDROID_HOME`
-and `ANDROID_NDK_HOME` if your SDK lives elsewhere.
+Script build default ke `~/Android/Sdk`; timpa dengan `ANDROID_HOME` dan
+`ANDROID_NDK_HOME` kalau SDK-mu tinggal di tempat lain.
 
-## Development
+## Pengembangan
 
-**Run the Rust tests**
+**Jalankan tes Rust**
 
 ```bash
 cargo test --manifest-path core/Cargo.toml
 ```
 
-**Run the live probe** — an end-to-end smoke test against the real
-service: search → resolve → read the full stream the way the app does
-(bounded 512 KB Range chunks, read to EOF, must exceed 1 MiB) → fetch
-related songs → download the track exactly like the app does (4 parallel
-segments, deliberately interrupted halfway and resumed per segment,
-final hash compared with the streamed bytes) → lyrics → the itag/bitrate
-chosen per stream-quality mode, with the saver renditions read back
-ExoPlayer-style → import a real public Spotify playlist (every track
-matched through search + scoring, match rate printed, ≥70% required)
-and a real public YouTube playlist larger than one browse page
-(continuation + the 200-track cap verified).
+**Jalankan probe langsung** — smoke test ujung-ke-ujung melawan layanan
+sungguhan: cari → resolve → baca stream penuh seperti aplikasi melakukannya
+(potongan Range terbatas 512 KB, baca sampai EOF, harus melebihi 1 MiB) →
+ambil lagu terkait → unduh lagu persis seperti aplikasi (4 segmen paralel,
+sengaja diputus di tengah dan dilanjutkan per segmen, hash akhir dibandingkan
+dengan byte hasil stream) → lirik → itag/bitrate yang dipilih per mode
+kualitas stream, dengan rendition hemat dibaca balik gaya ExoPlayer → impor
+playlist Spotify publik sungguhan (tiap lagu dicocokkan lewat pencarian +
+skoring, tingkat cocok dicetak, ≥70% wajib) dan playlist YouTube publik
+sungguhan yang lebih besar dari satu halaman browse (continuation + batas 200
+lagu terverifikasi).
 
 ```bash
 cd core
 cargo run --features probe --bin probe -- "hindia evaluasi"
 ```
 
-The probe is intentionally strict. An earlier version only read the first
-64 KiB and passed while real playback failed on device — see below.
+Probe sengaja ketat. Versi awal hanya membaca 64 KiB pertama dan lolos
+padahal pemutaran sungguhan gagal di perangkat — lihat di bawah.
 
-**Inspect a built APK**
+**Periksa APK hasil build**
 
 ```bash
 ~/Android/Sdk/build-tools/35.0.0/aapt2 dump badging \
   app/build/outputs/apk/debug/app-debug.apk
 ```
 
-**Conventions**
+**Konvensi**
 
-- Generated code is never committed: UniFFI bindings
-  (`app/src/main/java/com/ilwanlabs/wavelist/core/`) and native libraries
-  (`app/src/main/jniLibs/`) are produced by `scripts/build-rust.sh`.
-- UniFFI binding generation must run from inside `core/`; from the repo
-  root it fails with `error running cargo metadata`. The script already
-  handles this.
-- The `cli` Cargo feature exists only for the build-machine
-  `uniffi-bindgen` binary and is never compiled into the Android `.so`.
-- UI strings are in Indonesian; code identifiers and this README are in
-  English.
+- Kode hasil generate tidak pernah di-commit: binding UniFFI
+  (`app/src/main/java/com/ilwanlabs/wavelist/core/`) dan library native
+  (`app/src/main/jniLibs/`) dihasilkan `scripts/build-rust.sh`.
+- Pembuatan binding UniFFI harus berjalan dari dalam `core/`; dari root repo
+  gagal dengan `error running cargo metadata`. Script sudah menanganinya.
+- Feature Cargo `cli` hanya ada untuk biner `uniffi-bindgen` di mesin build
+  dan tidak pernah dikompilasi ke `.so` Android.
+- String UI berbahasa Indonesia; identifier kode berbahasa Inggris. README ini
+  tersedia dalam Bahasa Indonesia (default), Inggris, dan Cina Sederhana —
+  pakai pemilih bahasa di atas.
 
-## Design decisions and hard-won lessons
+## Keputusan desain dan pelajaran berharga
 
-**Stream URLs are client-specific in a non-obvious way.**
-URLs issued to the `ANDROID_VR` and `IOS` InnerTube clients only serve the
-first 1 MiB of the file. Small range requests inside that window return
-`206` with any User-Agent, but an open-ended range (`bytes=0-`, exactly
-what ExoPlayer sends) or any range past 1 MiB returns `403`. This was
-proven with controlled experiments varying client, range, and User-Agent
-independently; it is not a User-Agent or IP problem. URLs issued to the
-`VISIONOS` client serve the full file, including seeks. Hence the client
-order in `resolveStream`, the `clientName`/`userAgent` fields in
-`StreamInfo`, and the exclude-and-retry path on HTTP errors.
+**URL stream spesifik-klien dengan cara yang tidak kentara.**
+URL yang diterbitkan ke klien InnerTube `ANDROID_VR` dan `IOS` hanya
+melayani 1 MiB pertama file. Request range kecil di dalam jendela itu
+mengembalikan `206` dengan User-Agent apa pun, tapi range terbuka
+(`bytes=0-`, persis yang dikirim ExoPlayer) atau range apa pun melewati 1 MiB
+mengembalikan `403`. Ini dibuktikan dengan eksperimen terkendali yang
+memvariasikan klien, range, dan User-Agent secara independen; ini bukan
+masalah User-Agent atau IP. URL yang diterbitkan ke klien `VISIONOS`
+melayani file penuh, termasuk seek. Karena itu urutan klien di
+`resolveStream`, field `clientName`/`userAgent` di `StreamInfo`, dan jalur
+kecualikan-lalu-coba-lagi saat error HTTP.
 
-**Long stream requests are throttled; bounded Range chunks are not.**
-Measured on a real track (3.54 MB, itag 251): one full GET took 101.9 s
-(35 KB/s — pacing proportional to bitrate; the Saver rendition took the
-same 101 s at 18 KB/s), sequential 512 KB Range chunks took 3.5 s
-(1.00 MB/s), and 4 parallel segments took 0.66 s (5.35 MB/s), against a
-14.5 MB/s server-network baseline. The same pacing hurt playback: an
-open-ended ExoPlayer range fills the buffer at throttled speed, which
-stacks with a slow user network until nothing plays. Hence
-`ChunkedHttpDataSource` for playback and segmented chunk downloads —
-and honest UI: buffering/error banners on every tab, a client fallback
-chain, and automatic quality step-down instead of a silent spinner.
+**Request stream panjang di-throttle; potongan Range terbatas tidak.**
+Terukur pada lagu sungguhan (3,54 MB, itag 251): satu GET penuh memakan
+101,9 dtk (35 KB/dtk — pacing sebanding bitrate; rendition Hemat memakan
+101 dtk yang sama pada 18 KB/dtk), potongan Range 512 KB berurutan memakan
+3,5 dtk (1,00 MB/dtk), dan 4 segmen paralel memakan 0,66 dtk (5,35 MB/dtk),
+melawan baseline jaringan server 14,5 MB/dtk. Pacing yang sama menyakiti
+pemutaran: range terbuka ExoPlayer mengisi buffer pada kecepatan ter-throttle,
+yang bertumpuk dengan jaringan pengguna yang lambat sampai tidak ada yang
+bunyi. Karena itu `ChunkedHttpDataSource` untuk pemutaran dan unduhan
+potongan tersegmen — dan UI yang jujur: banner buffering/error di tiap tab,
+rantai fallback klien, dan penurunan kualitas otomatis alih-alih spinner
+diam.
 
-**A media session needs an explicit session activity.**
-Without `MediaSession.Builder.setSessionActivity(...)`, tapping the media
-notification on some OEM skins (observed on MIUI) opens the stream URL —
-and therefore the YouTube app — instead of WaveList. `PlaybackService`
-sets an explicit `PendingIntent` to `MainActivity`
-(`FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP`), which Media3's
-default notification provider uses as its content intent.
+**Sesi media butuh session activity eksplisit.**
+Tanpa `MediaSession.Builder.setSessionActivity(...)`, mengetuk notifikasi
+media di sebagian skin OEM (teramati di MIUI) membuka URL stream — dan karena
+itu aplikasi YouTube — alih-alih WaveList. `PlaybackService` memasang
+`PendingIntent` eksplisit ke `MainActivity`
+(`FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP`), yang dipakai penyedia
+notifikasi default Media3 sebagai content intent-nya.
 
-**Anonymous sessions need `visitorData`.**
-Search first, then reuse the session's `visitorData` for `player` and
-`next` requests. Skipping this yields `LOGIN_REQUIRED` from datacenter
-IPs even though the same request works from a phone.
+**Sesi anonim butuh `visitorData`.**
+Cari dulu, lalu pakai ulang `visitorData` sesi untuk request `player` dan
+`next`. Melewatkan ini menghasilkan `LOGIN_REQUIRED` dari IP datacenter
+padahal request yang sama jalan dari HP.
 
-**Speed is a feature.**
-Prefetch the next stream URL and warm the one after it, request artwork at
-exact display size, keep progress updates from recomposing the whole
-player screen, ship `arm64-v8a` only, and buffer generously (20–60 s) so
-playback survives poor networks.
+**Kecepatan adalah fitur.**
+Prefetch URL stream berikutnya dan hangatkan yang sesudahnya, minta artwork
+pada ukuran tampil persis, jaga pembaruan progres agar tidak merekomposisi
+seluruh layar pemutar, kirim `arm64-v8a` saja, dan buffer dengan royal
+(20–60 dtk) supaya pemutaran selamat di jaringan buruk.
 
-**Public playlist import without API keys.** Spotify's embed page
-(`open.spotify.com/embed/playlist/<id>`) embeds a `__NEXT_DATA__` JSON
-with the playlist name and `trackList` (title, artist subtitle,
-duration in ms) — but only the first 100 tracks, even for longer
-editorial playlists (proven against a 150-track playlist returning
-exactly 100). YouTube/YouTube Music playlists browse anonymously via
-InnerTube `browse` with `browseId = "VL" + listId`, 100 tracks per
-page plus a continuation token; auto-generated Mix/radio (`RD…`) lists
-are rejected with an explanation instead of importing a shifting
-queue. Matching Spotify tracks by search is scored (title 55%, artist
-30%, duration 15%, penalties for karaoke/cover/live/remix/sped-up
-unless the source title asks for them) with a confidence threshold —
-below it the track is honestly reported unmatched. On 18 Dec 2026 the
-probe matched 20/20 tracks of the public *Top Hits Indonesia* Spotify
-playlist and imported 200 tracks (cap, flagged as truncated) from a
-public YouTube playlist.
+**Impor playlist publik tanpa API key.** Halaman embed Spotify
+(`open.spotify.com/embed/playlist/<id>`) menanam JSON `__NEXT_DATA__` berisi
+nama playlist dan `trackList` (judul, subtitle artis, durasi dalam ms) — tapi
+hanya 100 lagu pertama, bahkan untuk playlist editorial yang lebih panjang
+(terbukti melawan playlist 150 lagu yang mengembalikan persis 100).
+Playlist YouTube/YouTube Music di-browse anonim lewat InnerTube `browse`
+dengan `browseId = "VL" + listId`, 100 lagu per halaman plus token
+continuation; daftar Mix/radio buatan otomatis (`RD…`) ditolak dengan
+penjelasan alih-alih mengimpor antrean yang bergeser. Pencocokan lagu Spotify
+lewat pencarian diskoring (judul 55%, artis 30%, durasi 15%, penalti untuk
+karaoke/cover/live/remix/sped-up kecuali judul sumber memintanya) dengan
+ambang keyakinan — di bawahnya lagu dilaporkan tidak cocok dengan jujur. Pada
+18 Des 2026 probe mencocokkan 20/20 lagu playlist Spotify publik *Top Hits
+Indonesia* dan mengimpor 200 lagu (batas, ditandai terpotong) dari playlist
+YouTube publik.
 
 ## Roadmap
 
-- [x] Search → play (Rust core + Media3 player)
-- [x] Playlists + Liked Songs (local, persistent)
-- [x] Related-songs queue / endless radio, shuffle, repeat, prefetch
-- [x] Offline downloads and a smarter metadata/artwork cache
-- [x] Synced lyrics, home/recommendations, listening history, app logo
-- [x] Widget, equalizer, sleep timer, Android Auto, data-saver mode
-- [x] Signed release build (R8, Baseline Profile)
-- [x] Playlist import (Spotify/YouTube), JSON backup, listening stats
-- [x] Lyrics translation (Indonesian) + romanization, gapless + crossfade
-- [x] Local library (MediaStore files mixed with online tracks)
-- [x] Desktop app (Tauri v2, Linux + Windows) with `desktop-v*` releases
-      built by GitHub Actions; Android updater ignores desktop tags
-- [ ] Signed desktop builds (Windows code signing) and desktop
-      auto-update — builds are unsigned for now, updates are manual
-- [ ] Chromecast / DLNA — evaluated in `0.7.2-local-cast`, deliberately
-  **not** shipped half-working. Findings: the Default Media Receiver
-  needs no developer-console registration (custom/styled receivers do,
-  one-time US$5), and Google lists Opus/WebM among supported Cast audio
-  formats, so WaveList's usual itag 251 *might* play — but that is
-  unverified, the receiver would fetch the googlevideo URL directly
-  (IP-bound URLs, and the plain-GET throttling measured earlier bypasses
-  the app's chunked fetching), local/downloaded files would need an
-  on-phone LAN HTTP server, and the sender stack
-  (play-services-cast-framework + mediarouter + AppCompat, ≈3.4 MB of
-  AARs before R8 against a ≈5.7 MB release APK, `FragmentActivity` +
-  AppCompat theme, Google Play Services required) is a large dependency
-  for a feature that cannot be tested here — no Cast device or DLNA
-  renderer is available to the build server. Requirements to do it
-  properly later: a real Chromecast/Google TV (and ideally a DLNA
-  renderer) to test against, a cast-specific AAC format pick in the Rust
-  core as the safe path, an on-phone HTTP server for local files, and a
-  session-player swap design that preserves queue/related/crossfade/EQ
-  behavior. Until then WaveList does not pretend to cast.
+- [x] Cari → putar (inti Rust + pemutar Media3)
+- [x] Playlist + Lagu Disukai (lokal, persisten)
+- [x] Antrean lagu terkait / radio tanpa akhir, acak, ulang, prefetch
+- [x] Unduhan offline dan cache metadata/artwork yang lebih cerdas
+- [x] Lirik tersinkron, Beranda/rekomendasi, riwayat dengar, logo aplikasi
+- [x] Widget, equalizer, sleep timer, Android Auto, mode hemat data
+- [x] Build rilis bertanda tangan (R8, Baseline Profile)
+- [x] Impor playlist (Spotify/YouTube), cadangan JSON, statistik dengar
+- [x] Terjemahan lirik (Indonesia) + romanisasi, gapless + crossfade
+- [x] Library lokal (file MediaStore bercampur lagu online)
+- [x] Aplikasi desktop (Tauri v2, Linux + Windows) dengan rilis `desktop-v*`
+      dibangun GitHub Actions; updater Android mengabaikan tag desktop
+- [ ] Build desktop bertanda tangan (code signing Windows) dan pembaruan
+      otomatis desktop — build untuk sekarang tanpa tanda tangan, pembaruan
+      manual
+- [ ] Chromecast / DLNA — dievaluasi di `0.7.2-local-cast`, sengaja **tidak**
+  dikirim setengah jalan. Temuannya: Default Media Receiver tidak butuh
+  registrasi developer console (receiver custom/styled butuh, sekali bayar
+  US$5), dan Google mendaftar Opus/WebM di antara format audio Cast yang
+  didukung, jadi itag 251 yang biasa dipakai WaveList *mungkin* bunyi — tapi
+  itu belum terverifikasi, receiver akan mengambil URL googlevideo langsung
+  (URL terikat IP, dan throttling GET-polos yang terukur sebelumnya melewati
+  pengambilan terpotong aplikasi), file lokal/unduhan akan butuh server HTTP
+  LAN di HP, dan stack pengirim (play-services-cast-framework + mediarouter +
+  AppCompat, ≈3,4 MB AAR sebelum R8 melawan APK rilis ≈5,7 MB,
+  `FragmentActivity` + tema AppCompat, Google Play Services wajib) adalah
+  dependensi besar untuk fitur yang tidak bisa dites di sini — tidak ada
+  perangkat Cast atau renderer DLNA yang tersedia untuk server build. Syarat
+  mengerjakannya dengan benar nanti: Chromecast/Google TV sungguhan (dan
+  idealnya renderer DLNA) untuk dites, pilihan format AAC khusus-cast di inti
+  Rust sebagai jalur aman, server HTTP di HP untuk file lokal, dan desain
+  tukar pemutar-sesi yang mempertahankan perilaku antrean/terkait/crossfade/
+  EQ. Sampai saat itu WaveList tidak berpura-pura bisa cast.
 
-## Disclaimer
+## Penafian
 
-WaveList is an independent, unofficial client. It is not affiliated with
-YouTube, YouTube Music, Spotify, or Google. It uses the InnerTube API
-anonymously, without accounts, and does not circumvent DRM or signature
-protection; only directly playable audio formats are used. Accessing
-YouTube Music through unofficial clients may violate YouTube's Terms of
-Service — use at your own risk, for personal use.
+WaveList adalah klien independen dan tidak resmi. Ia tidak berafiliasi dengan
+YouTube, YouTube Music, Spotify, atau Google. Ia memakai API InnerTube secara
+anonim, tanpa akun, dan tidak mengakali DRM atau proteksi tanda tangan; hanya
+format audio yang bisa langsung diputar yang dipakai. Mengakses YouTube Music
+lewat klien tidak resmi mungkin melanggar Ketentuan Layanan YouTube — pakai
+atas risikomu sendiri, untuk pemakaian pribadi.
 
-## License
+## Lisensi
 
-Private project. No license is granted for redistribution at this time.
+Proyek privat. Tidak ada lisensi yang diberikan untuk redistribusi saat ini.

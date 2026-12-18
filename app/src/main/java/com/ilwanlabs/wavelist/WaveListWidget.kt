@@ -8,6 +8,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.widget.RemoteViews
@@ -19,10 +27,13 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * Widget layar utama WaveList (Tahap 5): artwork, judul/artis, dan
- * prev/play-pause/next. Keadaan terakhir disimpan di SharedPreferences
- * supaya widget tetap benar walau service sudah mati; PlaybackService
- * memperbaruinya setiap lagu/status berubah.
+ * Widget layar utama WaveList (Tahap 5, dipercantik 0.8.0): latar
+ * gradasi warna dominan artwork, artwork sudut membulat, judul/artis,
+ * prev/play-pause (lingkaran aksen)/next. Keadaan terakhir disimpan di
+ * SharedPreferences supaya widget tetap benar walau service sudah
+ * mati; PlaybackService memperbaruinya setiap lagu/status berubah —
+ * tanpa polling. Bitmap sengaja kecil (artwork <=384px, latar
+ * 480x160) supaya ringan di RemoteViews.
  */
 object WidgetState {
     private const val PREFS = "wavelist_widget"
@@ -105,20 +116,112 @@ object WaveListWidgetUpdater {
         if (url.startsWith("content://")) {
             return@runCatching context.contentResolver
                 .openInputStream(android.net.Uri.parse(url))
-                ?.use { BitmapFactory.decodeStream(it) }
+                ?.use { decodeSampled(it.readBytes()) }
         }
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(thumbAt(url, 384) ?: url).openConnection()
+            as HttpURLConnection).apply {
             connectTimeout = 8_000
             readTimeout = 8_000
             instanceFollowRedirects = true
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+            conn.inputStream.use { decodeSampled(it.readBytes()) }
         } finally {
             conn.disconnect()
         }
     }.getOrNull()
+
+    /** Decode dengan sampling: sisi terpanjang maks ~384px. */
+    private fun decodeSampled(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 384) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    /** Artwork persegi sudut membulat (clip di bitmap, aman RemoteViews). */
+    private fun roundedArtwork(source: Bitmap, sizePx: Int = 192): Bitmap {
+        val side = minOf(source.width, source.height)
+        val cropped = Bitmap.createBitmap(
+            source, (source.width - side) / 2, (source.height - side) / 2,
+            side, side,
+        )
+        val scaled = if (side == sizePx) cropped
+        else Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true)
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.clipPath(Path().apply {
+            addRoundRect(
+                RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()),
+                sizePx * 0.18f, sizePx * 0.18f, Path.Direction.CW,
+            )
+        })
+        canvas.drawBitmap(
+            scaled, Rect(0, 0, sizePx, sizePx),
+            RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()),
+            Paint().apply { isAntiAlias = true; isFilterBitmap = true },
+        )
+        return out
+    }
+
+    /**
+     * Latar widget: gradasi warna dominan artwork (helper yang sama
+     * dengan player/lirik) menggelap ke teal brand + waveform samar.
+     */
+    private fun gradientBackground(artwork: Bitmap): Bitmap {
+        val w = 480
+        val h = 160
+        val dominant = dominantColor(artwork)
+        val start = AndroidColor.rgb(
+            (dominant.red * 255).toInt().coerceIn(0, 255),
+            (dominant.green * 255).toInt().coerceIn(0, 255),
+            (dominant.blue * 255).toInt().coerceIn(0, 255),
+        )
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        // Sudut membulat sejak awal: semua gambar di dalam clip ini.
+        canvas.clipPath(Path().apply {
+            addRoundRect(
+                RectF(0f, 0f, w.toFloat(), h.toFloat()),
+                44f, 44f, Path.Direction.CW,
+            )
+        })
+        canvas.drawRect(
+            0f, 0f, w.toFloat(), h.toFloat(),
+            Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, w.toFloat(), h.toFloat(),
+                    intArrayOf(
+                        start,
+                        AndroidColor.rgb(10, 36, 48),
+                        AndroidColor.rgb(6, 48, 44),
+                    ),
+                    floatArrayOf(0f, 0.6f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            },
+        )
+        // Waveform dekoratif samar di kanan.
+        val heights = listOf(30f, 52f, 74f, 44f, 88f, 58f, 36f, 66f, 48f, 80f)
+        heights.forEachIndexed { index, barH ->
+            val left = w - 190f + index * 18f
+            canvas.drawRoundRect(
+                RectF(left, h - 18f - barH, left + 9f, h - 18f),
+                4.5f, 4.5f,
+                Paint().apply {
+                    isAntiAlias = true
+                    color = AndroidColor.WHITE
+                    alpha = 36
+                },
+            )
+        }
+        return out
+    }
 
     private fun buildViews(
         context: Context,
@@ -136,14 +239,19 @@ object WaveListWidgetUpdater {
             if (hasSong) state.artist ?: "" else "Ketuk untuk putar",
         )
         if (artwork != null) {
-            views.setImageViewBitmap(R.id.widget_artwork, artwork)
+            views.setImageViewBitmap(R.id.widget_artwork, roundedArtwork(artwork))
+            views.setImageViewBitmap(
+                R.id.widget_bg_image, gradientBackground(artwork),
+            )
         } else {
+            // Keadaan kosong/belum termuat: logo + gradasi brand.
             views.setImageViewResource(R.id.widget_artwork, R.drawable.widget_logo)
+            views.setImageViewResource(R.id.widget_bg_image, R.drawable.widget_bg)
         }
         views.setImageViewResource(
             R.id.widget_play,
-            if (state.isPlaying) R.drawable.ic_widget_pause
-            else R.drawable.ic_widget_play,
+            if (state.isPlaying) R.drawable.ic_widget_pause_dark
+            else R.drawable.ic_widget_play_dark,
         )
         // Ketuk badan widget = buka aplikasi; tombol = aksi pemutaran.
         views.setOnClickPendingIntent(

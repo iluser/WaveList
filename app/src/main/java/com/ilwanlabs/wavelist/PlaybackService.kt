@@ -370,8 +370,10 @@ class PlaybackService : MediaLibraryService() {
                     updateWidget()
                 }
                 else -> {
-                    // Fade halus di detik-detik terakhir.
-                    val fadeWindow = if (SleepTimer.endOfTrack) 4_000L else 5_000L
+                    // Fade halus di detik-detik terakhir, durasinya
+                    // pilihan Bos di Pengaturan (5/10/20 dtk, default 5).
+                    // Berlaku juga mode akhir lagu: fade di ujung lagu.
+                    val fadeWindow = settings.sleepFadeSeconds * 1_000L
                     p.volume = if (remainingMs < fadeWindow) {
                         (remainingMs.toFloat() / fadeWindow).coerceIn(0.05f, 1f)
                     } else {

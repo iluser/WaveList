@@ -42,6 +42,9 @@ data class EqSettings(
     val bassStrength: Int = 500,
 )
 
+/** Pilihan durasi fade sleep timer (detik). */
+val SLEEP_FADE_CHOICES = listOf(5, 10, 20)
+
 /**
  * Pengaturan aplikasi (SharedPreferences): kualitas stream + equalizer.
  * Kecil dan dibaca sinkron saat service mulai, jadi bukan JSON file
@@ -97,6 +100,19 @@ class SettingsStore(context: Context) {
             prefs.edit().putInt(KEY_CROSSFADE_SECONDS, value.coerceIn(0, 12)).apply()
         }
 
+    /**
+     * Durasi fade-out sleep timer dalam detik: 5/10/20, default 5
+     * (perilaku lama). Dieksekusi PlaybackService, termasuk mode
+     * "akhir lagu ini" (fade di detik-detik terakhir lagu).
+     */
+    var sleepFadeSeconds: Int
+        get() = prefs.getInt(KEY_SLEEP_FADE_SECONDS, 5)
+            .let { if (it in SLEEP_FADE_CHOICES) it else 5 }
+        set(value) {
+            val safe = if (value in SLEEP_FADE_CHOICES) value else 5
+            prefs.edit().putInt(KEY_SLEEP_FADE_SECONDS, safe).apply()
+        }
+
     /** Toggle terjemahan lirik ke Bahasa Indonesia (default mati). */
     var lyricsTranslate: Boolean
         get() = prefs.getBoolean(KEY_LYRICS_TRANSLATE, false)
@@ -142,6 +158,7 @@ class SettingsStore(context: Context) {
         const val KEY_BASS_STRENGTH = "bass_strength"
         const val KEY_LYRICS_KEEP_SCREEN_ON = "lyrics_keep_screen_on"
         const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        const val KEY_SLEEP_FADE_SECONDS = "sleep_fade_seconds"
         const val KEY_LYRICS_TRANSLATE = "lyrics_translate"
         const val KEY_LYRICS_ROMANIZE = "lyrics_romanize"
     }

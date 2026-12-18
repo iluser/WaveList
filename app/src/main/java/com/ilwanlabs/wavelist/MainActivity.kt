@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -205,7 +206,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Stop, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
-    Moon, Gear, Sliders, ChevronDown, Sun, Refresh, Folder,
+    Moon, Gear, Sliders, ChevronDown, Sun, Refresh, Folder, Car,
 }
 
 @Composable
@@ -427,6 +428,26 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                     moveTo(w * 0.82f, h * 0.1f); lineTo(w * 0.86f, h * 0.36f)
                     lineTo(w * 0.6f, h * 0.3f); close()
                 }, tint)
+            }
+            Glyph.Car -> {
+                // Siluet mobil: kabin + badan + dua roda.
+                drawPath(Path().apply {
+                    moveTo(w * 0.2f, h * 0.54f)
+                    lineTo(w * 0.32f, h * 0.3f)
+                    quadraticTo(w * 0.35f, h * 0.24f, w * 0.42f, h * 0.24f)
+                    lineTo(w * 0.62f, h * 0.24f)
+                    quadraticTo(w * 0.69f, h * 0.24f, w * 0.73f, h * 0.3f)
+                    lineTo(w * 0.82f, h * 0.54f)
+                    close()
+                }, tint)
+                drawRoundRect(
+                    tint,
+                    Offset(w * 0.07f, h * 0.52f),
+                    androidx.compose.ui.geometry.Size(w * 0.86f, h * 0.22f),
+                    androidx.compose.ui.geometry.CornerRadius(w * 0.08f, w * 0.08f),
+                )
+                drawCircle(tint, w * 0.09f, Offset(w * 0.27f, h * 0.76f))
+                drawCircle(tint, w * 0.09f, Offset(w * 0.73f, h * 0.76f))
             }
             Glyph.Folder -> {
                 // Folder: perpustakaan lagu di HP sendiri.
@@ -767,6 +788,7 @@ fun WaveListApp() {
         mutableStateOf(settingsStore.downloadQuality)
     }
     var showSettings by remember { mutableStateOf(false) }
+    var showCarMode by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     // Layar tetap menyala khusus layar lirik (default ON, persisten).
@@ -786,6 +808,10 @@ fun WaveListApp() {
         settingsStore.crossfadeSeconds = crossfadeSeconds
     }
     var showSleepDialog by remember { mutableStateOf(false) }
+    // Durasi fade sleep timer (5/10/20 dtk, persisten, default 5).
+    var sleepFadeSeconds by remember {
+        mutableIntStateOf(settingsStore.sleepFadeSeconds)
+    }
     // Denyut 1 detik untuk label hitung mundur sleep timer.
     var sleepNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -800,7 +826,7 @@ fun WaveListApp() {
         sleepActive -> {
             val totalSec = (SleepTimer.remainingMs() + 999) / 1000
             if (totalSec >= 3600) "%d:%02d:%02d".format(totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
-            else "%d:%02d".format(totalSec / 60, totalSec % 60)
+            else "%02d:%02d".format(totalSec / 60, totalSec % 60)
         }
         else -> null
     }
@@ -832,13 +858,16 @@ fun WaveListApp() {
         DownloadEngine.event?.let { toast = it.second }
     }
 
-    // Riwayat putar persisten + rekomendasi Beranda + lirik lagu berjalan.
+    // Riwayat putar persisten + Mix Harian Beranda + lirik lagu berjalan.
     var playHistory by remember { mutableStateOf(historyStore.load()) }
     var clearHistoryTarget by remember { mutableStateOf(false) }
     var countedVideoId by remember { mutableStateOf<String?>(null) }
-    var recommendations by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var recommendationsSeedId by remember { mutableStateOf<String?>(null) }
-    var recommendationsLoading by remember { mutableStateOf(false) }
+    // Mix Harian: stabil sepanjang hari (lihat DailyMix.kt). Tidak
+    // diregenerasi hanya karena Bos memutar lagu lain.
+    val dailyMixStore = remember { DailyMixStore(context) }
+    var dailyMix by remember { mutableStateOf<DailyMix?>(null) }
+    var dailyMixLoading by remember { mutableStateOf(false) }
+    var dailyMixNote by remember { mutableStateOf<String?>(null) }
     var currentLyrics by remember { mutableStateOf<Lyrics?>(null) }
     var lyricsForVideoId by remember { mutableStateOf<String?>(null) }
     var lyricsLoading by remember { mutableStateOf(false) }
@@ -1675,31 +1704,75 @@ fun WaveListApp() {
         }
     }
 
-    // Rekomendasi Beranda: related dari lagu terakhir diputar / disukai.
-    val recommendationSeed = playHistory.firstOrNull { !it.song.isLocal }?.song
-        ?: playlists.firstOrNull { it.liked }?.songs?.firstOrNull { !it.isLocal }
-    LaunchedEffect(tab, recommendationSeed?.videoId) {
-        val seed = recommendationSeed ?: return@LaunchedEffect
-        if (tab != 0 || recommendationsSeedId == seed.videoId) return@LaunchedEffect
-        recommendationsSeedId = seed.videoId
-        recommendationsLoading = true
+    // Mix Harian Beranda (0.8.0): dibuat sekali per hari dari seed
+    // Lagu Disukai + sering diputar + riwayat terbaru, lalu stabil —
+    // memutar lagu lain TIDAK mengubahnya. Ganti hari atau tombol
+    // refresh yang membuatnya ulang. Antrean radio related saat
+    // memutar tidak berubah.
+    val hasMixSeeds = playHistory.any { !it.song.isLocal } ||
+        playlists.firstOrNull { it.liked }?.songs?.any { !it.isLocal } == true
+    suspend fun ensureDailyMix(force: Boolean) {
+        if (dailyMixLoading) return
+        val today = mixDateKey()
+        val cached = dailyMix ?: withContext(Dispatchers.IO) { dailyMixStore.load() }
+        if (cached != null) dailyMix = cached
+        if (!force && cached != null && isMixFresh(cached.date, today)) {
+            dailyMixNote = null
+            return
+        }
+        if (!hasMixSeeds) return
+        dailyMixLoading = true
         try {
-            val related = withContext(Dispatchers.IO) {
-                metadataCache.related(seed.videoId)
-                    ?: relatedSongs(seed.videoId).also {
-                        metadataCache.putRelated(seed.videoId, it)
-                    }
-            }
+            val likedSongs = playlists.firstOrNull { it.liked }?.songs ?: emptyList()
             val known = (playHistory.map { it.song.videoId } +
                 playlists.flatMap { pl -> pl.songs.map { it.videoId } }).toSet()
-            recommendations = related.filter { it.videoId !in known }.take(15)
+            val historySnapshot = playHistory
+            val generated = withContext(Dispatchers.IO) {
+                generateDailyMix(
+                    history = historySnapshot,
+                    likedSongs = likedSongs,
+                    knownIds = known,
+                    dateKey = today,
+                    // Harian: seed dari tanggal (stabil, beda tiap hari).
+                    // Refresh manual: seed waktu sekarang, terasa baru.
+                    rngSeed = if (force) System.currentTimeMillis()
+                    else mixDateSeed(today),
+                    fetchRelated = { seed ->
+                        metadataCache.related(seed.videoId)
+                            ?: relatedSongs(seed.videoId).also {
+                                metadataCache.putRelated(seed.videoId, it)
+                            }
+                    },
+                )
+            }
+            if (generated != null) {
+                dailyMix = generated
+                dailyMixNote = null
+                withContext(Dispatchers.IO) { dailyMixStore.save(generated) }
+            } else {
+                // Gagal/offline: pertahankan mix terakhir, jangan kosongkan.
+                dailyMixNote = if (cached != null) {
+                    "Mix dari ${cached.date} — belum bisa diperbarui, " +
+                        "cek koneksi Bos lalu ketuk refresh."
+                } else {
+                    "Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh."
+                }
+            }
         } catch (_: Exception) {
-            // Offline: Beranda tetap menampilkan riwayat/playlist lokal.
-            recommendations = emptyList()
-            recommendationsSeedId = null
+            dailyMixNote = if (cached != null) {
+                "Mix dari ${cached.date} — belum bisa diperbarui, " +
+                    "cek koneksi Bos lalu ketuk refresh."
+            } else {
+                "Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh."
+            }
         } finally {
-            recommendationsLoading = false
+            dailyMixLoading = false
         }
+    }
+    // Hanya jalan saat masuk Beranda atau seed pertama muncul; riwayat
+    // yang berubah karena memutar lagu tidak memicu regenerasi.
+    LaunchedEffect(tab, hasMixSeeds) {
+        if (tab == 0) ensureDailyMix(force = false)
     }
 
     BackHandler(enabled = showLyrics) { showLyrics = false }
@@ -1707,6 +1780,7 @@ fun WaveListApp() {
     BackHandler(enabled = showSettings) { showSettings = false }
     BackHandler(enabled = showImport) { showImport = false }
     BackHandler(enabled = showStats) { showStats = false }
+    BackHandler(enabled = showCarMode) { showCarMode = false }
     BackHandler(enabled = !showPlayer && selectedPlaylistId != null) {
         selectedPlaylistId = null
     }
@@ -1887,8 +1961,12 @@ fun WaveListApp() {
                     playlists = playlists,
                     downloadsCount = downloads.size,
                     downloadsBytes = downloads.values.sumOf { it.sizeBytes },
-                    recommendations = recommendations,
-                    recommendationsLoading = recommendationsLoading,
+                    dailyMix = dailyMix,
+                    dailyMixLoading = dailyMixLoading,
+                    dailyMixNote = dailyMixNote,
+                    onRefreshDailyMix = {
+                        scope.launch { ensureDailyMix(force = true) }
+                    },
                     currentVideoId = currentSong?.videoId,
                     isPlaying = isPlaying,
                     resolvingVideoId = resolvingVideoId,
@@ -2136,6 +2214,7 @@ fun WaveListApp() {
                   sleepLabel = sleepLabel,
                   onSleepTimer = { showSleepDialog = true },
                   onOpenSettings = { showSettings = true },
+                  onOpenCarMode = { showCarMode = true },
               )
             }
           }
@@ -2164,11 +2243,26 @@ fun WaveListApp() {
                   },
                   sleepLabel = sleepLabel,
                   onSleepTimer = { showSleepDialog = true },
+                  sleepFadeSeconds = sleepFadeSeconds,
+                  onSleepFadeChange = { seconds ->
+                      sleepFadeSeconds = seconds
+                      settingsStore.sleepFadeSeconds = seconds
+                      toast = "Fade sleep timer: $seconds detik"
+                  },
                   lyricsKeepScreenOn = lyricsKeepScreenOn,
                   onLyricsKeepScreenOnChange = { setLyricsKeepScreenOn(it) },
                   crossfadeSeconds = crossfadeSeconds,
                   onCrossfadeChange = { setCrossfadeSeconds(it) },
                   onOpenImport = { showSettings = false; showImport = true },
+                  onOpenCarMode = {
+                      if (currentSong != null) {
+                          showSettings = false
+                          showCarMode = true
+                      } else {
+                          toast = "Putar lagu dulu, Bos — mode mobil " +
+                              "mengikuti lagu yang sedang diputar"
+                      }
+                  },
                   onOpenStats = { showSettings = false; showStats = true },
                   onExportBackup = {
                       exportBackupLauncher.launch(backupFileName())
@@ -2229,6 +2323,35 @@ fun WaveListApp() {
                   },
               )
           }
+    // Mode mobil: overlay paling atas, layar tetap menyala di dalamnya.
+    AnimatedVisibility(
+        visible = showCarMode && currentSong != null,
+        enter = slideInVertically(appleSpring()) { it / 5 } + fadeIn(tween(320)),
+        exit = slideOutVertically(appleSpring()) { it / 5 } + fadeOut(tween(240)),
+    ) {
+      currentSong?.let { carSong ->
+        CarModeScreen(
+            song = carSong,
+            nextSong = (plannedNext?.let { queue.getOrNull(it) }
+                ?: queue.getOrNull(currentIndex + 1))?.song,
+            isPlaying = isPlaying,
+            buffering = buffering || resolvingVideoId != null,
+            liked = isLiked(carSong),
+            sleepLabel = sleepLabel,
+            onClose = { showCarMode = false },
+            onToggle = {
+                controller?.let { if (it.isPlaying) it.pause() else it.play() }
+            },
+            onNext = { next() },
+            onPrev = { prev() },
+            onToggleLike = { toggleLike(carSong) },
+            onStop = {
+                showCarMode = false
+                stopPlayback()
+            },
+        )
+      }
+    }
     AnimatedVisibility(
         visible = showLyrics && currentSong != null,
         enter = slideInVertically(appleSpring()) { it / 5 } + fadeIn(tween(320)),
@@ -2410,16 +2533,19 @@ fun WaveListApp() {
             title = { Text("Hapus riwayat putar?") },
             text = {
                 Text(
-                    "Daftar Terakhir diputar dan Sering diputar di Beranda akan " +
-                        "dikosongkan. Playlist, Lagu Disukai, dan unduhan tidak ikut hilang."
+                    "Daftar Terakhir diputar, Sering diputar, dan Mix Harian di " +
+                        "Beranda akan dikosongkan. Playlist, Lagu Disukai, dan unduhan tidak ikut hilang."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     playHistory = emptyList()
-                    recommendations = emptyList()
-                    recommendationsSeedId = null
-                    scope.launch(Dispatchers.IO) { historyStore.save(emptyList()) }
+                    dailyMix = null
+                    dailyMixNote = null
+                    scope.launch(Dispatchers.IO) {
+                        historyStore.save(emptyList())
+                        dailyMixStore.clear()
+                    }
                     toast = "Riwayat putar dihapus"
                     clearHistoryTarget = false
                 }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
@@ -2520,8 +2646,10 @@ fun HomeScreen(
     playlists: List<Playlist>,
     downloadsCount: Int,
     downloadsBytes: Long,
-    recommendations: List<Song>,
-    recommendationsLoading: Boolean,
+    dailyMix: DailyMix?,
+    dailyMixLoading: Boolean,
+    dailyMixNote: String?,
+    onRefreshDailyMix: () -> Unit,
     currentVideoId: String?,
     isPlaying: Boolean,
     resolvingVideoId: String?,
@@ -2650,7 +2778,7 @@ fun HomeScreen(
                     Text(
                         "Cari dan putar satu lagu dulu. Sesudah itu Beranda akan " +
                             "menampilkan terakhir diputar, yang sering diputar, " +
-                            "dan rekomendasi lagu terkait untuk Bos.",
+                            "dan Mix Harian dari selera Bos.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2702,20 +2830,69 @@ fun HomeScreen(
             }
         }
 
-        if (recommendationsLoading || recommendations.isNotEmpty()) {
-            item {
-                HomeSectionHeader(
-                    "Untuk Bos",
-                    subtitle = "Lagu terkait dari yang terakhir Bos dengar",
-                ) {
-                    if (recommendationsLoading) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        // Mix Harian: selalu tampil supaya Bos tahu tempatnya, termasuk
+        // keadaan kosong jujur sebelum ada riwayat/disukai.
+        item {
+            HomeSectionHeader(
+                "Mix Harian Untuk Bos",
+                subtitle = "Mix harian · diperbarui besok",
+            ) {
+                if (dailyMixLoading) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    IconButton(onClick = onRefreshDailyMix) {
+                        GlyphIcon(
+                            Glyph.Refresh, Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
             }
-            itemsIndexed(recommendations, key = { _, s -> "rec-" + s.videoId }) { index, song ->
-                songRow(song, recommendations, index, "Untuk Bos",
-                    Modifier.animateItem().entrance("rec-" + song.videoId, index))
+            if (dailyMixNote != null) {
+                Text(
+                    dailyMixNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
+        }
+        val mixEntries = dailyMix?.entries ?: emptyList()
+        if (mixEntries.isNotEmpty()) {
+            val mixSongs = mixEntries.map { it.song }
+            itemsIndexed(mixEntries, key = { _, e -> "mix-" + e.song.videoId }) { index, entry ->
+                Column {
+                    songRow(entry.song, mixSongs, index, "Mix Harian",
+                        Modifier.animateItem().entrance("mix-" + entry.song.videoId, index))
+                    if (entry.reason.isNotBlank()) {
+                        Text(
+                            entry.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 84.dp, end = 16.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            item {
+                Text(
+                    when {
+                        dailyMixLoading -> "Menyiapkan mix untuk Bos…"
+                        history.none { !it.song.isLocal } &&
+                            playlists.firstOrNull { it.liked }?.songs
+                                ?.none { !it.isLocal } != false ->
+                            "Putar atau sukai beberapa lagu dulu, Bos — " +
+                                "Mix Harian akan dibuat dari selera Bos."
+                        else -> "Mix belum tersedia. Ketuk tombol refresh " +
+                            "di atas untuk coba lagi."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
             }
         }
 
@@ -3302,6 +3479,7 @@ fun PlayerScreen(
     sleepLabel: String? = null,
     onSleepTimer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenCarMode: () -> Unit = {},
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val listState = rememberLazyListState()
@@ -3430,6 +3608,14 @@ fun PlayerScreen(
                                 Glyph.Moon, Modifier.size(24.dp),
                                 tint = if (sleepLabel != null) primary else muted,
                             )
+                        }
+                        IconButton(
+                            onClick = onOpenCarMode,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Mode mobil"
+                            },
+                        ) {
+                            GlyphIcon(Glyph.Car, Modifier.size(26.dp), tint = muted)
                         }
                         IconButton(onClick = onOpenSettings) {
                             GlyphIcon(Glyph.Sliders, Modifier.size(24.dp), tint = muted)
@@ -4137,20 +4323,27 @@ fun SettingsScreen(
     onDownloadQualityChange: (StreamQuality?) -> Unit,
     sleepLabel: String?,
     onSleepTimer: () -> Unit,
+    sleepFadeSeconds: Int = 5,
+    onSleepFadeChange: (Int) -> Unit = {},
     lyricsKeepScreenOn: Boolean,
     onLyricsKeepScreenOnChange: (Boolean) -> Unit,
     crossfadeSeconds: Int = 0,
     onCrossfadeChange: (Int) -> Unit = {},
     onOpenImport: () -> Unit = {},
     onOpenStats: () -> Unit = {},
+    onOpenCarMode: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onShareBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val settingsStore = remember { SettingsStore(context) }
     var eq by remember { mutableStateOf(settingsStore.loadEq()) }
+    // Bagikan aplikasi: info APK terpasang + status menyiapkan salinan.
+    val apkInfo = remember { runCatching { installedApkInfo(context) }.getOrNull() }
+    var sharingApk by remember { mutableStateOf(false) }
     var eqInfo by remember { mutableStateOf<EqInfo?>(null) }
     var eqChecked by remember { mutableStateOf(false) }
     // Service bisa belum hidup sesaat sesudah aplikasi dibuka.
@@ -4310,6 +4503,34 @@ fun SettingsScreen(
                     }
                     Text("Pilih", color = primary, fontWeight = FontWeight.Bold)
                 }
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(
+                        "Durasi fade-out sebelum berhenti",
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Volume memudar halus selama durasi ini, juga " +
+                            "pada mode akhir lagu. Hitung mundur tampil " +
+                            "di bar atas dan player (mm:ss).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (seconds in SLEEP_FADE_CHOICES) {
+                            if (seconds == sleepFadeSeconds) {
+                                Button(onClick = { onSleepFadeChange(seconds) }) {
+                                    Text("$seconds dtk")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSleepFadeChange(seconds) },
+                                ) { Text("$seconds dtk") }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
             }
 
@@ -4432,6 +4653,121 @@ fun SettingsScreen(
                         Button(onClick = onExportBackup) { Text("Ekspor") }
                         OutlinedButton(onClick = onShareBackup) { Text("Bagikan") }
                         OutlinedButton(onClick = onImportBackup) { Text("Impor") }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Mode mobil",
+                    "Tombol sangat besar, layar tetap menyala",
+                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(
+                        "Layar khusus berkendara: prev/play/next, hati, " +
+                            "dan stop berukuran besar dengan teks kontras " +
+                            "tinggi, plus lagu berikutnya. Layar tetap " +
+                            "menyala hanya selama mode mobil terbuka. " +
+                            "Juga bisa dibuka dari ikon mobil di player.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = onOpenCarMode,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        GlyphIcon(
+                            Glyph.Car, Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buka mode mobil")
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    "Bagikan aplikasi",
+                    "Kirim APK WaveList ke HP lain, tanpa internet",
+                )
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(
+                        if (apkInfo != null) {
+                            "WaveList v${apkInfo.versionName} · " +
+                                "${fmtBytes(apkInfo.sizeBytes)} — APK yang " +
+                                "sedang terpasang di HP Bos, dikirim lewat " +
+                                "Quick Share, Bluetooth, WhatsApp, dan " +
+                                "sejenisnya."
+                        } else {
+                            "Kirim APK WaveList yang sedang terpasang di " +
+                                "HP Bos lewat Quick Share, Bluetooth, " +
+                                "WhatsApp, dan sejenisnya."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Penerima mungkin perlu mengizinkan instal dari " +
+                            "sumber ini (aplikasi pengirim file) di HP-nya. " +
+                            "APK ini untuk arsitektur HP Bos; HP dengan " +
+                            "arsitektur berbeda ambil rilis resmi di GitHub.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted,
+                    )
+                    if (apkInfo?.hasSplits == true) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Catatan: instalasi ini punya komponen split " +
+                                "tambahan, jadi APK yang dikirim mungkin " +
+                                "tidak lengkap di HP penerima — rilis resmi " +
+                                "di GitHub lebih aman.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            if (!sharingApk) {
+                                sharingApk = true
+                                scope.launch {
+                                    try {
+                                        val file = withContext(Dispatchers.IO) {
+                                            prepareApkShareFile(context)
+                                        }
+                                        shareApkFile(context, file)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(
+                                            context,
+                                            "Bagikan aplikasi gagal: " +
+                                                (e.message
+                                                    ?: e.javaClass.simpleName),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    } finally {
+                                        sharingApk = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !sharingApk,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (sharingApk) {
+                            CircularProgressIndicator(
+                                Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Menyiapkan APK…")
+                        } else {
+                            Text("Bagikan WaveList")
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
