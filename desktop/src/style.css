@@ -1521,3 +1521,141 @@ html.doc-hidden *::after {
   animation-play-state: paused !important;
   transition: none !important;
 }
+
+/* ---------- Animasi mulus ala Apple (0.2.0) ----------
+   Hanya transform/opacity (GPU), kurva spring-like, stagger daftar,
+   hover lift, tekan scale. Mati saat reduced-motion / minimize /
+   jendela tidak fokus (mode hemat). */
+:root {
+  --spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-io: cubic-bezier(0.32, 0.72, 0.24, 1);
+}
+
+@keyframes view-in-forward {
+  from { opacity: 0; transform: translateX(26px) scale(0.995); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes view-in-back {
+  from { opacity: 0; transform: translateX(-26px) scale(0.995); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+.view-enter-forward { animation: view-in-forward 0.42s var(--ease-out) both; }
+.view-enter-back { animation: view-in-back 0.42s var(--ease-out) both; }
+.view-enter-fade { animation: rise-in 0.38s var(--ease-out) both; }
+
+/* Stagger masuk: section, kartu, baris (dibatasi 12 pertama). */
+.page section, .page .summary-card, .page .settings-card {
+  animation: rise-in 0.5s var(--ease-out) both;
+}
+.page section:nth-of-type(2) { animation-delay: 0.04s; }
+.page section:nth-of-type(3) { animation-delay: 0.08s; }
+.page section:nth-of-type(4) { animation-delay: 0.12s; }
+.song-card, .playlist-card, .song-row, .queue-row, .artist-row {
+  animation: rise-in 0.45s var(--ease-out) both;
+}
+.card-row .song-card:nth-child(2), .song-list .song-row:nth-child(2) { animation-delay: 0.03s; }
+.card-row .song-card:nth-child(3), .song-list .song-row:nth-child(3) { animation-delay: 0.06s; }
+.card-row .song-card:nth-child(4), .song-list .song-row:nth-child(4) { animation-delay: 0.09s; }
+.card-row .song-card:nth-child(5), .song-list .song-row:nth-child(5) { animation-delay: 0.12s; }
+.card-row .song-card:nth-child(6), .song-list .song-row:nth-child(6) { animation-delay: 0.15s; }
+.card-row .song-card:nth-child(n+7), .song-list .song-row:nth-child(n+7) { animation-delay: 0.18s; }
+
+/* Hover lift + tekan. */
+.song-card { transition: transform 0.28s var(--spring); }
+.song-card:hover { transform: translateY(-4px); }
+.card-art { transition: box-shadow 0.28s var(--ease-out); }
+.song-card:hover .card-art { box-shadow: 0 14px 30px rgba(0,0,0,0.45); }
+.card-thumb { transition: transform 0.45s var(--ease-out); }
+.song-card:hover .card-thumb { transform: scale(1.05); }
+.song-row { transition: background 0.15s, transform 0.2s var(--ease-out); }
+.summary-card { transition: background 0.15s, border-color 0.15s, transform 0.28s var(--spring); }
+button.summary-card:hover { transform: translateY(-3px); }
+.playlist-card { transition: background 0.15s, border-color 0.15s, transform 0.28s var(--spring), box-shadow 0.28s; }
+.playlist-card:hover { transform: translateY(-4px); box-shadow: 0 14px 30px rgba(0,0,0,0.4); }
+button:active:not(:disabled) { transform: scale(0.97); }
+.icon-btn { transition: background 0.15s, color 0.15s, transform 0.18s var(--spring); }
+.icon-btn:hover:not(:disabled) { transform: scale(1.08); }
+.nav-item { transition: background 0.18s, color 0.18s, transform 0.22s var(--spring); }
+.nav-item:active { transform: scale(0.97); }
+.play-btn { transition: transform 0.22s var(--spring), filter 0.15s; }
+.play-btn:active { transform: scale(0.92); }
+.btn { transition: filter 0.15s, background 0.15s, transform 0.18s var(--spring); }
+.card-reason { font-size: 12px; color: var(--mint); opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.section-refresh { margin-left: auto; }
+
+/* Player bar: gradasi warna artwork + crossfade. */
+#player-bar {
+  background:
+    linear-gradient(90deg, var(--art-glow, transparent), transparent 55%),
+    linear-gradient(180deg, rgba(17, 26, 48, 0.97), rgba(10, 18, 36, 0.98));
+  transition: background 0.8s var(--ease-out);
+}
+#player-art { position: relative; flex: none; width: 56px; height: 56px; }
+#player-art .player-thumb { position: absolute; inset: 0; }
+@keyframes art-in { from { opacity: 0; transform: scale(1.08); } to { opacity: 1; transform: none; } }
+.art-in { animation: art-in 0.45s var(--ease-out) both; }
+.art-ghost { pointer-events: none; }
+.flip-clone {
+  position: fixed; z-index: 95; object-fit: cover; pointer-events: none;
+  transform-origin: top left; box-shadow: var(--shadow); will-change: transform;
+}
+.sleep-chip {
+  font-size: 12px; font-weight: 700; color: var(--mint);
+  border: 1px solid rgba(94,234,212,0.45); border-radius: 999px;
+  padding: 3px 10px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.sleep-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 6px; }
+.sleep-opt { justify-content: center; }
+.share-url { word-break: break-all; }
+
+/* Overlay lirik masuk/keluar + drawer + modal + toast spring. */
+@keyframes overlay-in { from { opacity: 0; transform: translateY(36px) scale(0.99); } to { opacity: 1; transform: none; } }
+#lyrics-overlay:not(.hidden) { animation: overlay-in 0.48s var(--ease-io) both; }
+#lyrics-overlay.lyrics-closing { opacity: 0; transform: translateY(36px); transition: opacity 0.3s var(--ease-io), transform 0.3s var(--ease-io); }
+.lyric-line { transition: background 0.2s, opacity 0.35s var(--ease-out), transform 0.35s var(--spring); }
+@keyframes drawer-in { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+#queue-drawer:not(.hidden) { animation: drawer-in 0.4s var(--ease-out) both; }
+@keyframes modal-in { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: none; } }
+.modal { animation: modal-in 0.38s var(--spring) both; }
+.modal-backdrop { animation: rise-in 0.25s var(--ease-out) both; }
+.toast { transform: translateX(24px) scale(0.97); transition: opacity 0.35s var(--ease-out), transform 0.45s var(--spring); }
+.toast.show { transform: none; }
+#update-banner:not(.hidden) { animation: rise-in 0.45s var(--spring) both; }
+.hour-bar { transform-origin: bottom; animation: bar-grow 0.7s var(--ease-out) both; }
+@keyframes bar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.progress-fill { transition: width 0.35s var(--ease-out); }
+
+/* Skeleton shimmer. */
+.shimmer {
+  background: linear-gradient(100deg, rgba(148,166,196,0.14) 40%, rgba(148,166,196,0.32) 50%, rgba(148,166,196,0.14) 60%);
+  background-size: 200% 100%;
+  animation: shimmer-move 1.3s linear infinite;
+}
+@keyframes shimmer-move { from { background-position: 180% 0; } to { background-position: -20% 0; } }
+.skeleton-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 16px; }
+.skeleton-art { aspect-ratio: 1; border-radius: var(--radius); }
+.skeleton-line { height: 13px; border-radius: 6px; margin-top: 10px; }
+.skeleton-line.short { width: 60%; }
+.skeleton-list { display: flex; flex-direction: column; gap: 6px; }
+.skeleton-row-item { display: flex; gap: 14px; align-items: center; padding: 8px 10px; }
+.skeleton-thumb { width: 50px; height: 50px; border-radius: 9px; flex: none; }
+.skeleton-lines { flex: 1; }
+.skeleton-lines .skeleton-line { margin-top: 0; }
+.skeleton-lines .skeleton-line.short { margin-top: 8px; }
+
+/* Mode hemat + reduced motion: animasi berhenti, musik tetap jalan. */
+html.doc-blurred *, html.doc-blurred *::before, html.doc-blurred *::after {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

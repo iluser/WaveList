@@ -25,8 +25,8 @@ atas gradien indigo tua ke teal — didefinisikan sekali di `assets/logo.svg`
 dan dipakai ulang sebagai ikon adaptif Android (dengan lapisan monokrom untuk
 themed icon) serta di dalam aplikasi.
 
-> **Status:** pengembangan awal — Android `v0.7.3` adalah rilis terbaru
-> (`0.8.0` sedang disiapkan, belum dirilis); Desktop `v0.1.0`.
+> **Status:** pengembangan awal — Android `v0.8.0` adalah rilis terbaru;
+> Desktop `v0.2.0` sedang disiapkan.
 > Android 7.0+ (API 24+), APK terpisah `arm64-v8a` dan `armeabi-v7a` — HP lama
 > seperti Redmi 6A (Android 8.1/9/10, arm64) dan perangkat 32-bit (build
 > armeabi-v7a) bisa memasangnya. Perangkat RAM kecil otomatis mendapat cache
@@ -510,7 +510,14 @@ streaming dengan antrean lagu terkait tanpa akhir, playlist lokal dan lagu
 disukai, serta lirik tersinkron, tetap tanpa perlu akun — ke Linux dan
 Windows. UI berjalan di webview sistem (WebKitGTK di Linux, WebView2 di
 Windows) dan jaringan tinggal di backend Rust, jadi installer-nya tetap kecil
-dibandingkan aplikasi gaya Electron.
+dibandingkan aplikasi gaya Electron. Sejak `v0.2.0` desktop juga punya Mix
+Harian yang stabil sepanjang hari (seed lagu disukai + sering diputar +
+riwayat, alasan per lagu), kartu recap Wrapped 1080×1350 untuk dibagikan
+(unduh PNG / salin clipboard), sleep timer dengan fade 5/10/20 detik,
+tombol bagikan link rilis, serta animasi/transisi mulus ala Apple
+(transisi antar tampilan, artwork shared-element ke layar lirik, stagger
+daftar, skeleton shimmer) yang menghormati `prefers-reduced-motion` dan
+berhenti saat jendela tidak fokus/minimize.
 
 **Proxy stream anti-throttling.** Seperti terukur di Android (lihat
 *Keputusan desain*), googlevideo men-throttle unduhan GET-polos panjang

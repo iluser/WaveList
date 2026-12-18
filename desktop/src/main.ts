@@ -38,12 +38,25 @@ interface HistoryEntry {
 interface Settings {
   quality: Quality;
   downloadQuality: Quality | null;
+  sleepFadeSeconds: number; // 5 | 10 | 20 (Android 0.8.0)
+}
+
+interface DailyMixEntry {
+  song: Song;
+  reason: string;
+}
+
+interface DailyMixCache {
+  date: string; // yyyy-MM-dd lokal
+  generatedAt: number;
+  entries: DailyMixEntry[];
 }
 
 interface AppState {
   playlists: Playlist[];
   history: HistoryEntry[];
   settings: Settings;
+  dailyMix: DailyMixCache | null;
 }
 
 interface LyricLine {
@@ -100,6 +113,7 @@ type View = "home" | "search" | "playlists" | "downloads" | "stats" | "settings"
 type RepeatMode = "off" | "all" | "one";
 
 const LIKED_ID = "liked";
+const RELEASES_URL = "https://github.com/iluser/WaveList/releases";
 const LIKED_NAME = "Lagu Disukai";
 const MAX_HISTORY = 200;
 const MAX_PLAYS = 60;
@@ -158,6 +172,10 @@ const ICONS: Record<string, string> = {
   link: '<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 1 0-6.4-6.4l-1.5 1.5"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 1 0 6.4 6.4l1.5-1.5"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.2-3.6-8.5s1.2-6.2 3.6-8.5z"/>',
   alert: '<path d="M12 4 2.8 20h18.4z"/><path d="M12 10v4.5M12 17.3v.2"/>',
+  moon: '<path d="M20 13.5A8.5 8.5 0 1 1 10.5 4a7 7 0 0 0 9.5 9.5z"/>',
+  share: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="m8.3 10.8 6.9-4M8.3 13.2l6.9 4"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" transform="translate(2 2)"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.8"/><path d="m4 17 5-5 3.5 3.5L16 12l4 4"/>',
 };
 
 function icon(name: string, size = 20): string {
@@ -364,7 +382,8 @@ function defaultState(): AppState {
   return {
     playlists: [{ id: LIKED_ID, name: LIKED_NAME, liked: true, songs: [] }],
     history: [],
-    settings: { quality: "high", downloadQuality: null },
+    settings: { quality: "high", downloadQuality: null, sleepFadeSeconds: 5 },
+    dailyMix: null,
   };
 }
 
@@ -376,11 +395,11 @@ let appVersion = "";
 // Daftar lagu yang sedang tampil, dirujuk baris lagu lewat data-list/data-i.
 const lists: Record<string, Song[]> = {};
 
-// Cache rekomendasi Beranda per videoId lagu terakhir.
-let recoFor: string | null = null;
-let recoSongs: Song[] = [];
-let recoLoading = false;
-let recoError = "";
+// Mix Harian Beranda (0.2.0, cermin Android 0.8.0): stabil sepanjang
+// hari, cache persisten di state.dailyMix.
+let mixLoading = false;
+let mixError = "";
+let mixAttemptedFor = ""; // kunci tanggal yang sudah dicoba dibuat sesi ini
 
 // Pencarian
 let searchQuery = "";
@@ -467,13 +486,38 @@ function normState(raw: unknown): AppState {
   history.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
 
   const s = (o.settings ?? {}) as Record<string, unknown>;
+  const fade = typeof s.sleepFadeSeconds === "number" ? s.sleepFadeSeconds : 5;
+  let dailyMix: DailyMixCache | null = null;
+  const dm = o.dailyMix as Record<string, unknown> | null;
+  if (dm && typeof dm === "object" && typeof dm.date === "string" && Array.isArray(dm.entries)) {
+    const entries: DailyMixEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of dm.entries) {
+      if (!item || typeof item !== "object") continue;
+      const e = item as Record<string, unknown>;
+      const song = normSong(e.song);
+      if (!song || seen.has(song.videoId)) continue;
+      seen.add(song.videoId);
+      entries.push({ song, reason: typeof e.reason === "string" ? e.reason : "" });
+      if (entries.length >= 28) break;
+    }
+    if (entries.length > 0) {
+      dailyMix = {
+        date: dm.date,
+        generatedAt: typeof dm.generatedAt === "number" ? dm.generatedAt : 0,
+        entries,
+      };
+    }
+  }
   return {
     playlists,
     history,
     settings: {
       quality: normQuality(s.quality) ?? "high",
       downloadQuality: normQuality(s.downloadQuality),
+      sleepFadeSeconds: [5, 10, 20].includes(fade) ? fade : 5,
     },
+    dailyMix,
   };
 }
 
@@ -486,7 +530,7 @@ function persist(immediate = false): void {
     const payload: AppState = {
       ...state,
       settings: {
-        quality: state.settings.quality,
+        ...state.settings,
         downloadQuality: state.settings.downloadQuality ?? state.settings.quality,
       },
     };
@@ -513,6 +557,11 @@ function toggleLike(song: Song): void {
   }
   persist();
   refreshHearts();
+  if (isLiked(song.videoId)) {
+    $$("[data-like-for]").forEach((btn) => {
+      if (btn.getAttribute("data-like-for") === song.videoId) popEl(btn.querySelector("svg"), 1.45);
+    });
+  }
   if (view === "playlists" && openPlaylistId === LIKED_ID) renderContent();
   if (view === "home") renderContent();
 }
@@ -627,6 +676,11 @@ let errorHandlingToken = -1; // loadToken yang error-nya sedang ditangani
 let refilling = false;
 let queueOpen = false;
 let volume = 0.9;
+// Sleep timer (0.2.0): hitung mundur + fade volume pilihan 5/10/20 dtk.
+let sleepEndsAt: number | null = null; // epoch ms; null = mati
+let sleepAtSongEnd = false;
+let sleepTick: number | undefined;
+let sleepFading = false;
 let muted = false;
 audio.volume = volume;
 
@@ -799,6 +853,7 @@ function stopPlayback(): void {
   renderQueue();
   refreshPlayingRows();
   closeLyrics();
+  cancelSleepTimer(true);
   toast("Pemutaran dihentikan, antrean dikosongkan.", "info");
 }
 
@@ -872,6 +927,7 @@ function setupAudioEvents(): void {
     updatePlayerBar();
   });
   audio.addEventListener("ended", () => {
+    if (sleepAtSongEnd) { finishSleep(); return; }
     void nextTrack(true);
   });
   audio.addEventListener("error", () => {
@@ -931,6 +987,202 @@ function updateMediaSession(song: Song | null): void {
       })
     : null;
   navigator.mediaSession.playbackState = song ? (isPlaying ? "playing" : "paused") : "none";
+}
+
+
+// --- Sleep timer + fade (cermin Android 0.8.0) ---
+
+function sleepRemainingMs(): number | null {
+  return sleepEndsAt === null ? null : Math.max(0, sleepEndsAt - Date.now());
+}
+
+function fmtCountdown(ms: number): string {
+  const total = Math.ceil(ms / 1000);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const sec = total % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+function updateSleepUi(): void {
+  const chip = $("#sleep-chip");
+  const btn = $("#btn-sleep");
+  const remaining = sleepRemainingMs();
+  const active = remaining !== null || sleepAtSongEnd;
+  btn?.classList.toggle("on", active);
+  if (chip) {
+    chip.classList.toggle("hidden", !active);
+    chip.textContent = sleepAtSongEnd
+      ? "tidur di akhir lagu"
+      : remaining !== null ? `tidur ${fmtCountdown(remaining)}` : "";
+  }
+}
+
+function cancelSleepTimer(silent = false): void {
+  sleepEndsAt = null;
+  sleepAtSongEnd = false;
+  sleepFading = false;
+  window.clearInterval(sleepTick);
+  sleepTick = undefined;
+  audio.volume = muted ? 0 : volume; // pulihkan volume sesudah fade
+  updateSleepUi();
+  if (!silent) toast("Sleep timer dibatalkan.", "info");
+}
+
+function finishSleep(): void {
+  const fadeMs = state.settings.sleepFadeSeconds * 1000;
+  sleepEndsAt = null;
+  sleepAtSongEnd = false;
+  window.clearInterval(sleepTick);
+  sleepTick = undefined;
+  updateSleepUi();
+  if (audio.paused || fadeMs <= 0) {
+    audio.pause();
+    audio.volume = muted ? 0 : volume;
+    toast("Sleep timer selesai — musik dijeda. Selamat istirahat, Bos.", "info");
+    return;
+  }
+  // Fade halus turun lalu jeda; volume dipulihkan untuk putar berikutnya.
+  sleepFading = true;
+  const startVol = audio.volume;
+  const started = Date.now();
+  const step = window.setInterval(() => {
+    const t = (Date.now() - started) / fadeMs;
+    if (!sleepFading || t >= 1) {
+      window.clearInterval(step);
+      if (sleepFading) {
+        audio.pause();
+        toast("Sleep timer selesai — musik dijeda. Selamat istirahat, Bos.", "info");
+      }
+      sleepFading = false;
+      audio.volume = muted ? 0 : volume;
+      return;
+    }
+    // Kurva ease-out supaya akhir fade terasa lembut.
+    audio.volume = startVol * (1 - t) * (1 - t * 0.4);
+  }, 100);
+}
+
+function startSleepTimer(minutes: number | "song-end"): void {
+  cancelSleepTimer(true);
+  if (minutes === "song-end") {
+    if (!currentSong()) { toast("Putar lagu dulu untuk sleep timer akhir lagu.", "info"); return; }
+    sleepAtSongEnd = true;
+    toast("Musik akan dijeda di akhir lagu ini.", "success");
+  } else {
+    sleepEndsAt = Date.now() + minutes * 60_000;
+    sleepTick = window.setInterval(() => {
+      const remaining = sleepRemainingMs();
+      updateSleepUi();
+      if (remaining !== null && remaining <= 0) finishSleep();
+    }, 500);
+    toast(`Sleep timer ${minutes} menit — fade ${state.settings.sleepFadeSeconds} detik di akhir.`, "success");
+  }
+  updateSleepUi();
+}
+
+function sleepTimerModal(): void {
+  const remaining = sleepRemainingMs();
+  const active = remaining !== null || sleepAtSongEnd;
+  const opts = [5, 10, 15, 30, 45, 60]
+    .map((m) => `<button class="btn btn-soft sleep-opt" data-action="sleep-set" data-minutes="${m}">${m} menit</button>`)
+    .join("");
+  openModal(`
+    <h3>${icon("moon", 20)} Sleep timer</h3>
+    <p class="muted">${active
+      ? sleepAtSongEnd ? "Aktif: dijeda di akhir lagu ini." : `Aktif: sisa ${fmtCountdown(remaining ?? 0)}.`
+      : `Musik dijeda otomatis, volume memudar ${state.settings.sleepFadeSeconds} detik di akhir.`}</p>
+    <div class="sleep-grid">${opts}
+      <button class="btn btn-soft sleep-opt" data-action="sleep-set" data-minutes="song-end">Akhir lagu ini</button>
+    </div>
+    <div class="modal-actions">
+      ${active ? `<button class="btn btn-soft danger" data-action="sleep-cancel">Batalkan timer</button>` : ""}
+      <button class="btn btn-ghost" data-action="modal-close">Tutup</button>
+    </div>`);
+}
+
+
+// --- Animasi mulus ala Apple (0.2.0): CSS + WAAPI vanilla, hanya
+// transform/opacity, hormati prefers-reduced-motion & mode hemat. ---
+
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+function motionOk(): boolean {
+  return !reducedMotion.matches && !document.hidden;
+}
+let pendingViewAnim: "forward" | "back" | "fade" | null = null;
+const VIEW_ORDER: View[] = ["home", "search", "playlists", "downloads", "stats", "settings"];
+
+function popEl(el: Element | null, scale = 1.35): void {
+  if (!el || !motionOk()) return;
+  el.animate(
+    [{ transform: "scale(0.6)" }, { transform: `scale(${scale})`, offset: 0.55 }, { transform: "scale(1)" }],
+    { duration: 380, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" },
+  );
+}
+
+// FLIP shared-element: kloning artwork dari rect asal meluncur ke elemen
+// tujuan (mini-player <-> overlay lirik), lalu elemen asli tampil.
+function flipArtwork(fromRect: DOMRect | null, src: string | null, toEl: Element | null): void {
+  if (!fromRect || !src || !toEl || !motionOk()) return;
+  const toRect = toEl.getBoundingClientRect();
+  if (toRect.width === 0) return;
+  const clone = document.createElement("img");
+  clone.src = src;
+  clone.className = "flip-clone";
+  clone.style.left = `${fromRect.left}px`;
+  clone.style.top = `${fromRect.top}px`;
+  clone.style.width = `${fromRect.width}px`;
+  clone.style.height = `${fromRect.height}px`;
+  document.body.appendChild(clone);
+  (toEl as HTMLElement).style.opacity = "0";
+  const dx = toRect.left - fromRect.left;
+  const dy = toRect.top - fromRect.top;
+  const sx = toRect.width / fromRect.width;
+  const sy = toRect.height / fromRect.height;
+  const anim = clone.animate(
+    [
+      { transform: "translate(0,0) scale(1,1)", borderRadius: "10px" },
+      { transform: `translate(${dx}px,${dy}px) scale(${sx},${sy})`, borderRadius: "11px" },
+    ],
+    { duration: 460, easing: "cubic-bezier(0.32, 0.72, 0.24, 1)" },
+  );
+  anim.onfinish = () => {
+    clone.remove();
+    (toEl as HTMLElement).style.opacity = "";
+  };
+}
+
+// Warna dominan artwork (canvas kecil) untuk gradasi player bar.
+let artColorFor: string | null = null;
+async function applyArtworkColor(song: Song | null): Promise<void> {
+  const bar = $("#player-bar");
+  if (!bar) return;
+  if (!song?.thumbnailUrl) {
+    bar.style.removeProperty("--art-glow");
+    artColorFor = null;
+    return;
+  }
+  if (artColorFor === song.videoId) return;
+  artColorFor = song.videoId;
+  const img = await loadImage(song.thumbnailUrl, 2000);
+  if (!img || artColorFor !== song.videoId) return;
+  try {
+    const c = document.createElement("canvas");
+    c.width = 24; c.height = 24;
+    const cx = c.getContext("2d", { willReadFrequently: true })!;
+    cx.drawImage(img, 0, 0, 24, 24);
+    const px = cx.getImageData(0, 0, 24, 24).data;
+    let r = 0, g = 0, b = 0, w = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const sat = Math.max(px[i], px[i + 1], px[i + 2]) - Math.min(px[i], px[i + 1], px[i + 2]);
+      const weight = 1 + sat / 40; // utamakan piksel berwarna
+      r += px[i] * weight; g += px[i + 1] * weight; b += px[i + 2] * weight; w += weight;
+    }
+    bar.style.setProperty("--art-glow", `rgba(${Math.round(r / w)},${Math.round(g / w)},${Math.round(b / w)},0.34)`);
+  } catch {
+    /* CORS/gagal: gradasi brand tetap dipakai */
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,7 +1259,7 @@ function songRow(song: Song, opts: RowOpts): string {
   </div>`;
 }
 
-function songCard(song: Song, list: string, index: number, sub: string): string {
+function songCard(song: Song, list: string, index: number, sub: string, reason = ""): string {
   const isCurrent = currentSong()?.videoId === song.videoId;
   return `<div class="song-card ${isCurrent ? "current" : ""}" data-row-for="${esc(song.videoId)}">
     <button class="card-art" data-action="play-song" data-list="${list}" data-i="${index}" title="Putar ${esc(song.title)}">
@@ -1016,6 +1268,7 @@ function songCard(song: Song, list: string, index: number, sub: string): string 
     </button>
     <div class="card-title" title="${esc(song.title)}">${esc(song.title)}</div>
     <div class="card-sub muted" title="${esc(song.artist)}">${esc(sub)}</div>
+    ${reason ? `<div class="card-reason" title="${esc(reason)}">${esc(reason)}</div>` : ""}
   </div>`;
 }
 
@@ -1071,6 +1324,8 @@ function renderPlayerBar(): void {
       </div>
     </div>
     <div class="player-right">
+      <span id="sleep-chip" class="sleep-chip hidden"></span>
+      <button class="icon-btn toggle" id="btn-sleep" data-action="sleep-open" title="Sleep timer">${icon("moon", 20)}</button>
       <button class="icon-btn" data-action="open-lyrics" title="Lirik">${icon("lyrics", 20)}</button>
       <button class="icon-btn toggle" id="btn-queue" data-action="toggle-queue" title="Antrean">${icon("queue", 20)}</button>
       <button class="icon-btn" id="btn-mute" data-action="mute" title="Suara">${icon("volume", 20)}</button>
@@ -1089,6 +1344,7 @@ function renderPlayerBar(): void {
     volume = Number(vol.value) / 100;
     vol.style.setProperty("--fill", `${vol.value}%`);
     muted = volume === 0;
+    sleepFading = false;
     audio.volume = volume;
     audio.muted = muted;
     updatePlayerBar();
@@ -1107,12 +1363,27 @@ function updatePlayerBar(): void {
   if (!art || !title || !artist || !playBtn) return;
 
   if ((song?.videoId ?? null) !== lastPlayerSongId) {
+    const prevArt = art.querySelector(".player-thumb");
     lastPlayerSongId = song?.videoId ?? null;
-    art.innerHTML = song ? thumb(song, "player-thumb") : `<div class="player-thumb thumb-fallback">${icon("music", 22)}</div>`;
+    art.innerHTML = song ? thumb(song, "player-thumb art-in") : `<div class="player-thumb thumb-fallback">${icon("music", 22)}</div>`;
+    if (prevArt && motionOk()) {
+      const ghost = prevArt.cloneNode(true) as HTMLElement;
+      ghost.classList.add("art-ghost");
+      art.appendChild(ghost);
+      ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 420, easing: "ease-out" })
+        .onfinish = () => ghost.remove();
+    }
     title.textContent = song ? song.title : "Belum ada lagu";
     title.title = song?.title ?? "";
     artist.textContent = song ? song.artist : "Pilih lagu untuk mulai mendengar";
+    if (motionOk()) {
+      title.animate(
+        [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }],
+        { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
     updateMediaSession(song);
+    void applyArtworkColor(song);
   }
   if (likeBtn) {
     likeBtn.disabled = !song;
@@ -1121,9 +1392,15 @@ function updatePlayerBar(): void {
     likeBtn.classList.toggle("liked", liked);
     likeBtn.innerHTML = icon(liked ? "heartFill" : "heart", 20);
   }
-  playBtn.innerHTML = isLoadingTrack
-    ? '<span class="spinner"></span>'
-    : icon(isPlaying ? "pause" : "play", 24);
+  const playIconName = isLoadingTrack ? "loading" : isPlaying ? "pause" : "play";
+  if (playBtn.dataset.icon !== playIconName) {
+    const first = !playBtn.dataset.icon;
+    playBtn.dataset.icon = playIconName;
+    playBtn.innerHTML = isLoadingTrack
+      ? '<span class="spinner"></span>'
+      : icon(isPlaying ? "pause" : "play", 24);
+    if (!first) popEl(playBtn.querySelector("svg"), 1.18);
+  }
   playBtn.title = isPlaying ? "Jeda" : "Putar";
 
   const shuffleBtn = $("#btn-shuffle");
@@ -1141,6 +1418,7 @@ function updatePlayerBar(): void {
   const muteBtn = $("#btn-mute");
   if (muteBtn) muteBtn.innerHTML = icon(muted || volume === 0 ? "mute" : "volume", 20);
   updateProgress();
+  updateSleepUi();
 }
 
 function updateProgress(fromSeek = false): void {
@@ -1225,25 +1503,164 @@ function greeting(): string {
   return "Selamat malam, Bos";
 }
 
-async function loadRecommendations(): Promise<void> {
-  const last = state.history[0]?.song;
-  if (!last) {
-    recoFor = null;
-    recoSongs = [];
-    return;
+// --- Mix Harian: cermin persis DailyMix.kt Android 0.8.0 ---
+// Konstanta/formula sama; probe scripts/probe-daily-mix.py memirror
+// logika yang sama. Ubah di sini, ubah juga di Android + probe.
+
+const MIX_SEED_COUNT = 5;
+const MIX_MAX_SONGS = 28;
+const MIX_POOL_SIZE = 30;
+
+interface MixSeedCandidate {
+  song: Song;
+  weight: number;
+  liked: boolean;
+  playCount: number;
+  lastPlayedAt: number;
+}
+
+function mixDateKey(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+function mixArtistKey(artist: string, videoId: string): string {
+  const key = artist.split(",")[0].trim().toLowerCase();
+  return key || `id:${videoId}`;
+}
+
+function mixSeedCandidates(history: HistoryEntry[], likedSongs: Song[]): MixSeedCandidate[] {
+  const likedIds = new Set(likedSongs.map((s) => s.videoId));
+  const byId = new Map<string, MixSeedCandidate>();
+  history.forEach((entry, rank) => {
+    const song = entry.song;
+    if (!song.videoId) return;
+    const recentBonus = Math.max(0, 3.5 - rank * 0.35);
+    const weight =
+      1.0 + (likedIds.has(song.videoId) ? 6.0 : 0) +
+      Math.min(entry.playCount, 20) * 0.8 + recentBonus;
+    byId.set(song.videoId, {
+      song, weight, liked: likedIds.has(song.videoId),
+      playCount: entry.playCount, lastPlayedAt: entry.lastPlayedAt,
+    });
+  });
+  for (const song of likedSongs) {
+    if (!song.videoId || byId.has(song.videoId)) continue;
+    byId.set(song.videoId, { song, weight: 7.0, liked: true, playCount: 0, lastPlayedAt: 0 });
   }
-  if (recoFor === last.videoId) return;
-  recoFor = last.videoId;
-  recoLoading = true;
-  recoError = "";
+  return [...byId.values()].sort(
+    (a, b) => b.weight - a.weight || b.lastPlayedAt - a.lastPlayedAt ||
+      a.song.videoId.localeCompare(b.song.videoId),
+  );
+}
+
+// LCG 64-bit + FNV-1a tanggal, sama persis Android (BigInt supaya eksak).
+function mixRng(seed: bigint): () => number {
+  let st = seed === 0n ? 0x2545f4914f6cdd1dn : BigInt.asUintN(64, seed);
+  return () => {
+    st = BigInt.asUintN(64, st * 6364136223846793005n + 1442695040888963407n);
+    return Number(st >> 11n) / 9007199254740992;
+  };
+}
+
+function mixDateSeed(dateKey: string): bigint {
+  let hash = 14695981039346656037n; // FNV-1a 64 offset basis
+  for (const ch of dateKey) {
+    hash ^= BigInt(ch.codePointAt(0) ?? 0);
+    hash = BigInt.asUintN(64, hash * 1099511628211n);
+  }
+  return hash;
+}
+
+function pickMixSeeds(candidates: MixSeedCandidate[], rngSeed: bigint): MixSeedCandidate[] {
+  const pool = candidates.slice(0, MIX_POOL_SIZE);
+  const rng = mixRng(rngSeed);
+  const picked: MixSeedCandidate[] = [];
+  const usedArtists = new Set<string>();
+  while (picked.length < MIX_SEED_COUNT && pool.length > 0) {
+    const distinct = pool.filter((c) => !usedArtists.has(mixArtistKey(c.song.artist, c.song.videoId)));
+    const choices = distinct.length > 0 ? distinct : pool;
+    let chosen = choices[0];
+    if (choices.length > 1) {
+      const total = choices.reduce((n, c) => n + c.weight, 0);
+      let roll = rng() * total;
+      chosen = choices[choices.length - 1];
+      for (const c of choices) {
+        roll -= c.weight;
+        if (roll < 0) { chosen = c; break; }
+      }
+    }
+    picked.push(chosen);
+    usedArtists.add(mixArtistKey(chosen.song.artist, chosen.song.videoId));
+    pool.splice(pool.indexOf(chosen), 1);
+  }
+  return picked;
+}
+
+function mixReason(seed: MixSeedCandidate): string {
+  const who = seed.song.artist.split(",")[0].trim() || seed.song.title.trim() || "lagu favorit Bos";
+  if (seed.liked) return `karena Bos suka ${who}`;
+  if (seed.playCount >= 3) return `karena Bos sering putar ${who}`;
+  return `karena Bos dengar ${who}`;
+}
+
+function blendDailyMix(
+  seeds: MixSeedCandidate[], relatedBySeed: Song[][], knownIds: Set<string>,
+): DailyMixEntry[] {
+  const seedIds = new Set(seeds.map((s) => s.song.videoId));
+  const out: DailyMixEntry[] = [];
+  const seen = new Set<string>();
+  const pass = (allowKnown: boolean) => {
+    const maxLen = Math.max(0, ...relatedBySeed.map((l) => l.length));
+    for (let i = 0; i < maxLen; i++) {
+      for (let sIdx = 0; sIdx < seeds.length; sIdx++) {
+        if (out.length >= MIX_MAX_SONGS) return;
+        const song = relatedBySeed[sIdx]?.[i];
+        if (!song || !song.videoId) continue;
+        if (seedIds.has(song.videoId) || seen.has(song.videoId)) continue;
+        if (!allowKnown && knownIds.has(song.videoId)) continue;
+        seen.add(song.videoId);
+        out.push({ song, reason: mixReason(seeds[sIdx]) });
+      }
+    }
+  };
+  pass(false);
+  if (out.length < MIX_MAX_SONGS / 2) pass(true);
+  return out;
+}
+
+async function generateDailyMix(force: boolean): Promise<void> {
+  const today = mixDateKey();
+  if (!force && state.dailyMix?.date === today) return;
+  if (!force && mixAttemptedFor === today) return;
+  const candidates = mixSeedCandidates(state.history, likedPlaylist().songs);
+  if (candidates.length === 0) return;
+  mixAttemptedFor = today;
+  mixLoading = true;
+  mixError = "";
+  if (view === "home") renderContent();
   try {
-    const related = await api.relatedSongs(last.videoId);
-    if (recoFor !== last.videoId) return;
-    recoSongs = related.filter((s) => s.videoId !== last.videoId).slice(0, 12);
+    const seedBase = force ? BigInt(Date.now()) : mixDateSeed(today);
+    const seeds = pickMixSeeds(candidates, seedBase);
+    const relatedBySeed = await Promise.all(
+      seeds.map((seed) => api.relatedSongs(seed.song.videoId).catch(() => [] as Song[])),
+    );
+    if (relatedBySeed.every((l) => l.length === 0)) {
+      throw new Error("lagu terkait tidak tersedia (offline?)");
+    }
+    const known = new Set<string>([
+      ...state.history.map((e) => e.song.videoId),
+      ...state.playlists.flatMap((pl) => pl.songs.map((s) => s.videoId)),
+    ]);
+    const entries = blendDailyMix(seeds, relatedBySeed, known);
+    if (entries.length === 0) throw new Error("mix kosong");
+    state.dailyMix = { date: today, generatedAt: Date.now(), entries };
+    persist(true);
   } catch (e) {
-    if (recoFor === last.videoId) recoError = errMsg(e);
+    // Offline/gagal: cache terakhir tetap tampil, tidak dikosongkan.
+    mixError = errMsg(e);
   } finally {
-    recoLoading = false;
+    mixLoading = false;
     if (view === "home") renderContent();
   }
 }
@@ -1256,7 +1673,7 @@ function homeView(): string {
     .slice(0, 12);
   lists["home-recent"] = recent.map((e) => e.song);
   lists["home-frequent"] = frequent.map((e) => e.song);
-  lists["home-reco"] = recoSongs;
+  lists["home-reco"] = (state.dailyMix?.entries ?? []).map((e) => e.song);
 
   const totalDownloadBytes = downloads.reduce((n, d) => n + d.sizeBytes, 0);
   const userPlaylists = state.playlists.filter((p) => !p.liked);
@@ -1267,7 +1684,7 @@ function homeView(): string {
       <p class="muted">Mau dengar apa hari ini?</p>
     </header>`;
 
-  if (state.history.length === 0) {
+  if (state.history.length === 0 && likedPlaylist().songs.length === 0) {
     html += `<section class="hero-card">
       <img src="/logo.svg" alt="" class="hero-logo" />
       <div>
@@ -1277,7 +1694,7 @@ function homeView(): string {
       </div>
     </section>`;
   } else {
-    html += `<section>
+    if (recent.length > 0) html += `<section>
       <div class="section-head"><h2>Terakhir diputar</h2></div>
       <div class="card-row">${recent.map((e, i) => songCard(e.song, "home-recent", i, e.song.artist)).join("")}</div>
     </section>`;
@@ -1287,18 +1704,24 @@ function homeView(): string {
         <div class="card-row">${frequent.map((e, i) => songCard(e.song, "home-frequent", i, `${e.song.artist} · ${e.playCount}×`)).join("")}</div>
       </section>`;
     }
+    const mix = state.dailyMix;
+    const mixFresh = mix?.date === mixDateKey();
     html += `<section>
-      <div class="section-head"><h2>Rekomendasi untukmu</h2><span class="muted small">terkait “${esc(state.history[0].song.title)}”</span></div>
+      <div class="section-head"><h2>Mix Harian Untuk Bos</h2>
+        <span class="muted small">${mix ? (mixFresh ? "diperbarui besok" : "mix terakhir — memperbarui…") : "dari lagu disukai & sering diputar"}</span>
+        <button class="btn btn-ghost small section-refresh" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="Buat mix baru sekarang">${icon("refresh", 15)} Refresh</button>
+      </div>
       ${
-        recoLoading
-          ? `<p class="muted loading-line"><span class="spinner"></span> Mengambil lagu terkait…</p>`
-          : recoError
-            ? `<p class="error-line">${icon("alert", 16)} Gagal mengambil rekomendasi: ${esc(recoError)} <button class="btn btn-ghost small" data-action="reco-retry">Coba lagi</button></p>`
-            : recoSongs.length === 0
-              ? `<p class="muted">Belum ada rekomendasi untuk lagu terakhir.</p>`
-              : `<div class="card-row">${recoSongs.map((s, i) => songCard(s, "home-reco", i, s.artist)).join("")}</div>`
+        mixLoading && !mix
+          ? `<div class="skeleton-row">${"<div class=\"skeleton-card\"><div class=\"skeleton-art shimmer\"></div><div class=\"skeleton-line shimmer\"></div><div class=\"skeleton-line short shimmer\"></div></div>".repeat(6)}</div>`
+          : mix && mix.entries.length > 0
+            ? `${mixError ? `<p class="muted small">Mix baru gagal diambil (${esc(mixError)}) — menampilkan mix terakhir.</p>` : ""}
+               <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, e.reason)).join("")}</div>`
+            : mixError
+              ? `<p class="error-line">${icon("alert", 16)} Mix Harian gagal dibuat: ${esc(mixError)} <button class="btn btn-ghost small" data-action="mix-refresh">Coba lagi</button></p>`
+              : `<p class="muted">Mix Harian sedang disiapkan…</p>`
       }
-    </section>`;
+    </section>`
   }
 
   html += `<section>
@@ -1351,7 +1774,7 @@ function searchResultsHtml(): string {
     return `<p class="error-line">${icon("alert", 16)} Pencarian gagal: ${esc(searchError)}</p>`;
   }
   if (searchLoading && searchResults.length === 0) {
-    return `<p class="muted loading-line"><span class="spinner"></span> Mencari “${esc(searchQuery)}”…</p>`;
+    return `<div class="skeleton-list" aria-label="Mencari ${esc(searchQuery)}">${'<div class="skeleton-row-item"><div class="skeleton-thumb shimmer"></div><div class="skeleton-lines"><div class="skeleton-line shimmer"></div><div class="skeleton-line short shimmer"></div></div></div>'.repeat(6)}</div>`;
   }
   if (!searchQuery.trim()) {
     return emptyState("search", "Mau dengar apa?", "Ketik judul lagu atau nama artis di atas. Hasil muncul otomatis.");
@@ -1583,7 +2006,13 @@ function statsView(): string {
   }
 
   return `<div class="page">
-    <header class="page-head"><h1>Statistik</h1><p class="muted">Dari riwayat putar di perangkat ini (maks ${MAX_HISTORY} lagu terakhir).</p></header>
+    <header class="page-head row-head">
+      <div><h1>Statistik</h1><p class="muted">Dari riwayat putar di perangkat ini (maks ${MAX_HISTORY} lagu terakhir).</p></div>
+      <div class="head-actions">
+        <button class="btn btn-primary" data-action="recap-download">${icon("image", 16)} Unduh recap PNG</button>
+        <button class="btn btn-soft" data-action="recap-copy">${icon("copy", 16)} Salin recap</button>
+      </div>
+    </header>
     <div class="summary-grid">
       <div class="summary-card static"><span class="summary-icon">${icon("clock", 24)}</span>
         <span class="summary-main"><span class="summary-title">${totalMinutes.toLocaleString("id-ID")} menit</span>
@@ -1639,6 +2068,206 @@ function statsView(): string {
   </div>`;
 }
 
+
+// ---------------------------------------------------------------------------
+// Recap Wrapped (0.2.0): kartu 1080x1350, desain sama dengan Android
+// renderStatsCardBitmap (StatsScreen.kt). Digambar di canvas, bisa
+// diunduh PNG / disalin ke clipboard untuk dibagikan ke sosmed.
+// ---------------------------------------------------------------------------
+
+interface RecapData {
+  periodLabel: string;
+  totalMinutes: number;
+  totalPlays: number;
+  topSong: { song: Song; plays: number } | null;
+  topArtist: { artist: string; plays: number } | null;
+  favoriteHour: number | null;
+}
+
+function recapData(): RecapData {
+  const totalPlays = state.history.reduce((n, e) => n + e.playCount, 0);
+  const totalMinutes = Math.round(
+    state.history.reduce((n, e) => n + e.playCount * e.song.durationSeconds, 0) / 60,
+  );
+  const top = [...state.history].sort(
+    (a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt,
+  )[0];
+  const artistPlays = new Map<string, number>();
+  for (const e of state.history) {
+    artistPlays.set(e.song.artist, (artistPlays.get(e.song.artist) ?? 0) + e.playCount);
+  }
+  const topArtistEntry = [...artistPlays.entries()].sort((a, b) => b[1] - a[1])[0];
+  const hours = new Array<number>(24).fill(0);
+  for (const e of state.history) for (const ts of e.plays) hours[new Date(ts).getHours()] += 1;
+  const fav = Math.max(...hours);
+  return {
+    periodLabel: "Sepanjang waktu",
+    totalMinutes,
+    totalPlays,
+    topSong: top ? { song: top.song, plays: top.playCount } : null,
+    topArtist: topArtistEntry ? { artist: topArtistEntry[0], plays: topArtistEntry[1] } : null,
+    favoriteHour: fav > 0 ? hours.indexOf(fav) : null,
+  };
+}
+
+function loadImage(url: string, timeoutMs = 2500): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const timer = window.setTimeout(() => resolve(null), timeoutMs);
+    img.onload = () => { window.clearTimeout(timer); resolve(img); };
+    img.onerror = () => { window.clearTimeout(timer); resolve(null); };
+    img.src = url;
+  });
+}
+
+async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
+  const W = 1080, H = 1350, M = 72, CW = W - M * 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
+  const cyan = "#22d3ee", teal = "#2dd4bf", mint = "#5eead4", green = "#9be15d";
+  const white = "#f2f7f3", muted = "#a9c6bc";
+  const font = (size: number, bold = false) =>
+    `${bold ? "700" : "400"} ${size}px "Segoe UI", system-ui, -apple-system, Arial, sans-serif`;
+  const rr = (x: number, y: number, w: number, h: number, r: number) => {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  };
+  const ellipsize = (text: string, maxW: number): string => {
+    const clean = text.trim() || "—";
+    if (ctx.measureText(clean).width <= maxW) return clean;
+    let cut = clean;
+    while (cut && ctx.measureText(`${cut}…`).width > maxW) cut = cut.slice(0, -1).trimEnd();
+    return cut ? `${cut}…` : "…";
+  };
+  const card = (x: number, y: number, w: number, h: number) => {
+    rr(x, y, w, h, 36);
+    ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.16)"; ctx.lineWidth = 2; ctx.stroke();
+  };
+  const label = (text: string, x: number, y: number, size = 34) => {
+    ctx.font = font(size, true); ctx.fillStyle = cyan;
+    try { (ctx as unknown as { letterSpacing: string }).letterSpacing = "6px"; } catch { /* lama */ }
+    ctx.fillText(text, x, y);
+    try { (ctx as unknown as { letterSpacing: string }).letterSpacing = "0px"; } catch { /* lama */ }
+  };
+
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, "#101834"); bg.addColorStop(0.55, "#0a2430"); bg.addColorStop(1, "#06302c");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const glow = (cx: number, cy: number, r: number, color: string, alpha: number) => {
+    ctx.globalAlpha = alpha; ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+  };
+  glow(990, 40, 280, cyan, 0.10); glow(-40, 1280, 340, teal, 0.09); glow(1040, 900, 200, green, 0.06);
+
+  // Logo (geometri sama ikon aplikasi).
+  const logo = await loadImage("/logo.svg", 1500);
+  if (logo) { rr(M, 72, 104, 104, 23); ctx.save(); ctx.clip(); ctx.drawImage(logo, M, 72, 104, 104); ctx.restore(); }
+  ctx.font = font(58, true); ctx.fillStyle = white;
+  ctx.fillText("WaveList", 204, 138);
+  ctx.font = font(37); ctx.fillStyle = muted;
+  ctx.fillText(`Recap dengar · ${data.periodLabel}`, 204, 192);
+
+  label("TOTAL DENGAR", M, 302);
+  const minutesText = data.totalMinutes.toLocaleString("id-ID");
+  let minutesSize = 190;
+  ctx.font = font(minutesSize, true);
+  while (minutesSize > 72 && ctx.measureText(minutesText).width > CW) {
+    minutesSize -= 10; ctx.font = font(minutesSize, true);
+  }
+  ctx.fillStyle = white; ctx.fillText(minutesText, M, 452);
+  ctx.font = font(42); ctx.fillStyle = muted;
+  ctx.fillText(`menit dengar · ${data.totalPlays} putaran tercatat`, M, 512);
+
+  label("LAGU TERATAS", M, 596);
+  card(M, 624, CW, 240);
+  const artX = M + 28, artY = 654, artS = 180;
+  const artwork = data.topSong?.song.thumbnailUrl
+    ? await loadImage(data.topSong.song.thumbnailUrl) : null;
+  if (artwork) {
+    ctx.save(); rr(artX, artY, artS, artS, 28); ctx.clip();
+    const side = Math.min(artwork.width, artwork.height);
+    ctx.drawImage(artwork, (artwork.width - side) / 2, (artwork.height - side) / 2, side, side, artX, artY, artS, artS);
+    ctx.restore();
+  } else {
+    const g = ctx.createLinearGradient(artX, artY, artX + artS, artY + artS);
+    g.addColorStop(0, cyan); g.addColorStop(1, green);
+    rr(artX, artY, artS, artS, 28); ctx.fillStyle = g; ctx.fill();
+    const initial = (data.topSong?.song.title.trim()[0] ?? "♪").toUpperCase();
+    ctx.font = font(84, true); ctx.fillStyle = "#08201c";
+    ctx.fillText(initial, artX + (artS - ctx.measureText(initial).width) / 2, artY + artS / 2 + 30);
+  }
+  const textX = artX + artS + 32, textW = W - M - 28 - textX;
+  ctx.font = font(48, true); ctx.fillStyle = white;
+  ctx.fillText(ellipsize(data.topSong?.song.title ?? "Belum ada lagu teratas", textW), textX, 716);
+  ctx.font = font(40); ctx.fillStyle = muted;
+  ctx.fillText(ellipsize(data.topSong?.song.artist ?? "", textW), textX, 770);
+  if (data.topSong) {
+    ctx.font = font(36, true); ctx.fillStyle = green;
+    ctx.fillText(`${data.topSong.plays}× diputar`, textX, 822);
+  }
+
+  const halfW = (CW - 24) / 2, rightX = M + halfW + 24;
+  card(M, 916, halfW, 190); card(rightX, 916, halfW, 190);
+  label("ARTIS TERATAS", M + 28, 968, 30);
+  ctx.font = font(52, true); ctx.fillStyle = white;
+  ctx.fillText(ellipsize(data.topArtist?.artist ?? "—", halfW - 56), M + 28, 1034);
+  ctx.font = font(34); ctx.fillStyle = muted;
+  ctx.fillText(data.topArtist ? `${data.topArtist.plays}× diputar` : "belum ada data", M + 28, 1080);
+  label("JAM FAVORIT", rightX + 28, 968, 30);
+  ctx.font = font(52, true); ctx.fillStyle = white;
+  ctx.fillText(data.favoriteHour !== null ? `${String(data.favoriteHour).padStart(2, "0")}.00` : "—", rightX + 28, 1034);
+  ctx.font = font(34); ctx.fillStyle = muted;
+  ctx.fillText(ellipsize(data.favoriteHour !== null ? "paling sering dengar" : "belum ada data", halfW - 56), rightX + 28, 1080);
+
+  const heights = [26,44,62,38,74,52,30,66,88,48,34,70,56,92,42,28,64,80,50,36,72,58,40,84,46,30,68,54,90,44,32,62,76,48,36,58];
+  const colors = [cyan, teal, mint, green];
+  const barW = 14, gap = (CW - heights.length * barW) / (heights.length - 1);
+  heights.forEach((h, i) => {
+    ctx.globalAlpha = 0.43; ctx.fillStyle = colors[i % colors.length];
+    rr(M + i * (barW + gap), 1218 - h, barW, h, barW / 2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+  ctx.font = font(34, true); ctx.fillStyle = white;
+  ctx.fillText("WaveList · dengarkan musikmu", M, 1296);
+  ctx.font = font(26); ctx.fillStyle = muted;
+  const note = "dari riwayat di perangkat ini";
+  ctx.fillText(note, W - M - ctx.measureText(note).width, 1296);
+  return canvas;
+}
+
+function recapBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("render PNG gagal"))), "image/png"));
+}
+
+async function downloadRecap(): Promise<void> {
+  try {
+    const canvas = await renderRecapCanvas(recapData());
+    const blob = await recapBlob(canvas);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "wavelist-recap.png"; a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast("Recap PNG diunduh — siap dibagikan ke sosmed.", "success");
+  } catch (e) {
+    toast(`Buat recap gagal: ${errMsg(e)}`, "error");
+  }
+}
+
+async function copyRecap(): Promise<void> {
+  try {
+    const canvas = await renderRecapCanvas(recapData());
+    const blob = await recapBlob(canvas);
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    toast("Recap disalin — tempel di chat/sosmed favoritmu.", "success");
+  } catch (e) {
+    toast(`Salin recap gagal (${errMsg(e)}). Coba tombol Unduh recap PNG.`, "error");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // View: Pengaturan
 // ---------------------------------------------------------------------------
@@ -1691,6 +2320,31 @@ function settingsView(): string {
         <select id="setting-download-quality" class="select">${qualityOptions(state.settings.downloadQuality, true)}</select>
         <span class="muted small">Untuk unduhan baru; lagu yang sudah terunduh tidak diubah.</span>
       </label>
+    </section>
+
+    <section class="settings-card">
+      <h2>Sleep timer</h2>
+      <p class="muted">Jeda musik otomatis dari tombol bulan di player bar. Di akhir, volume memudar halus lalu berhenti.</p>
+      <label class="field">
+        <span>Durasi fade</span>
+        <select id="setting-sleep-fade" class="select">
+          ${[5, 10, 20].map((v) => `<option value="${v}" ${state.settings.sleepFadeSeconds === v ? "selected" : ""}>${v} detik</option>`).join("")}
+        </select>
+        <span class="muted small">Berlaku untuk sleep timer berikutnya.</span>
+      </label>
+      <div class="head-actions">
+        <button class="btn btn-soft" data-action="sleep-open">${icon("moon", 16)} Atur sleep timer</button>
+      </div>
+    </section>
+
+    <section class="settings-card">
+      <h2>Bagikan aplikasi</h2>
+      <p class="muted">Kirim WaveList ke teman: salin link rilisnya atau buka halaman rilis untuk memilih installer Windows/Linux/Android. Di Android, WaveList juga bisa dibagikan langsung sebagai APK lewat Quick Share.</p>
+      <div class="head-actions">
+        <button class="btn btn-primary" data-action="share-copy-link">${icon("copy", 16)} Salin link rilis</button>
+        <button class="btn btn-soft" data-action="share-open-release">${icon("globe", 16)} Buka halaman rilis</button>
+      </div>
+      <p class="muted small share-url">${RELEASES_URL}</p>
     </section>
 
     <section class="settings-card">
@@ -2189,8 +2843,11 @@ async function openLyrics(): Promise<void> {
     toast("Putar lagu dulu untuk melihat liriknya.", "info");
     return;
   }
+  const fromRect = $("#player-art .player-thumb")?.getBoundingClientRect() ?? null;
+  const wasOpen = lyricsOpen;
   lyricsOpen = true;
   renderLyricsOverlay();
+  if (!wasOpen) flipArtwork(fromRect, song.thumbnailUrl, $(".lyrics-thumb"));
   if (lyricsFor !== song.videoId) {
     lyricsFor = song.videoId;
     lyricsData = null;
@@ -2221,9 +2878,20 @@ async function openLyrics(): Promise<void> {
 }
 
 function closeLyrics(): void {
+  if (!lyricsOpen) return;
   lyricsOpen = false;
   const overlay = $("#lyrics-overlay");
-  if (overlay) {
+  const song = currentSong();
+  const fromRect = $(".lyrics-thumb")?.getBoundingClientRect() ?? null;
+  if (overlay && motionOk()) {
+    overlay.classList.add("lyrics-closing");
+    window.setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("lyrics-closing");
+      overlay.innerHTML = "";
+    }, 300);
+    flipArtwork(fromRect, song?.thumbnailUrl ?? null, $("#player-art .player-thumb"));
+  } else if (overlay) {
     overlay.classList.add("hidden");
     overlay.innerHTML = "";
   }
@@ -2442,7 +3110,7 @@ function renderContent(): void {
   switch (view) {
     case "home":
       content.innerHTML = homeView();
-      void loadRecommendations();
+      void generateDailyMix(false);
       if (!downloadsAttempted) void refreshDownloads(false).then(() => {
         if (view === "home") renderContent();
       });
@@ -2487,6 +3155,14 @@ function renderContent(): void {
           "success",
         );
       });
+      $<HTMLSelectElement>("#setting-sleep-fade")?.addEventListener("change", (e) => {
+        const v = Number((e.target as HTMLSelectElement).value);
+        if ([5, 10, 20].includes(v)) {
+          state.settings.sleepFadeSeconds = v;
+          persist();
+          toast(`Fade sleep timer: ${v} detik.`, "success");
+        }
+      });
       linkInput?.addEventListener("keydown", (e) => {
         if (e.key === "Enter") void startPlaylistImport(linkInput.value);
       });
@@ -2495,6 +3171,11 @@ function renderContent(): void {
   }
   content.scrollTop = scrollTop;
   refreshPlayingRows();
+  if (pendingViewAnim && motionOk()) {
+    const page = content.querySelector(".page");
+    page?.classList.add(`view-enter-${pendingViewAnim}`);
+  }
+  pendingViewAnim = null;
 }
 
 function renderAll(): void {
@@ -2506,6 +3187,9 @@ function renderAll(): void {
 }
 
 function navigate(next: View): void {
+  if (next !== view) {
+    pendingViewAnim = VIEW_ORDER.indexOf(next) >= VIEW_ORDER.indexOf(view) ? "forward" : "back";
+  }
   view = next;
   if (next !== "playlists") openPlaylistId = null;
   renderNav();
@@ -2541,7 +3225,7 @@ function findSongAnywhere(videoId: string): Song | null {
 const LIST_LABEL: Record<string, string> = {
   "home-recent": "Terakhir diputar",
   "home-frequent": "Sering diputar",
-  "home-reco": "Rekomendasi",
+  "home-reco": "Mix Harian",
   search: "Hasil pencarian",
   playlist: "Playlist",
   downloads: "Unduhan",
@@ -2655,6 +3339,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       });
       break;
     case "open-playlist":
+      pendingViewAnim = "forward";
       openPlaylistId = el.dataset.playlist ?? null;
       view = "playlists";
       renderNav();
@@ -2662,6 +3347,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       $("#content")?.scrollTo({ top: 0 });
       break;
     case "close-playlist":
+      pendingViewAnim = "back";
       openPlaylistId = null;
       renderContent();
       break;
@@ -2817,11 +3503,45 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       renderContent();
       $<HTMLInputElement>("#search-input")?.focus();
       break;
-    case "reco-retry":
-      recoFor = null;
-      recoSongs = [];
-      recoError = "";
-      renderContent();
+    case "mix-refresh":
+      mixAttemptedFor = "";
+      await generateDailyMix(true);
+      break;
+    case "sleep-open":
+      sleepTimerModal();
+      break;
+    case "sleep-set": {
+      const v = el.dataset.minutes ?? "";
+      closeModal();
+      startSleepTimer(v === "song-end" ? "song-end" : Number(v));
+      break;
+    }
+    case "sleep-cancel":
+      closeModal();
+      cancelSleepTimer();
+      break;
+    case "share-copy-link":
+      try {
+        await navigator.clipboard.writeText(
+          `WaveList — pemutar musik ringan Android, Windows & Linux: ${RELEASES_URL}`,
+        );
+        toast("Link rilis disalin — tempel ke chat temanmu.", "success");
+      } catch (e) {
+        toast(`Salin link gagal: ${errMsg(e)}`, "error");
+      }
+      break;
+    case "share-open-release":
+      try {
+        await api.openPath(RELEASES_URL);
+      } catch (e) {
+        toast(`Buka halaman rilis gagal: ${errMsg(e)}`, "error");
+      }
+      break;
+    case "recap-download":
+      await downloadRecap();
+      break;
+    case "recap-copy":
+      await copyRecap();
       break;
     case "check-update":
       updateCheckNote = "Memeriksa…";
@@ -2940,6 +3660,8 @@ function setupVisibilitySaver(): void {
     }
   };
   document.addEventListener("visibilitychange", apply);
+  window.addEventListener("blur", () => document.documentElement.classList.add("doc-blurred"));
+  window.addEventListener("focus", () => document.documentElement.classList.remove("doc-blurred"));
   apply();
 }
 
