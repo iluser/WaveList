@@ -1,0 +1,96 @@
+name: Desktop (Linux + Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "desktop-v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev build-essential libssl-dev file wget
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/desktop-v* ]]; then
+            version="${GITHUB_REF_NAME#desktop-v}"
+          else
+            version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version")"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build Tauri app
+        working-directory: desktop
+        run: npx "@tauri-apps/cli@^2" build
+      - name: Collect installers
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bundle="desktop/src-tauri/target/release/bundle"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            appimage="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+            deb="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
+            test -n "$appimage" && test -n "$deb"
+            cp "$appimage" "dist/WaveList-Desktop-${VERSION}-linux-x64.AppImage"
+            cp "$deb" "dist/WaveList-Desktop-${VERSION}-linux-x64.deb"
+          else
+            setup="$(find "$bundle/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1)"
+            test -n "$setup"
+            cp "$setup" "dist/WaveList-Desktop-${VERSION}-windows-x64-setup.exe"
+          fi
+          ls -lh dist/
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveList-Desktop-${{ steps.version.outputs.version }}-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+      - name: Attach installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "WaveList Desktop v${VERSION}" --notes "WaveList Desktop ${VERSION} for Linux (AppImage/.deb) and Windows (NSIS installer). Builds are unsigned: on Windows, SmartScreen may warn, choose More info then Run anyway. On Linux, make the AppImage executable first: chmod +x WaveList-Desktop-${VERSION}-linux-x64.AppImage"
+          fi
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
