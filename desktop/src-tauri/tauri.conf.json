@@ -17,7 +17,8 @@
   },
   "build": {
     "devUrl": "http://localhost:5173",
-    "frontendDist": "../dist"
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run build"
   },
   "bundle": {
     "active": true,
