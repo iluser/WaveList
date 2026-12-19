@@ -25,8 +25,8 @@ atas gradien indigo tua ke teal — didefinisikan sekali di `assets/logo.svg`
 dan dipakai ulang sebagai ikon adaptif Android (dengan lapisan monokrom untuk
 themed icon) serta di dalam aplikasi.
 
-> **Status:** pengembangan awal — Android `v0.8.0` adalah rilis terbaru;
-> Desktop `v0.2.0` sedang disiapkan.
+> **Status:** pengembangan awal — Android `v0.8.1` adalah rilis terbaru;
+> Desktop `v0.2.1` sedang disiapkan.
 > Android 7.0+ (API 24+), APK terpisah `arm64-v8a` dan `armeabi-v7a` — HP lama
 > seperti Redmi 6A (Android 8.1/9/10, arm64) dan perangkat 32-bit (build
 > armeabi-v7a) bisa memasangnya. Perangkat RAM kecil otomatis mendapat cache
@@ -510,7 +510,7 @@ streaming dengan antrean lagu terkait tanpa akhir, playlist lokal dan lagu
 disukai, serta lirik tersinkron, tetap tanpa perlu akun — ke Linux dan
 Windows. UI berjalan di webview sistem (WebKitGTK di Linux, WebView2 di
 Windows) dan jaringan tinggal di backend Rust, jadi installer-nya tetap kecil
-dibandingkan aplikasi gaya Electron. Sejak `v0.2.0` desktop juga punya Mix
+dibandingkan aplikasi gaya Electron. Sejak `v0.2.1` desktop juga punya Mix
 Harian yang stabil sepanjang hari (seed lagu disukai + sering diputar +
 riwayat, alasan per lagu), kartu recap Wrapped 1080×1350 untuk dibagikan
 (unduh PNG / salin clipboard), sleep timer dengan fade 5/10/20 detik,

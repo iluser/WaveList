@@ -268,6 +268,8 @@ pub struct Upstream {
     pub info: StreamInfo,
     pub total: u64,
     excluded: Vec<String>,
+    /// Sudah pernah resolve segar klien yang sama sesudah 403?
+    fresh_retried: bool,
     /// Upstream mengabaikan Range (balas 200 untuk bytes=0-0): chunk
     /// tidak bisa dipakai, layani satu GET penuh dengan skip.
     range_ignored: bool,
@@ -278,7 +280,7 @@ impl Upstream {
         let mut excluded: Vec<String> = Vec::new();
         let mut last_err = String::new();
         // Maks 3 klien InnerTube (VISIONOS -> ANDROID_VR -> IOS).
-        for _ in 0..3 {
+        for _ in 0..4 {
             let info = wavelist_core::resolve_stream_excluding_many_quality(
                 video_id.to_string(),
                 excluded.join(","),
@@ -293,6 +295,7 @@ impl Upstream {
                         info,
                         total,
                         excluded,
+                        fresh_retried: false,
                         range_ignored,
                     });
                 }
@@ -312,9 +315,12 @@ impl Upstream {
     /// Resolve ulang melewati klien yang baru saja kena 403 di tengah
     /// stream. Total bisa berubah bila formatnya beda; pemanggil tetap
     /// melayani rentang yang sudah dijanjikan ke webview.
-    fn reresolve(&mut self) -> Result<(), String> {
+    fn reresolve(&mut self, exclude_current: bool) -> Result<(), String> {
         wavelist_core::invalidate_stream(self.video_id.clone());
-        self.excluded.push(self.info.client_name.clone());
+        if exclude_current {
+            self.excluded.push(self.info.client_name.clone());
+            self.fresh_retried = false;
+        }
         let info = wavelist_core::resolve_stream_excluding_many_quality(
             self.video_id.clone(),
             self.excluded.join(","),
@@ -343,20 +349,34 @@ impl Upstream {
         end: u64,
         out: &mut dyn Write,
     ) -> Result<u64, String> {
-        for attempt in 0..2 {
+        // Tangga 403 (19 Des 2026): dulu hanya satu reresolve ke
+        // klien berikutnya (ANDROID_VR/IOS yang hanya melayani chunk
+        // pertama lalu 403) — unduhan buntu. Sekarang: URL segar
+        // klien sama + sesi anonim baru dulu, lalu klien berikutnya
+        // (IOS_PRODUCER file-penuh), jeda sopan antar percobaan.
+        for attempt in 0..6 {
             let mut resp = http()
                 .get(&self.info.url)
                 .header("User-Agent", &self.info.user_agent)
+                .header("Accept-Encoding", "identity")
                 .header("Range", format!("bytes={start}-{end}"))
                 .send()
                 .map_err(|e| format!("ambil chunk stream: {e}"))?;
             let status = resp.status().as_u16();
             if status == 403 || status == 401 {
-                if attempt == 0 {
-                    self.reresolve()?;
-                    continue;
+                if attempt == 5 {
+                    return Err("stream ditolak googlevideo (403) sesudah semua klien".to_string());
                 }
-                return Err("stream ditolak googlevideo (403)".to_string());
+                if !self.fresh_retried {
+                    self.fresh_retried = true;
+                    wavelist_core::refresh_session();
+                    self.reresolve(false)?;
+                } else {
+                    wavelist_core::refresh_session();
+                    self.reresolve(true)?;
+                }
+                std::thread::sleep(Duration::from_millis(500 * (attempt as u64 + 1)));
+                continue;
             }
             if status != 206 && status != 200 {
                 return Err(format!("googlevideo balas HTTP {status}"));

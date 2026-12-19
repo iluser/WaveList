@@ -9,46 +9,59 @@
 //! permanen di cache file per hash baris sumber
 //! (`translation-cache/<sha256>.json`) dan tidak diminta ulang.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 
 use serde_json::json;
 
 use crate::store::Store;
-use crate::util::{atomic_write, http, read_json, sha256_hex, urlencode};
+use crate::util::{atomic_write, read_json, sha256_hex, urlencode};
 
-const MAX_CHUNK_CHARS: usize = 420;
-const MAX_CHUNK_LINES: usize = 12;
-const CHUNK_DELAY: Duration = Duration::from_millis(350);
+const MAX_CHUNK_CHARS: usize = 480;
+const MAX_CHUNK_LINES: usize = 24;
 
 /// Terjemahkan baris lirik; hasil sejajar baris masukan (baris kosong
 /// tetap kosong). Sebagian gagal = baris itu dikembalikan apa adanya
 /// (lirik asli tetap terbaca); semua gagal = Err dengan pesan jujur.
-pub fn translate_lines(store: &Store, lines: &[String]) -> Result<Vec<String>, String> {
+pub fn translate_lines(
+    store: &Store,
+    lines: &[String],
+    priority_index: usize,
+    on_partial: &(dyn Fn(Vec<String>, usize, usize) + Send + Sync),
+) -> Result<Vec<String>, String> {
     let hash = sha256_hex(lines.join("\n").as_bytes());
     let cache_path = store.translation_cache_dir().join(format!("{hash}.json"));
+    // Cache parsial pun dipakai: retry hanya mengambil baris bolong.
+    let mut result: Vec<Option<String>> = vec![None; lines.len()];
     if let Some(cached) = read_json(&cache_path) {
         if let Some(arr) = cached.get("lines").and_then(|v| v.as_array()) {
-            let out: Vec<String> = arr
-                .iter()
-                .map(|v| v.as_str().unwrap_or_default().to_string())
-                .collect();
-            if out.len() == lines.len() {
-                return Ok(out);
+            if arr.len() == lines.len() {
+                for (i, v) in arr.iter().enumerate() {
+                    if let Some(t) = v.as_str() {
+                        if !t.is_empty() && t != lines[i] {
+                            result[i] = Some(t.to_string());
+                        }
+                    }
+                }
             }
         }
     }
-
-    let todo: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, _)| i)
-        .collect();
-    let mut result: Vec<Option<String>> = vec![None; lines.len()];
-    if todo.is_empty() {
-        return Ok(lines.to_vec());
+    // Dedup baris identik (chorus diterjemahkan sekali).
+    let mut by_text: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        if !l.trim().is_empty() && result[i].is_none() {
+            by_text.entry(l.clone()).or_default().push(i);
+        }
     }
+    let todo: Vec<usize> = by_text.values().map(|v| v[0]).collect();
+    if todo.is_empty() {
+        return Ok(lines.iter().enumerate()
+            .map(|(i, o)| result[i].clone().unwrap_or_else(|| o.clone()))
+            .collect());
+    }
+    let by_text = Arc::new(by_text);
 
     // Kelompokkan baris menjadi chunk sesuai batas MyMemory.
     let mut chunks: Vec<Vec<usize>> = Vec::new();
@@ -69,33 +82,72 @@ pub fn translate_lines(store: &Store, lines: &[String]) -> Result<Vec<String>, S
         chunks.push(current);
     }
 
-    let mut last_error = String::new();
-    for (ci, chunk) in chunks.iter().enumerate() {
-        let texts: Vec<String> = chunk.iter().map(|&i| lines[i].clone()).collect();
-        match translate_chunk(&texts) {
-            Ok(translated) => {
-                for (j, &line_idx) in chunk.iter().enumerate() {
-                    result[line_idx] = Some(translated[j].clone());
-                }
-            }
-            Err(e) => {
-                last_error = e;
-                // Chunk gagal / tidak sejajar: coba per baris.
-                for &line_idx in chunk {
-                    if let Ok(single) = translate_chunk(&[lines[line_idx].clone()]) {
-                        result[line_idx] = single.into_iter().next();
+    // Progresif (19 Des 2026): chunk terdekat baris aktif dulu, maks
+    // 3 request paralel, tiap chunk selesai dilaporkan untuk langsung
+    // ditampilkan. Penyedia kena kuota dimatikan untuk sisa lagu ini;
+    // kegagalan penyedia tidak diulang per baris (membakar kuota).
+    chunks.sort_by_key(|chunk| {
+        chunk.iter().map(|&i| i.abs_diff(priority_index)).min().unwrap_or(usize::MAX)
+    });
+    let providers = Arc::new(Providers::default());
+    let result = Arc::new(Mutex::new(result));
+    let last_error = Arc::new(Mutex::new(String::new()));
+    let done = Arc::new(Mutex::new(0usize));
+    let total_chunks = chunks.len();
+    let lines_arc: Arc<Vec<String>> = Arc::new(lines.to_vec());
+    // Tiga pekerja menarik chunk dari antrean bersama.
+    let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(chunks)));
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            let queue = queue.clone();
+            let providers = providers.clone();
+            let result = result.clone();
+            let last_error = last_error.clone();
+            let done = done.clone();
+            let lines_arc = lines_arc.clone();
+            let by_text = by_text.clone();
+            scope.spawn(move || loop {
+                let chunk = { queue.lock().unwrap().pop_front() };
+                let Some(chunk) = chunk else { break };
+                let texts: Vec<String> =
+                    chunk.iter().map(|&i| lines_arc[i].clone()).collect();
+                match translate_chunk(&texts, &providers) {
+                    Ok(translated) => {
+                        let mut guard = result.lock().unwrap();
+                        for (j, &line_idx) in chunk.iter().enumerate() {
+                            if let Some(dups) = by_text.get(&lines_arc[line_idx]) {
+                                for &dup in dups {
+                                    guard[dup] = Some(translated[j].clone());
+                                }
+                            }
+                        }
                     }
-                    thread::sleep(CHUNK_DELAY);
+                    Err(e) => {
+                        *last_error.lock().unwrap() = e;
+                    }
                 }
-            }
+                let snapshot: Vec<String> = {
+                    let guard = result.lock().unwrap();
+                    lines_arc.iter().enumerate()
+                        .map(|(i, orig)| guard[i].clone().unwrap_or_else(|| orig.clone()))
+                        .collect()
+                };
+                let done_now = {
+                    let mut d = done.lock().unwrap();
+                    *d += 1;
+                    *d
+                };
+                on_partial(snapshot, done_now, total_chunks);
+            });
         }
-        if ci + 1 < chunks.len() {
-            thread::sleep(CHUNK_DELAY);
-        }
-    }
+    });
+    let result = Arc::try_unwrap(result).unwrap().into_inner().unwrap();
+    let last_error = Arc::try_unwrap(last_error).unwrap().into_inner().unwrap();
 
-    let missing = todo.iter().filter(|&&i| result[i].is_none()).count();
-    if missing == todo.len() {
+    let missing = lines.iter().enumerate()
+        .filter(|(i, l)| !l.trim().is_empty() && result[*i].is_none()).count();
+    let todo_total = lines.iter().filter(|l| !l.trim().is_empty()).count();
+    if missing == todo_total {
         return Err(format!(
             "Terjemahan gagal dimuat ({}). Lirik asli tetap tampil — coba lagi nanti.",
             if last_error.is_empty() { "jaringan/kuota" } else { &last_error }
@@ -106,9 +158,9 @@ pub fn translate_lines(store: &Store, lines: &[String]) -> Result<Vec<String>, S
         .enumerate()
         .map(|(i, original)| result[i].clone().unwrap_or_else(|| original.clone()))
         .collect();
-    // Hanya hasil lengkap yang dikunci permanen; hasil sebagian boleh
-    // dilengkapi lagi nanti saat kuota pulih.
-    if missing == 0 {
+    // Hasil sebagian pun disimpan; retry hanya baris bolong.
+    {
+        let _ = missing;
         let payload = json!({ "version": 1, "target": "id", "lines": out });
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             let _ = atomic_write(&cache_path, &bytes);
@@ -119,10 +171,28 @@ pub fn translate_lines(store: &Store, lines: &[String]) -> Result<Vec<String>, S
 
 /// Satu chunk: MyMemory dulu, Google gtx cadangan. Jumlah baris hasil
 /// wajib sejajar dan tidak ada yang kosong.
-fn translate_chunk(texts: &[String]) -> Result<Vec<String>, String> {
+#[derive(Default)]
+struct Providers {
+    my_memory_dead: AtomicBool,
+    google_dead: AtomicBool,
+}
+
+fn translate_chunk(texts: &[String], providers: &Providers) -> Result<Vec<String>, String> {
     let joined = texts.join("\n");
     let mut errors: Vec<String> = Vec::new();
-    for attempt in [my_memory as fn(&str) -> Result<String, String>, google_gtx] {
+    let mut misaligned = false;
+    for (name, attempt) in [
+        ("MyMemory", my_memory as fn(&str) -> Result<String, String>),
+        ("Google", google_gtx),
+    ] {
+        let dead = if name == "MyMemory" {
+            &providers.my_memory_dead
+        } else {
+            &providers.google_dead
+        };
+        if dead.load(Ordering::Relaxed) {
+            continue;
+        }
         match attempt(&joined) {
             Ok(out) => {
                 let lines: Vec<String> =
@@ -130,9 +200,29 @@ fn translate_chunk(texts: &[String]) -> Result<Vec<String>, String> {
                 if lines.len() == texts.len() && lines.iter().all(|l| !l.is_empty()) {
                     return Ok(lines);
                 }
-                errors.push("jumlah baris hasil tidak sejajar".to_string());
+                misaligned = true;
+                errors.push(format!("{name}: jumlah baris hasil tidak sejajar"));
             }
-            Err(e) => errors.push(e),
+            Err(e) => {
+                let upper = e.to_uppercase();
+                if upper.contains("KUOTA") || upper.contains("429") || upper.contains("403") {
+                    dead.store(true, Ordering::Relaxed);
+                }
+                errors.push(e);
+            }
+        }
+    }
+    if misaligned && texts.len() > 1 {
+        let singles: Vec<Option<String>> = texts
+            .iter()
+            .map(|single| {
+                translate_chunk(std::slice::from_ref(single), providers)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+            })
+            .collect();
+        if singles.iter().all(|s| s.is_some()) {
+            return Ok(singles.into_iter().map(|s| s.unwrap()).collect());
         }
     }
     Err(errors.join("; "))
@@ -195,9 +285,20 @@ fn google_gtx(text: &str) -> Result<String, String> {
 }
 
 fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
-    let resp = http()
+    // Client khusus terjemahan: timeout total 12 dtk, bukan client
+    // unduhan 60 dtk yang membuat chunk macet menggantung semenit.
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+            .expect("client terjemahan")
+    });
+    let resp = client
         .get(url)
-        .header("User-Agent", "WaveList-Desktop/0.1.0")
+        .header("User-Agent", "WaveList-Desktop/0.2.1")
         .header("Accept", "application/json")
         .send()
         .map_err(|e| e.to_string())?;

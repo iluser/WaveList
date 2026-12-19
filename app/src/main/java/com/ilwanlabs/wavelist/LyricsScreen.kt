@@ -154,18 +154,31 @@ fun LyricsScreen(
         val cached = withContext(Dispatchers.IO) {
             translationStore.get(song.videoId, sourceLines)
         }
-        if (cached != null) {
+        val cachedComplete = cached != null && sourceLines.indices.all {
+            sourceLines[it].isBlank() || cached[it] != null
+        }
+        if (cachedComplete) {
             if (currentVideoId != forVideoId) return@LaunchedEffect
             translation = cached
             translationError = null
             return@LaunchedEffect
         }
+        if (cached != null) translation = cached
         if (translation != null && translationRetry == 0) return@LaunchedEffect
         translationLoading = true
         translationError = null
         try {
-            val result = withContext(Dispatchers.IO) {
-                LyricsTranslator.translateToIndonesian(sourceLines) { done, total ->
+            // Progresif: baris sekitar posisi putar diterjemahkan
+            // dulu dan tiap bagian langsung tampil, tidak menunggu
+            // semua selesai.
+            val priority = current.lines.indexOfLast {
+                it.startMs in 0..positionProvider()
+            }.coerceAtLeast(0)
+            val result = LyricsTranslator.translateToIndonesian(
+                sourceLines, priorityIndex = priority, initial = cached,
+            ) { partial, done, total ->
+                if (currentVideoId == forVideoId) {
+                    translation = partial
                     translationProgress =
                         if (total > 1) "Menerjemahkan… $done/$total bagian"
                         else "Menerjemahkan…"
@@ -174,10 +187,8 @@ fun LyricsScreen(
             if (currentVideoId != forVideoId) return@LaunchedEffect
             translation = result.lines
             translationError = result.error
-            if (result.complete) {
-                withContext(Dispatchers.IO) {
-                    translationStore.save(forVideoId, sourceLines, result.lines)
-                }
+            withContext(Dispatchers.IO) {
+                translationStore.save(forVideoId, sourceLines, result.lines)
             }
         } catch (e: Exception) {
             // Lirik asli tetap tampil; kegagalan hanya jadi catatan jujur.

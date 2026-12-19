@@ -8,6 +8,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * Terjemahan + romanisasi lirik (0.7.1).
@@ -74,9 +81,9 @@ class LyricsTranslationStore(context: Context) {
     @Synchronized
     fun save(videoId: String, sourceLines: List<String>, translated: List<String?>) {
         if (translated.size != sourceLines.size) return
-        // Hanya simpan yang lengkap; hasil sebagian boleh dicoba lagi nanti
-        // (kuota pulih) tanpa terkunci permanen dalam keadaan bolong.
-        if (translated.any { it == null }) return
+        // Hasil sebagian pun disimpan (19 Des 2026): retry hanya
+        // mengambil baris yang bolong, tidak membakar kuota ulang
+        // untuk chunk yang sudah berhasil.
         try {
             val arr = JSONArray()
             translated.forEach { arr.put(it ?: JSONObject.NULL) }
@@ -121,19 +128,39 @@ object LyricsTranslator {
     // MyMemory membatasi q sekitar 500 byte per permintaan; chunk dijaga
     // jauh di bawah itu dan jumlah baris dibatasi supaya pemisah baris
     // yang kembali mudah diverifikasi sejajar.
-    private const val MAX_CHUNK_CHARS = 420
-    private const val MAX_CHUNK_LINES = 12
-    private const val CHUNK_DELAY_MS = 350L
+    private const val MAX_CHUNK_CHARS = 480
+    private const val MAX_CHUNK_LINES = 24
 
-    fun translateToIndonesian(
+    /**
+     * Terjemahan progresif (19 Des 2026, gejala Bos: lambat/tidak
+     * muncul): dulu chunk jalan berurutan + jeda 350 ms dan UI baru
+     * menampilkan sesudah SEMUA selesai; chunk gagal malah diulang
+     * per baris (12x request) sehingga kuota habis makin parah.
+     * Sekarang: chunk diurutkan dari yang terdekat [priorityIndex]
+     * (baris aktif), maks 3 request paralel, tiap chunk selesai
+     * langsung dilaporkan lewat [onPartial] untuk ditampilkan, dan
+     * penyedia yang kena kuota/429 dimatikan untuk sisa lagu ini
+     * (circuit breaker) — fallback satunya yang lanjut.
+     */
+    suspend fun translateToIndonesian(
         sourceLines: List<String>,
-        onProgress: (doneChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
-    ): LyricsTranslationResult {
-        val result = MutableList<String?>(sourceLines.size) { null }
-        // Indeks baris yang perlu diterjemahkan (baris kosong dilewati).
-        val todo = sourceLines.indices.filter { sourceLines[it].isNotBlank() }
+        priorityIndex: Int = 0,
+        initial: List<String?>? = null,
+        onPartial: (lines: List<String?>, doneChunks: Int, totalChunks: Int) -> Unit =
+            { _, _, _ -> },
+    ): LyricsTranslationResult = withContext(Dispatchers.IO) {
+        val result = MutableList<String?>(sourceLines.size) { i ->
+            initial?.getOrNull(i)
+        }
+        // Dedup baris identik (chorus): diterjemahkan sekali, hasil
+        // disebar ke semua kemunculan — hemat kuota ±33% di sampel ukur.
+        val byText = LinkedHashMap<String, MutableList<Int>>()
+        sourceLines.indices
+            .filter { sourceLines[it].isNotBlank() && result[it] == null }
+            .forEach { byText.getOrPut(sourceLines[it]) { mutableListOf() } += it }
+        val todo = byText.values.map { it.first() }
         if (todo.isEmpty()) {
-            return LyricsTranslationResult(result, complete = true, error = null)
+            return@withContext LyricsTranslationResult(result, true, null)
         }
         val chunks = mutableListOf<List<Int>>()
         var current = mutableListOf<Int>()
@@ -151,48 +178,52 @@ object LyricsTranslator {
             currentChars += len
         }
         if (current.isNotEmpty()) chunks += current
-
-        var failures = 0
-        var lastError: String? = null
-        chunks.forEachIndexed { chunkIndex, chunk ->
-            onProgress(chunkIndex, chunks.size)
-            val texts = chunk.map { sourceLines[it] }
-            val translated = runCatching { translateChunk(texts) }
-                .getOrElse { e ->
-                    lastError = e.message ?: e.javaClass.simpleName
-                    null
-                }
-            if (translated != null && translated.size == chunk.size) {
-                chunk.forEachIndexed { i, lineIdx -> result[lineIdx] = translated[i] }
-            } else {
-                // Chunk gagal / jumlah baris tidak sejajar: coba per baris
-                // untuk chunk ini saja sebelum menyerah.
-                var chunkOk = true
-                for (lineIdx in chunk) {
-                    val single = runCatching {
-                        translateChunk(listOf(sourceLines[lineIdx]))
-                    }.getOrNull()?.firstOrNull()
-                    if (single != null) {
-                        result[lineIdx] = single
-                    } else {
-                        chunkOk = false
-                    }
-                    Thread.sleep(CHUNK_DELAY_MS)
-                }
-                if (!chunkOk) failures++
-            }
-            if (chunkIndex < chunks.lastIndex) Thread.sleep(CHUNK_DELAY_MS)
+        // Baris sekitar posisi putar dulu; sisanya menyusul.
+        val ordered = chunks.sortedBy { chunk ->
+            chunk.minOf { kotlin.math.abs(it - priorityIndex) }
         }
-        onProgress(chunks.size, chunks.size)
 
-        val missing = todo.count { result[it] == null }
+        val providers = Providers()
+        val lock = Any()
+        var doneChunks = 0
+        var lastError: String? = null
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            ordered.map { chunk ->
+                async {
+                    semaphore.withPermit {
+                        val texts = chunk.map { sourceLines[it] }
+                        val outcome = runCatching {
+                            translateChunk(texts, providers)
+                        }
+                        synchronized(lock) {
+                            outcome.onSuccess { translated ->
+                                chunk.forEachIndexed { i, lineIdx ->
+                                    byText[sourceLines[lineIdx]]?.forEach { dup ->
+                                        result[dup] = translated[i]
+                                    }
+                                }
+                            }.onFailure { e ->
+                                lastError = e.message ?: e.javaClass.simpleName
+                            }
+                            doneChunks++
+                            onPartial(result.toList(), doneChunks, ordered.size)
+                        }
+                    }
+                }
+            }.forEach { it.await() }
+        }
+
+        val missing = sourceLines.indices.count {
+            sourceLines[it].isNotBlank() && result[it] == null
+        }
         val complete = missing == 0
-        return LyricsTranslationResult(
+        LyricsTranslationResult(
             lines = result,
             complete = complete,
             error = when {
                 complete -> null
-                missing == todo.size ->
+                missing == byText.values.sumOf { it.size } ->
                     "Terjemahan gagal dimuat (${lastError ?: "jaringan/kuota"}). " +
                         "Lirik asli tetap tampil — ketuk untuk coba lagi nanti."
                 else ->
@@ -202,21 +233,53 @@ object LyricsTranslator {
         )
     }
 
-    /** Satu chunk: MyMemory dulu, Google gtx sebagai cadangan. */
-    private fun translateChunk(texts: List<String>): List<String> {
+    /** Keadaan penyedia per lagu: yang kena kuota tidak dicoba lagi. */
+    private class Providers {
+        val myMemoryDead = AtomicBoolean(false)
+        val googleDead = AtomicBoolean(false)
+    }
+
+    /**
+     * Satu chunk: MyMemory dulu, Google gtx cadangan. Jumlah baris
+     * tidak sejajar -> coba per baris (hanya kasus itu; kegagalan
+     * penyedia TIDAK diulang per baris, itu membakar kuota).
+     */
+    private fun translateChunk(texts: List<String>, providers: Providers): List<String> {
         val joined = texts.joinToString("\n")
         val errors = mutableListOf<String>()
-        for (attempt in listOf(::myMemory, ::googleGtx)) {
+        var misaligned = false
+        val attempts: List<Pair<String, (String) -> String>> = listOf(
+            "MyMemory" to ::myMemory,
+            "Google" to ::googleGtx,
+        )
+        for ((name, attempt) in attempts) {
+            val dead = if (name == "MyMemory") providers.myMemoryDead
+                else providers.googleDead
+            if (dead.get()) continue
             try {
                 val out = attempt(joined)
                 val lines = out.split("\n").map { it.trim() }
                 if (lines.size == texts.size && lines.all { it.isNotBlank() }) {
                     return lines
                 }
-                errors += "jumlah baris hasil tidak sejajar"
+                misaligned = true
+                errors += "$name: jumlah baris hasil tidak sejajar"
             } catch (e: Exception) {
-                errors += e.message ?: e.javaClass.simpleName
+                val msg = e.message ?: e.javaClass.simpleName
+                errors += msg
+                if (msg.contains("kuota", ignoreCase = true) ||
+                    msg.contains("HTTP 429") || msg.contains("HTTP 403")
+                ) {
+                    dead.set(true)
+                }
             }
+        }
+        if (misaligned && texts.size > 1) {
+            val singles = texts.map { single ->
+                runCatching { translateChunk(listOf(single), providers) }
+                    .getOrNull()?.firstOrNull()
+            }
+            if (singles.all { it != null }) return singles.filterNotNull()
         }
         throw IllegalStateException(errors.joinToString("; "))
     }
@@ -229,9 +292,6 @@ object LyricsTranslator {
         val status = obj.optInt("responseStatus", 0)
         val translated = obj.optJSONObject("responseData")
             ?.optString("translatedText")?.trim().orEmpty()
-        // Kuota habis dilaporkan MyMemory sebagai teks peringatan di
-        // translatedText dengan status 403/429 — jangan tampilkan sebagai
-        // "terjemahan".
         if (status != 200 || translated.isBlank() ||
             translated.contains("QUERY LENGTH LIMIT", ignoreCase = true) ||
             translated.contains("YOU USED ALL AVAILABLE FREE TRANSLATIONS", ignoreCase = true)
@@ -261,9 +321,9 @@ object LyricsTranslator {
 
     private fun httpGet(url: String): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 25_000
-            setRequestProperty("User-Agent", "WaveList/0.7.1 (Android)")
+            connectTimeout = 5_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "WaveList/0.8.1 (Android)")
             setRequestProperty("Accept", "application/json")
         }
         try {

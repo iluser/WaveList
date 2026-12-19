@@ -4,7 +4,8 @@ import android.content.Context
 import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.StreamInfo
 import com.ilwanlabs.wavelist.core.invalidateStream
-import com.ilwanlabs.wavelist.core.resolveStreamExcludingQuality
+import com.ilwanlabs.wavelist.core.refreshSession
+import com.ilwanlabs.wavelist.core.resolveStreamExcludingManyQuality
 import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -316,21 +317,43 @@ suspend fun downloadSong(
     maxParallel: () -> Int = { 4 },
     onProgress: (DownloadProgress) -> Unit,
 ): DownloadRecord = withContext(Dispatchers.IO) {
+    // Tangga 403 (19 Des 2026, lagu Bos "Teh Hijau — Tulus" gagal di
+    // Android+desktop padahal putar bisa): dulu 403 hanya fallback
+    // SEKALI ke klien berikutnya (ANDROID_VR), padahal klien itu
+    // terbukti hanya melayani chunk pertama lalu 403 — unduhan buntu
+    // dan tidak pernah mencoba lagi. Sekarang berurutan:
+    // 1) paralel seperti biasa;
+    // 2) 403 -> URL segar klien yang sama, chunk BERURUTAN (persis
+    //    jalur playback; paralel bisa jadi pemicu penolakan);
+    // 3) 403 lagi -> sesi anonim baru (visitorData segar, URL lama
+    //    bisa terikat IP/sesi lama) + klien berikutnya yang file-penuh
+    //    (IOS_PRODUCER), berurutan;
+    // 4) semua klien habis -> satu putaran terakhir sesi segar dari
+    //    klien utama sesudah jeda. Resume .part jalan di semua tahap
+    //    (itag sama; beda itag = sidecar menolak menyambung, mulai
+    //    bersih untuk format itu — jujur, bukan file rusak).
     var lastError: Exception? = null
-    var excludeClient: String? = null
+    val triedClients = mutableSetOf<String>()
     var lastClient: String? = null
+    var sequentialOnly = false
+    var finalRound = false
     val backoffsMs = longArrayOf(3_000, 6_000, 12_000, 20_000)
     var attempt = 0
     while (true) {
         if (isCancelled()) throw DownloadCancelledException()
         try {
-            val info: StreamInfo = if (excludeClient == null) {
+            val info: StreamInfo = if (triedClients.isEmpty()) {
                 resolveStreamQuality(song.videoId, quality.core)
             } else {
-                resolveStreamExcludingQuality(song.videoId, excludeClient!!, quality.core)
+                resolveStreamExcludingManyQuality(
+                    song.videoId, triedClients.joinToString(","), quality.core
+                )
             }
             lastClient = info.clientName
-            return@withContext downloadFrom(song, info, downloadsDir, quality, isCancelled, maxParallel, onProgress)
+            val limit: () -> Int = if (sequentialOnly) ({ 1 }) else maxParallel
+            return@withContext downloadFrom(
+                song, info, downloadsDir, quality, isCancelled, limit, onProgress
+            )
         } catch (e: DownloadCancelledException) {
             throw e
         } catch (e: CancellationException) {
@@ -338,25 +361,39 @@ suspend fun downloadSong(
         } catch (e: Exception) {
             lastError = e
             val http = (e as? DownloadHttpException)?.code
-            if (http == 403 && excludeClient == null) {
-                // URL klien ini ditolak: buang cache, coba klien cadangan.
+            if (http == 403 || http == 401) {
                 runCatching { invalidateStream(song.videoId) }
-                excludeClient = lastClient
-                continue
+                if (!sequentialOnly) {
+                    sequentialOnly = true
+                    onProgress(noteProgress(
+                        "Server menolak jalur paralel — mencoba jalur berurutan…"))
+                    continue
+                }
+                if (lastClient != null) triedClients.add(lastClient!!)
+                if (triedClients.size < 4) {
+                    runCatching { refreshSession() }
+                    onProgress(noteProgress(
+                        "Server menolak (HTTP $http) — sesi baru, klien cadangan…"))
+                    continue
+                }
+                if (!finalRound) {
+                    finalRound = true
+                    triedClients.clear()
+                    runCatching { refreshSession() }
+                    onProgress(noteProgress(
+                        "Mencoba sekali lagi dengan sesi baru…"))
+                    delay(3_000)
+                    continue
+                }
+                throw e
             }
             val retryable = http == null || http == 408 || http == 429 || http >= 500 ||
                 e is SocketTimeoutException || e is UnknownHostException
             if (!retryable || attempt >= backoffsMs.size) throw e
             val waitMs = backoffsMs[attempt]
             attempt++
-            // Beri tahu UI: bukan macet, sedang menyambung lagi (resume).
-            onProgress(
-                DownloadProgress(
-                    percent = null, downloadedBytes = 0, totalBytes = null,
-                    speedBps = 0, etaSeconds = null,
-                    note = "Koneksi putus — menyambung lagi (percobaan ${attempt + 1})…",
-                )
-            )
+            onProgress(noteProgress(
+                "Koneksi putus — menyambung lagi (percobaan ${attempt + 1})…"))
             var waited = 0L
             while (waited < waitMs) {
                 if (isCancelled()) throw DownloadCancelledException()
@@ -368,6 +405,12 @@ suspend fun downloadSong(
     @Suppress("UNREACHABLE_CODE")
     throw lastError ?: IllegalStateException("Unduhan gagal")
 }
+
+private fun noteProgress(note: String) = DownloadProgress(
+    percent = null, downloadedBytes = 0, totalBytes = null,
+    speedBps = 0, etaSeconds = null, note = note,
+)
+
 /**
  * Kecepatan rata-rata jendela 5 detik: label kecepatan/ETA stabil,
  * tidak melompat mengikuti lonjakan sesaat.
@@ -624,6 +667,9 @@ private fun probeTotalBytes(info: StreamInfo): Long? {
         readTimeout = 30_000
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", info.userAgent)
+        // Persis ExoPlayer: tanpa gzip otomatis HttpURLConnection,
+        // Range harus byte mentah.
+        setRequestProperty("Accept-Encoding", "identity")
         setRequestProperty("Range", "bytes=0-0")
     }
     try {
@@ -700,6 +746,9 @@ private fun fetchChunk(
         readTimeout = 30_000
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", info.userAgent)
+        // Persis ExoPlayer: tanpa gzip otomatis HttpURLConnection,
+        // Range harus byte mentah.
+        setRequestProperty("Accept-Encoding", "identity")
         setRequestProperty("Range", "bytes=$from-$to")
     }
     try {
@@ -805,6 +854,7 @@ private fun downloadSingleChunked(
             readTimeout = 30_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", info.userAgent)
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("Range", "bytes=$from-$to")
         }
         try {

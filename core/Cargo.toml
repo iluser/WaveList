@@ -44,3 +44,8 @@ opt-level = 3
 name = "probe-speed"
 path = "src/bin/probe_speed.rs"
 required-features = ["probe"]
+
+[[bin]]
+name = "probe-download"
+path = "src/bin/probe_download.rs"
+required-features = ["probe"]

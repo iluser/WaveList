@@ -217,6 +217,18 @@ const VISIONOS: ClientProfile = ClientProfile {
     user_agent: "com.google.visionos.youtube/1.02 (Apple Vision Pro; U; CPU visionOS 2_2 like Mac OS X;)",
 };
 
+/// Cadangan file-penuh kedua (19 Des 2026): ANDROID_VR/IOS terbukti
+/// hanya melayani 1 MiB pertama lalu 403 (butuh PO token), jadi
+/// fallback unduhan ke keduanya buntu di tengah file. IOS_PRODUCER
+/// (profil yt-dlp) melayani file penuh tanpa token, format AAC saja
+/// (itag 140) — cukup untuk audio dan resume tetap per itag.
+const IOS_PRODUCER: ClientProfile = ClientProfile {
+    name: "IOS_PRODUCER",
+    version: "0.147.945",
+    client_id: "92",
+    user_agent: "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+};
+
 const IOS: ClientProfile = ClientProfile {
     name: "IOS",
     version: "20.03.02",
@@ -245,6 +257,12 @@ fn client_json(p: &ClientProfile) -> Value {
             c["deviceModel"] = json!("iPhone16,2");
             c["osName"] = json!("iPhone");
             c["osVersion"] = json!("18.2.1.22C161");
+        }
+        "IOS_PRODUCER" => {
+            c["deviceMake"] = json!("Apple");
+            c["deviceModel"] = json!("iPhone16,2");
+            c["osName"] = json!("iPhone");
+            c["osVersion"] = json!("18.3.2.22D82");
         }
         _ => {}
     }
@@ -1046,10 +1064,12 @@ fn resolve_impl(
         }
     }
     ensure_visitor()?;
-    // VISIONOS utama (URL file penuh, terbukti fix1), lalu ANDROID_VR, IOS.
+    // VISIONOS utama (URL file penuh, terbukti fix1), IOS_PRODUCER
+    // cadangan file-penuh, lalu ANDROID_VR/IOS (hanya 1 MiB pertama,
+    // pilihan terakhir untuk lagu sangat pendek).
     let mut errors: Vec<String> = Vec::new();
     let mut info: Option<StreamInfo> = None;
-    for profile in [&VISIONOS, &ANDROID_VR, &IOS] {
+    for profile in [&VISIONOS, &IOS_PRODUCER, &ANDROID_VR, &IOS] {
         if exclude_clients.contains(&profile.name) {
             continue;
         }
@@ -1613,6 +1633,22 @@ pub fn invalidate_stream(video_id: String) {
     if let Ok(mut cache) = stream_cache().lock() {
         let prefix = format!("{}|", video_id.trim());
         cache.retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
+/// Sesi anonim baru: buang visitorData + semua URL stream ter-cache.
+/// Dipakai tangga retry unduhan sesudah 403 beruntun — URL googlevideo
+/// terikat sesi/IP saat resolve, jadi pindah jaringan (WiFi<->data)
+/// atau sesi yang ditandai bot membuat URL lama ditolak walau belum
+/// kedaluwarsa; resolve segar dengan visitor baru adalah obatnya.
+/// Visitor baru diambil malas pada request InnerTube berikutnya.
+#[uniffi::export]
+pub fn refresh_session() {
+    if let Ok(mut slot) = visitor_data().lock() {
+        *slot = None;
+    }
+    if let Ok(mut cache) = stream_cache().lock() {
+        cache.clear();
     }
 }
 

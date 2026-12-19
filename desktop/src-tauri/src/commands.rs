@@ -73,8 +73,10 @@ pub async fn lyrics(
 
 #[tauri::command]
 pub async fn translate_lyrics(
+    app: AppHandle,
     state: State<'_, AppState>,
     lines: Vec<Value>,
+    priority_index: Option<usize>,
 ) -> Result<Vec<String>, String> {
     // Terima string[] maupun baris lirik {startMs, text} dari frontend.
     let texts: Vec<String> = lines
@@ -89,7 +91,24 @@ pub async fn translate_lyrics(
         })
         .collect();
     let store = state.store.clone();
-    blocking(move || translate::translate_lines(&store, &texts)).await
+    // Progresif: tiap chunk selesai di-emit sebagai
+    // "translation-progress" {lines, done, total} untuk langsung
+    // ditampilkan frontend, tidak menunggu semua baris.
+    blocking(move || {
+        let emit_app = app.clone();
+        translate::translate_lines(
+            &store,
+            &texts,
+            priority_index.unwrap_or(0),
+            &move |lines, done, total| {
+                let _ = emit_app.emit(
+                    "translation-progress",
+                    json!({ "lines": lines, "done": done, "total": total }),
+                );
+            },
+        )
+    })
+    .await
 }
 
 // --- Impor playlist ------------------------------------------------------

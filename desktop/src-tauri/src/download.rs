@@ -67,7 +67,19 @@ pub fn download_song(
     // lewat command lyrics biasa).
     spawn_lyrics_fetch(store.clone(), song.clone());
 
-    let result = download_audio(store, song, &video_id, quality, &on_progress);
+    // Format bisa berubah di tengah unduhan bila tangga 403 pindah
+    // klien (itag 251 -> 140): byte lama tidak nyambung, mulai bersih
+    // dengan format baru (maks 3 putaran), bukan file rusak.
+    let mut result = download_audio(store, song, &video_id, quality, &on_progress);
+    for _ in 0..2 {
+        match &result {
+            Err(e) if e.contains("format berubah") => {
+                let _ = fs::remove_file(store.part_path(&video_id));
+                result = download_audio(store, song, &video_id, quality, &on_progress);
+            }
+            _ => break,
+        }
+    }
     match &result {
         Ok(entry) => {
             let size = entry.get("sizeBytes").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -123,6 +135,7 @@ fn download_audio(
         .open(&part)
         .map_err(|e| format!("buka file unduhan: {e}"))?;
 
+    let start_itag = up.info.itag;
     let mut pos = offset;
     while pos < total {
         let end = (pos + CHUNK - 1).min(total - 1);
@@ -130,6 +143,9 @@ fn download_audio(
         // meninggalkan .part apa adanya dan resume berikutnya
         // melanjutkan dari ukuran file yang sebenarnya.
         let n = up.fetch_chunk_to(pos, end, &mut file)?;
+        if up.info.itag != start_itag || up.total != total {
+            return Err("format berubah di tengah unduhan".to_string());
+        }
         if n == 0 {
             return Err("chunk unduhan kosong dari googlevideo".to_string());
         }

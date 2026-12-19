@@ -25,7 +25,7 @@ indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
 as the Android adaptive icon (with a monochrome layer for themed icons)
 and inside the app.
 
-> **Status:** early development — Android `v0.8.0` is the latest release; Desktop `v0.2.0` is in preparation.
+> **Status:** early development — Android `v0.8.1` is the latest release; Desktop `v0.2.1` is in preparation.
 > Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
 > Debug and signed release (R8) builds; see *Release build* below.
 
@@ -509,7 +509,7 @@ playback with an endless related-songs queue, local playlists and liked
 songs, and synced lyrics, still with no account required — to Linux and
 Windows. The UI runs in the system webview (WebKitGTK on Linux, WebView2
 on Windows) and the networking lives in a Rust backend, so the installers
-stay small compared to Electron-style apps. Since `v0.2.0` the desktop app
+stay small compared to Electron-style apps. Since `v0.2.1` the desktop app
 also has a Daily Mix that stays stable all day (liked + most-played + history
 seeds, a reason per song), a 1080×1350 Wrapped recap card to share (PNG
 download / clipboard copy), a sleep timer with 5/10/20-second fade, a

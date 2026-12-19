@@ -302,7 +302,8 @@ const api = {
       artist: song.artist,
       durationSeconds: song.durationSeconds,
     }),
-  translateLyrics: (lines: LyricLine[]) => inv<unknown>("translate_lyrics", { lines }),
+  translateLyrics: (lines: LyricLine[], priorityIndex: number) =>
+    inv<unknown>("translate_lyrics", { lines, priorityIndex }),
   fetchPlaylist: (link: string) => inv<FetchedPlaylist>("fetch_playlist", { link }),
   matchTrack: async (track: ImportTrack, candidates: Song[]): Promise<Song | null> => {
     const raw = await inv<unknown>("match_track", {
@@ -2999,9 +3000,14 @@ async function toggleTranslation(): Promise<void> {
     return;
   }
   translating = true;
+  showTranslation = true;
+  lyricsTranslated = lyricsData.lines.map((l) => l.text);
   renderLyricsOverlay();
   try {
-    const raw = await api.translateLyrics(lyricsData.lines);
+    const raw = await api.translateLyrics(
+      lyricsData.lines,
+      Math.max(0, activeLyricIndex),
+    );
     // Terima: string[], {lines:[...]}, atau objek baris {text|translation}.
     let arr: unknown[] = [];
     if (Array.isArray(raw)) arr = raw;
@@ -3669,6 +3675,18 @@ function setupVisibilitySaver(): void {
 async function setupBackendEvents(): Promise<void> {
   if (!isTauri) return;
   try {
+    await listen<{ lines: string[]; done: number; total: number }>(
+      "translation-progress",
+      (event) => {
+        if (!translating || !lyricsData) return;
+        const lines = event.payload?.lines;
+        if (Array.isArray(lines) && lines.length === lyricsData.lines.length) {
+          lyricsTranslated = lines;
+          showTranslation = true;
+          renderLyricsOverlay();
+        }
+      },
+    );
     await listen<DownloadProgress>("download-progress", (event) => {
       onDownloadProgress(event.payload);
     });
