@@ -581,7 +581,7 @@ fun StatsScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Statistik dengar",
+                            t("Statistik dengar"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -625,9 +625,9 @@ fun StatsScreen(
                                     Modifier.size(16.dp), strokeWidth = 2.dp,
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Menyiapkan…")
+                                Text(t("Menyiapkan…"))
                             } else {
-                                Text("Bagikan")
+                                Text(t("Bagikan"))
                             }
                         }
                     }

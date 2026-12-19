@@ -244,7 +244,7 @@ fun PlaylistImportScreen(
                         value = link,
                         onValueChange = { link = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Tempel link playlist di sini…") },
+                        placeholder = { Text(t("Tempel link playlist di sini…")) },
                         minLines = 2,
                         maxLines = 4,
                         shape = RoundedCornerShape(16.dp),

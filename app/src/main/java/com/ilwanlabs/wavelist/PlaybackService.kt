@@ -764,7 +764,7 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val root = if (params?.isRecent == true) {
-                browsableItem(ID_RECENT, "Terakhir diputar", "Riwayat putar WaveList")
+                browsableItem(ID_RECENT, t("Terakhir diputar"), "Riwayat putar WaveList")
             } else {
                 browsableItem(ID_ROOT, "WaveList", "Playlist, unduhan, dan riwayat")
             }
@@ -878,10 +878,10 @@ class PlaybackService : MediaLibraryService() {
 
     private fun childrenOf(parentId: String): List<MediaItem>? = when {
         parentId == ID_ROOT -> listOf(
-            browsableItem(ID_RECENT, "Terakhir diputar", "Riwayat putar"),
+            browsableItem(ID_RECENT, t("Terakhir diputar"), "Riwayat putar"),
             browsableItem(ID_LIKED, LIKED_PLAYLIST_NAME, "Lagu favorit Bos"),
-            browsableItem(ID_PLAYLISTS, "Playlist", "Semua playlist lokal"),
-            browsableItem(ID_DOWNLOADS, "Unduhan", "Bisa diputar offline"),
+            browsableItem(ID_PLAYLISTS, t("Playlist"), "Semua playlist lokal"),
+            browsableItem(ID_DOWNLOADS, t("Unduhan"), "Bisa diputar offline"),
         ) + if (hasLocalAudioPermission(this)) {
             listOf(
                 browsableItem(

@@ -526,7 +526,7 @@ class DownloadService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .addAction(0, "Batalkan", cancelIntent)
+            .addAction(0, t("Batalkan"), cancelIntent)
         val pct = progress?.percent
         if (pct != null) builder.setProgress(100, pct, false)
         else builder.setProgress(0, 0, true)

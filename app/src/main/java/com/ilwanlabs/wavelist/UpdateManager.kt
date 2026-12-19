@@ -295,7 +295,7 @@ object UpdateManager {
         return snoozedTag == info.tag && System.currentTimeMillis() < snoozeUntil
     }
 
-    /** "Nanti": sembunyikan banner versi ini, ingatkan lagi maks 3 hari. */
+    /** t("Nanti"): sembunyikan banner versi ini, ingatkan lagi maks 3 hari. */
     fun snooze() {
         val ctx = appContext ?: return
         val info = latestKnown ?: return
@@ -306,7 +306,7 @@ object UpdateManager {
         bannerVisible = false
     }
 
-    /** "Lewati versi ini": banner tidak tampil lagi untuk versi itu. */
+    /** t("Lewati versi ini"): banner tidak tampil lagi untuk versi itu. */
     fun skipVersion() {
         val ctx = appContext ?: return
         val info = latestKnown ?: return

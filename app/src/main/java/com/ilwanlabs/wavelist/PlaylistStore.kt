@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Playlist lokal ala Spotify. [liked] = playlist khusus "Lagu Disukai". */
+/** Playlist lokal ala Spotify. [liked] = playlist khusus t("Lagu Disukai"). */
 data class Playlist(
     val id: String,
     val name: String,

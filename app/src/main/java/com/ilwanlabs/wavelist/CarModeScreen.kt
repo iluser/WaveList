@@ -147,7 +147,7 @@ fun CarModeScreen(
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Mode mobil",
+                        t("Mode mobil"),
                         color = Color.White,
                         fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
@@ -240,7 +240,7 @@ fun CarModeScreen(
                     GlyphIcon(Glyph.Prev, Modifier.size(52.dp), tint = Color.White)
                 }
                 bigButton(
-                    description = if (isPlaying) "Jeda" else "Putar",
+                    description = if (isPlaying) "Jeda" else t("Putar"),
                     size = 132.dp,
                     background = primary,
                     onClick = onToggle,

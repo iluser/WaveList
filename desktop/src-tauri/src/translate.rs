@@ -1,13 +1,16 @@
-//! Terjemahan lirik ke Bahasa Indonesia — port ringkas
+//! Terjemahan lirik ke bahasa tujuan pilihan pengguna (0.2.2:
+//! id/en/zh/es/ja/ko, cermin Android) — port ringkas
 //! `LyricsTranslate.kt` Android: MyMemory tanpa API key
-//! (autodetect -> id), cadangan endpoint publik Google Translate
-//! (gtx). Chunk dijaga <=420 karakter / <=12 baris (batas MyMemory
-//! ~500 byte per permintaan), pemisah baris diverifikasi sejajar,
-//! chunk gagal dicoba per baris.
+//! (autodetect -> target), cadangan endpoint publik Google Translate
+//! (gtx, tl=target). Chunk dijaga <=480 karakter / <=24 baris (batas
+//! MyMemory ~500 byte per permintaan), pemisah baris diverifikasi
+//! sejajar, chunk gagal dicoba per baris.
 //!
-//! Kuota anonim MyMemory per IP terbatas, jadi hasil lengkap disimpan
-//! permanen di cache file per hash baris sumber
-//! (`translation-cache/<sha256>.json`) dan tidak diminta ulang.
+//! Kuota anonim MyMemory per IP terbatas, jadi hasil disimpan
+//! permanen di cache file per hash baris sumber + bahasa tujuan
+//! (`translation-cache/<sha256>.<target>.json`) dan tidak diminta
+//! ulang. Cache lama tanpa target (`<sha256>.json`, era tujuan id)
+//! tetap dibaca untuk target id.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,20 +24,46 @@ use crate::util::{atomic_write, read_json, sha256_hex, urlencode};
 const MAX_CHUNK_CHARS: usize = 480;
 const MAX_CHUNK_LINES: usize = 24;
 
-/// Terjemahkan baris lirik; hasil sejajar baris masukan (baris kosong
-/// tetap kosong). Sebagian gagal = baris itu dikembalikan apa adanya
-/// (lirik asli tetap terbaca); semua gagal = Err dengan pesan jujur.
+/// Kode tujuan yang diterima; selain ini jatuh ke "id" (frontend
+/// hanya mengirim daftar ini, backend tidak percaya begitu saja).
+/// "zh" dinormalisasi "zh-CN" untuk MyMemory/Google + nama cache.
+fn normalize_target(target: &str) -> &'static str {
+    match target {
+        "en" => "en",
+        "zh" | "zh-CN" => "zh-CN",
+        "es" => "es",
+        "ja" => "ja",
+        "ko" => "ko",
+        _ => "id",
+    }
+}
+
+/// Terjemahkan baris lirik ke `target`; hasil sejajar baris masukan
+/// (baris kosong tetap kosong). Sebagian gagal = baris itu
+/// dikembalikan apa adanya (lirik asli tetap terbaca); semua gagal =
+/// Err dengan pesan jujur.
 pub fn translate_lines(
     store: &Store,
     lines: &[String],
+    target: &str,
     priority_index: usize,
     on_partial: &(dyn Fn(Vec<String>, usize, usize) + Send + Sync),
 ) -> Result<Vec<String>, String> {
+    let target = normalize_target(target);
     let hash = sha256_hex(lines.join("\n").as_bytes());
-    let cache_path = store.translation_cache_dir().join(format!("{hash}.json"));
+    let cache_dir = store.translation_cache_dir();
+    let cache_path = cache_dir.join(format!("{hash}.{target}.json"));
     // Cache parsial pun dipakai: retry hanya mengambil baris bolong.
+    // Target id juga membaca cache lama tanpa suffix target.
     let mut result: Vec<Option<String>> = vec![None; lines.len()];
-    if let Some(cached) = read_json(&cache_path) {
+    let cached = read_json(&cache_path).or_else(|| {
+        if target == "id" {
+            read_json(&cache_dir.join(format!("{hash}.json")))
+        } else {
+            None
+        }
+    });
+    if let Some(cached) = cached {
         if let Some(arr) = cached.get("lines").and_then(|v| v.as_array()) {
             if arr.len() == lines.len() {
                 for (i, v) in arr.iter().enumerate() {
@@ -111,7 +140,7 @@ pub fn translate_lines(
                 let Some(chunk) = chunk else { break };
                 let texts: Vec<String> =
                     chunk.iter().map(|&i| lines_arc[i].clone()).collect();
-                match translate_chunk(&texts, &providers) {
+                match translate_chunk(&texts, &providers, target) {
                     Ok(translated) => {
                         let mut guard = result.lock().unwrap();
                         for (j, &line_idx) in chunk.iter().enumerate() {
@@ -161,7 +190,7 @@ pub fn translate_lines(
     // Hasil sebagian pun disimpan; retry hanya baris bolong.
     {
         let _ = missing;
-        let payload = json!({ "version": 1, "target": "id", "lines": out });
+        let payload = json!({ "version": 1, "target": target, "lines": out });
         if let Ok(bytes) = serde_json::to_vec(&payload) {
             let _ = atomic_write(&cache_path, &bytes);
         }
@@ -177,12 +206,16 @@ struct Providers {
     google_dead: AtomicBool,
 }
 
-fn translate_chunk(texts: &[String], providers: &Providers) -> Result<Vec<String>, String> {
+fn translate_chunk(
+    texts: &[String],
+    providers: &Providers,
+    target: &str,
+) -> Result<Vec<String>, String> {
     let joined = texts.join("\n");
     let mut errors: Vec<String> = Vec::new();
     let mut misaligned = false;
     for (name, attempt) in [
-        ("MyMemory", my_memory as fn(&str) -> Result<String, String>),
+        ("MyMemory", my_memory as fn(&str, &str) -> Result<String, String>),
         ("Google", google_gtx),
     ] {
         let dead = if name == "MyMemory" {
@@ -193,7 +226,7 @@ fn translate_chunk(texts: &[String], providers: &Providers) -> Result<Vec<String
         if dead.load(Ordering::Relaxed) {
             continue;
         }
-        match attempt(&joined) {
+        match attempt(&joined, target) {
             Ok(out) => {
                 let lines: Vec<String> =
                     out.lines().map(|l| l.trim().to_string()).collect();
@@ -216,7 +249,7 @@ fn translate_chunk(texts: &[String], providers: &Providers) -> Result<Vec<String
         let singles: Vec<Option<String>> = texts
             .iter()
             .map(|single| {
-                translate_chunk(std::slice::from_ref(single), providers)
+                translate_chunk(std::slice::from_ref(single), providers, target)
                     .ok()
                     .and_then(|v| v.into_iter().next())
             })
@@ -228,11 +261,11 @@ fn translate_chunk(texts: &[String], providers: &Providers) -> Result<Vec<String
     Err(errors.join("; "))
 }
 
-fn my_memory(text: &str) -> Result<String, String> {
+fn my_memory(text: &str, target: &str) -> Result<String, String> {
     let url = format!(
         "https://api.mymemory.translated.net/get?q={}&langpair={}",
         urlencode(text),
-        urlencode("autodetect|id")
+        urlencode(&format!("autodetect|{target}"))
     );
     let value = http_get_json(&url)?;
     let status = value
@@ -263,9 +296,9 @@ fn my_memory(text: &str) -> Result<String, String> {
     Ok(translated)
 }
 
-fn google_gtx(text: &str) -> Result<String, String> {
+fn google_gtx(text: &str, target: &str) -> Result<String, String> {
     let url = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=id&dt=t&q={}",
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={target}&dt=t&q={}",
         urlencode(text)
     );
     let value = http_get_json(&url)?;
@@ -298,7 +331,7 @@ fn http_get_json(url: &str) -> Result<serde_json::Value, String> {
     });
     let resp = client
         .get(url)
-        .header("User-Agent", "WaveList-Desktop/0.2.1")
+        .header("User-Agent", "WaveList-Desktop/0.2.2")
         .header("Accept", "application/json")
         .send()
         .map_err(|e| e.to_string())?;

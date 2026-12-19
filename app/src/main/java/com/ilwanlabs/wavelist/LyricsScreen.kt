@@ -109,6 +109,7 @@ fun LyricsScreen(
     onToggleLike: () -> Unit,
     keepScreenOn: Boolean,
     onToggleKeepScreenOn: () -> Unit,
+    onRetryLyrics: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -134,6 +135,13 @@ fun LyricsScreen(
     // Toggle diingat persisten; terjemahan diminta sekali lalu disimpan
     // permanen per lagu (LyricsTranslationStore), romanisasi murni lokal.
     val settingsStore = remember { SettingsStore(context) }
+    var offsetMs by remember(song.videoId) {
+        mutableStateOf(settingsStore.lyricsOffsetMs(song.videoId))
+    }
+    fun setOffset(value: Long) {
+        offsetMs = value.coerceIn(-10_000L, 10_000L)
+        settingsStore.setLyricsOffsetMs(song.videoId, offsetMs)
+    }
     var translateOn by remember { mutableStateOf(settingsStore.lyricsTranslate) }
     var romanizeOn by remember { mutableStateOf(settingsStore.lyricsRomanize) }
     var translation by remember(song.videoId) { mutableStateOf<List<String?>?>(null) }
@@ -142,6 +150,8 @@ fun LyricsScreen(
     var translationError by remember(song.videoId) { mutableStateOf<String?>(null) }
     var translationRetry by remember(song.videoId) { mutableIntStateOf(0) }
     val translationStore = remember { LyricsTranslationStore(context) }
+    val effectiveTarget = settingsStore.translationTarget
+        .takeIf { it != "follow" } ?: I18n.lang
     // Penjaga race: lagu bisa berganti selagi terjemahan dimuat; hasil
     // untuk lagu lama tidak boleh menempel ke lagu baru.
     val currentVideoId by rememberUpdatedState(song.videoId)
@@ -152,7 +162,7 @@ fun LyricsScreen(
         val forVideoId = song.videoId
         val sourceLines = current.lines.map { it.text }
         val cached = withContext(Dispatchers.IO) {
-            translationStore.get(song.videoId, sourceLines)
+            translationStore.get(song.videoId, sourceLines, effectiveTarget)
         }
         val cachedComplete = cached != null && sourceLines.indices.all {
             sourceLines[it].isBlank() || cached[it] != null
@@ -175,6 +185,7 @@ fun LyricsScreen(
                 it.startMs in 0..positionProvider()
             }.coerceAtLeast(0)
             val result = LyricsTranslator.translateToIndonesian(
+                    targetLang = effectiveTarget,
                 sourceLines, priorityIndex = priority, initial = cached,
             ) { partial, done, total ->
                 if (currentVideoId == forVideoId) {
@@ -188,7 +199,7 @@ fun LyricsScreen(
             translation = result.lines
             translationError = result.error
             withContext(Dispatchers.IO) {
-                translationStore.save(forVideoId, sourceLines, result.lines)
+                translationStore.save(forVideoId, sourceLines, result.lines, effectiveTarget)
             }
         } catch (e: Exception) {
             // Lirik asli tetap tampil; kegagalan hanya jadi catatan jujur.
@@ -239,14 +250,14 @@ fun LyricsScreen(
     // --- Baris aktif -------------------------------------------------------
     val synced = lyrics?.synced == true
     var activeIndex by remember(song.videoId, lyrics) { mutableIntStateOf(-1) }
-    LaunchedEffect(song.videoId, lyrics) {
+    LaunchedEffect(song.videoId, lyrics, offsetMs) {
         if (!synced) {
             activeIndex = -1
             return@LaunchedEffect
         }
         val lines = lyrics!!.lines
         snapshotFlow { positionProvider() }.collect { pos ->
-            val idx = lines.indexOfLast { it.startMs in 0..pos }
+            val idx = lines.indexOfLast { it.startMs in 0..(pos + offsetMs) }
             if (idx != activeIndex) activeIndex = idx
         }
     }
@@ -353,7 +364,7 @@ fun LyricsScreen(
                     GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = Color.White)
                 }
                 Text(
-                    "Lirik",
+                    t("Lirik"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -414,7 +425,7 @@ fun LyricsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LyricsTogglePill(
-                        label = "Terjemahan",
+                        label = t("Terjemahan"),
                         active = translateOn,
                         onClick = {
                             translateOn = !translateOn
@@ -423,7 +434,7 @@ fun LyricsScreen(
                     )
                     if (scripts.isNotEmpty()) {
                         LyricsTogglePill(
-                            label = "Romanisasi",
+                            label = t("Romanisasi"),
                             active = romanizeOn,
                             onClick = {
                                 romanizeOn = !romanizeOn
@@ -438,7 +449,7 @@ fun LyricsScreen(
                             color = Color.White.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        translateOn && translationLooksIndonesian -> Text(
+                        translateOn && effectiveTarget == "id" && translationLooksIndonesian -> Text(
                             "Lirik tampaknya sudah Bahasa Indonesia",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.75f),
@@ -468,6 +479,31 @@ fun LyricsScreen(
                 }
             }
 
+            // Offset sinkron manual + cari ulang: sumber lirik kadang
+            // beda versi intro, jadi geser +-0,5 dtk per lagu (tersimpan).
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (synced) {
+                    LyricsTogglePill(label = "-0,5 dtk", active = false,
+                        onClick = { setOffset(offsetMs - 500L) })
+                    Text(
+                        if (offsetMs == 0L) t("Sinkron pas")
+                        else "Geser ${if (offsetMs > 0) "+" else ""}${offsetMs / 1000.0} dtk",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.8f), maxLines = 1,
+                        modifier = Modifier.clickable { setOffset(0L) },
+                    )
+                    LyricsTogglePill(label = "+0,5 dtk", active = false,
+                        onClick = { setOffset(offsetMs + 500L) })
+                }
+                LyricsTogglePill(label = t("Cari lirik lagi"), active = false,
+                    onClick = onRetryLyrics)
+            }
+
             // Area lirik.
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -478,7 +514,7 @@ fun LyricsScreen(
                         CircularProgressIndicator(color = Color.White)
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "Memuat lirik…",
+                            t("Memuat lirik…"),
                             color = Color.White.copy(alpha = 0.85f),
                             style = MaterialTheme.typography.titleMedium,
                         )
@@ -494,7 +530,7 @@ fun LyricsScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            lyricsError ?: "Lirik tidak tersedia untuk lagu ini.",
+                            lyricsError ?: t("Lirik tidak tersedia untuk lagu ini."),
                             color = Color.White.copy(alpha = 0.9f),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
@@ -517,7 +553,7 @@ fun LyricsScreen(
                             item(key = "intro-dots") {
                                 IntroDots(
                                     active = activeIndex < 0,
-                                    positionProvider = positionProvider,
+                                    positionProvider = { positionProvider() + offsetMs },
                                     firstStartMs = firstStartMs,
                                 )
                             }
@@ -545,12 +581,12 @@ fun LyricsScreen(
                                 } else 0,
                                 startMs = line.startMs,
                                 nextStartMs = nextStart,
-                                positionProvider = positionProvider,
+                                positionProvider = { positionProvider() + offsetMs },
                                 onClick = if (synced && line.startMs >= 0) {
                                     {
                                         browsing = false
                                         resumeJob?.cancel()
-                                        onSeek(line.startMs)
+                                        onSeek((line.startMs - offsetMs).coerceAtLeast(0L))
                                     }
                                 } else null,
                             )
@@ -576,7 +612,7 @@ fun LyricsScreen(
                         GlyphIcon(Glyph.Lyrics, Modifier.size(17.dp), tint = Color.White)
                         Spacer(Modifier.width(7.dp))
                         Text(
-                            "Kembali ke baris aktif",
+                            t("Kembali ke baris aktif"),
                             color = Color.White,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,

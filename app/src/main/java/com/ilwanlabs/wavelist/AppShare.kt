@@ -102,5 +102,5 @@ fun shareApkFile(context: Context, file: File) {
         )
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Bagikan WaveList"))
+    context.startActivity(Intent.createChooser(intent, t("Bagikan WaveList")))
 }

@@ -371,7 +371,7 @@ fun LocalLibraryScreen(
                 } else {
                     Button(onClick = {
                         permissionLauncher.launch(localAudioPermission())
-                    }) { Text("Izinkan akses lagu di HP") }
+                    }) { Text(t("Izinkan akses lagu di HP")) }
                 }
             }
             return@Column
@@ -398,7 +398,7 @@ fun LocalLibraryScreen(
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            placeholder = { Text("Cari di lagu HP…") },
+            placeholder = { Text(t("Cari di lagu HP…")) },
             singleLine = true,
             leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
             trailingIcon = {
@@ -455,7 +455,7 @@ fun LocalLibraryScreen(
                 ) {
                     GlyphIcon(Glyph.Shuffle, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Acak")
+                    Text(t("Acak"))
                 }
             }
         }

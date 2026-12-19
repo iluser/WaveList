@@ -77,6 +77,8 @@ pub async fn translate_lyrics(
     state: State<'_, AppState>,
     lines: Vec<Value>,
     priority_index: Option<usize>,
+    // Bahasa tujuan terjemahan (id/en/zh/es/ja/ko); kosong = id.
+    target_lang: Option<String>,
 ) -> Result<Vec<String>, String> {
     // Terima string[] maupun baris lirik {startMs, text} dari frontend.
     let texts: Vec<String> = lines
@@ -94,16 +96,19 @@ pub async fn translate_lyrics(
     // Progresif: tiap chunk selesai di-emit sebagai
     // "translation-progress" {lines, done, total} untuk langsung
     // ditampilkan frontend, tidak menunggu semua baris.
+    let target = target_lang.unwrap_or_else(|| "id".to_string());
     blocking(move || {
         let emit_app = app.clone();
+        let emit_target = target.clone();
         translate::translate_lines(
             &store,
             &texts,
+            &target,
             priority_index.unwrap_or(0),
             &move |lines, done, total| {
                 let _ = emit_app.emit(
                     "translation-progress",
-                    json!({ "lines": lines, "done": done, "total": total }),
+                    json!({ "lines": lines, "done": done, "total": total, "target": emit_target }),
                 );
             },
         )

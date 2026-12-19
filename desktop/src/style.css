@@ -1659,3 +1659,25 @@ html.doc-blurred *, html.doc-blurred *::before, html.doc-blurred *::after {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Offset sinkron lirik (0.2.2): -0,5 | label reset | +0,5 di header overlay */
+.lyrics-offset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lyrics-offset-label {
+  color: rgba(238, 243, 251, 0.85);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 4px;
+  white-space: nowrap;
+}
+.lyrics-offset-label:hover {
+  color: var(--mint);
+  text-decoration: underline;
+}
+.lyrics-head-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}

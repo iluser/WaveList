@@ -127,6 +127,26 @@ class SettingsStore(context: Context) {
             prefs.edit().putBoolean(KEY_LYRICS_ROMANIZE, value).apply()
         }
 
+    /** Offset sinkron lirik per lagu (ms, -10000..10000, default 0). */
+    fun lyricsOffsetMs(videoId: String): Long =
+        prefs.getLong("lyrics_offset_$videoId", 0L).coerceIn(-10_000L, 10_000L)
+
+    fun setLyricsOffsetMs(videoId: String, offsetMs: Long) {
+        prefs.edit().apply {
+            if (offsetMs == 0L) remove("lyrics_offset_$videoId")
+            else putLong("lyrics_offset_$videoId", offsetMs.coerceIn(-10_000L, 10_000L))
+        }.apply()
+    }
+
+    var uiLanguage: String
+        get() = prefs.getString("ui_language", "system") ?: "system"
+        set(v) { prefs.edit().putString("ui_language", v).apply() }
+
+    /** Bahasa tujuan terjemahan lirik: follow|id|en|zh|es|ja|ko. */
+    var translationTarget: String
+        get() = prefs.getString("translation_target", "follow") ?: "follow"
+        set(v) { prefs.edit().putString("translation_target", v).apply() }
+
     fun loadEq(): EqSettings = EqSettings(
         enabled = prefs.getBoolean(KEY_EQ_ENABLED, false),
         presetIndex = prefs.getInt(KEY_EQ_PRESET, -1),

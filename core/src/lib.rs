@@ -643,6 +643,15 @@ fn plain_lines(text: &str) -> Vec<LyricLine> {
 fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()
+        .map(|c| match c {
+            'à'|'á'|'â'|'ã'|'ä'|'å' => 'a', 'è'|'é'|'ê'|'ë' => 'e',
+            'ì'|'í'|'î'|'ï' => 'i', 'ò'|'ó'|'ô'|'õ'|'ö' => 'o',
+            'ù'|'ú'|'û'|'ü' => 'u', 'ý'|'ÿ' => 'y', 'ñ'|'ń' => 'n',
+            'ç'|'ć' => 'c', 'ś'|'ş' => 's', 'ź'|'ż' => 'z', 'ł' => 'l',
+            'ø' => 'o', 'æ' => 'a', 'ß' => 's', other => other,
+        })
+        .collect::<String>()
+        .chars()
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
         .collect::<String>()
         .split_whitespace()
@@ -685,11 +694,93 @@ fn urlencode(s: &str) -> String {
     out
 }
 
-/// Kandidat LRCLIB terbaik: sinkron diutamakan, lalu durasi terdekat
-/// (toleransi 5 detik bila durasi lagu diketahui), judul/artis cocok.
+/// Bersihkan judul untuk pencocokan: buang segmen kurung/suffix yang
+/// bukan judul asli (feat., official audio/video, remaster, lyrics...).
+/// Kata "live/acoustic/remix" dipertahankan di judul bersih hanya bila
+/// di luar kurung; di dalam kurung dibuang karena LRCLIB sering
+/// menyimpan versi studio dengan judul polos — skor durasi yang
+/// menjaga dari versi yang benar-benar beda.
+fn clean_lyrics_title(title: &str) -> String {
+    let mut t = title.to_string();
+    // Buang segmen (...) dan [...] berisi kata kunci non-judul.
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        loop {
+            let Some(i) = t.find(open) else { break };
+            let Some(j) = t[i..].find(close).map(|k| i + k) else { break };
+            let inner = t[i + 1..j].to_lowercase();
+            let junk = [
+                "feat", "ft.", "official", "audio", "video", "lyric", "remaster",
+                "visualizer", "mv", "hd", "4k", "explicit", "clean version",
+                "taylor's version", "version", "live", "acoustic", "remix",
+                "sped up", "slowed", "instrumental", "karaoke", "cover",
+            ]
+            .iter()
+            .any(|k| inner.contains(k));
+            if junk {
+                t.replace_range(i..=j, " ");
+            } else {
+                break;
+            }
+        }
+    }
+    // Suffix " - ..." berisi kata kunci dibuang.
+    if let Some(i) = t.find(" - ") {
+        let tail = t[i + 3..].to_lowercase();
+        if ["official", "audio", "video", "lyric", "remaster", "feat", "visualizer"]
+            .iter()
+            .any(|k| tail.contains(k))
+        {
+            t.truncate(i);
+        }
+    }
+    // Ekor feat./ft. di luar kurung.
+    let lower = t.to_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " featuring "] {
+        if let Some(i) = lower.find(marker) {
+            t.truncate(i);
+            break;
+        }
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Artis pertama saja: "A, B & C feat. D" -> "A".
+fn first_artist(artist: &str) -> String {
+    let mut a = artist.trim().to_string();
+    let lower = a.to_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " featuring "] {
+        if let Some(i) = lower.find(marker) {
+            a.truncate(i);
+            break;
+        }
+    }
+    for sep in [',', '&'] {
+        if let Some(i) = a.find(sep) {
+            a.truncate(i);
+        }
+    }
+    a.trim().trim_end_matches('-').trim().to_string()
+}
+
+fn token_overlap(a: &str, b: &str) -> f64 {
+    let ta: Vec<&str> = a.split_whitespace().collect();
+    let tb: Vec<&str> = b.split_whitespace().collect();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let hit = ta.iter().filter(|w| tb.contains(w)).count();
+    hit as f64 / ta.len().max(tb.len()) as f64
+}
+
+/// Kandidat LRCLIB terbaik dengan skor: sinkron >> judul/artis cocok
+/// (setelah normalisasi) >> durasi terdekat. Toleransi durasi
+/// bertingkat: <=5 dtk ideal, <=15 diterima, <=30 diterima hanya
+/// bila judul+artis sangat cocok (versi beda intro/outro) — offset
+/// manual di UI menutup selisih sinkronnya. Di atas itu ditolak.
 fn pick_lrclib(candidates: &[Value], title: &str, artist: &str, duration: u32) -> Option<Value> {
-    let want_title = normalize(title);
-    let want_artist = normalize(artist);
+    let want_title = normalize(&clean_lyrics_title(title));
+    let raw_title = normalize(title);
+    let want_artist = normalize(&first_artist(artist));
     let mut best: Option<(i64, &Value)> = None;
     for c in candidates {
         if c.get("instrumental").and_then(|v| v.as_bool()) == Some(true) {
@@ -708,19 +799,22 @@ fn pick_lrclib(candidates: &[Value], title: &str, artist: &str, duration: u32) -
         if !synced && !plain {
             continue;
         }
-        let cand_title = normalize(c.get("trackName").and_then(|v| v.as_str()).unwrap_or(""));
-        let cand_artist = normalize(c.get("artistName").and_then(|v| v.as_str()).unwrap_or(""));
-        if cand_title != want_title
-            && !cand_title.contains(&want_title)
-            && !want_title.contains(&cand_title)
-        {
+        let cand_title_raw = c.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
+        let cand_title = normalize(&clean_lyrics_title(cand_title_raw));
+        let title_exact = cand_title == want_title || normalize(cand_title_raw) == raw_title;
+        let title_sim = token_overlap(&cand_title, &want_title);
+        if !title_exact && title_sim < 0.8 {
             continue;
         }
-        if !want_artist.is_empty()
-            && cand_artist != want_artist
-            && !cand_artist.contains(&want_artist)
-            && !want_artist.contains(&cand_artist)
-        {
+        let cand_artist = normalize(&first_artist(
+            c.get("artistName").and_then(|v| v.as_str()).unwrap_or(""),
+        ));
+        let artist_exact = want_artist.is_empty()
+            || cand_artist == want_artist
+            || cand_artist.contains(&want_artist)
+            || want_artist.contains(&cand_artist);
+        let artist_sim = token_overlap(&cand_artist, &want_artist);
+        if !want_artist.is_empty() && !artist_exact && artist_sim < 0.5 {
             continue;
         }
         let cand_dur = c.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -729,11 +823,27 @@ fn pick_lrclib(candidates: &[Value], title: &str, artist: &str, duration: u32) -
         } else {
             30.0
         };
-        if duration > 0 && cand_dur > 0.0 && diff > 5.0 {
-            continue;
+        if duration > 0 && cand_dur > 0.0 {
+            let limit = if title_exact && artist_exact { 30.0 } else { 15.0 };
+            if diff > limit {
+                continue;
+            }
         }
-        // Skor rendah = lebih baik: sinkron jauh lebih penting dari durasi.
-        let score = (if synced { 0 } else { 10_000 }) + (diff * 10.0) as i64;
+        let mut score: i64 = if synced { 0 } else { 100_000 };
+        if !title_exact {
+            score += ((1.0 - title_sim) * 10_000.0) as i64;
+        }
+        if !artist_exact {
+            score += ((1.0 - artist_sim) * 5_000.0) as i64;
+        }
+        // Durasi: tier ketat jauh lebih murah dari tier longgar.
+        score += if diff <= 5.0 {
+            (diff * 10.0) as i64
+        } else if diff <= 15.0 {
+            500 + (diff * 10.0) as i64
+        } else {
+            2_000 + (diff * 10.0) as i64
+        };
         if best.map(|(s, _)| score < s).unwrap_or(true) {
             best = Some((score, c));
         }
@@ -741,12 +851,25 @@ fn pick_lrclib(candidates: &[Value], title: &str, artist: &str, duration: u32) -
     best.map(|(_, c)| c.clone())
 }
 
+fn has_synced(v: &Value) -> bool {
+    v.get("syncedLyrics")
+        .and_then(|x| x.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+}
+
 fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> CoreResult<Option<Lyrics>> {
     if title.trim().is_empty() {
         return Ok(None);
     }
+    let cleaned = clean_lyrics_title(title);
+    let first = first_artist(artist);
     let mut candidates: Vec<Value> = Vec::new();
-    // /api/get dengan durasi adalah pencocokan paling presisi.
+    // Varian query berurutan, berhenti begitu sinkron ketemu:
+    // 1) get presisi judul/artis asli + durasi
+    // 2) search asli, 3) search judul bersih + artis pertama,
+    // 4) search bebas q=judul bersih + artis pertama.
+    let mut queries: Vec<String> = Vec::new();
     let mut q = format!(
         "get?artist_name={}&track_name={}",
         urlencode(artist),
@@ -755,32 +878,37 @@ fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> CoreResult<Option<
     if duration > 0 {
         q.push_str(&format!("&duration={duration}"));
     }
-    if let Some(one) = lrclib_get(&q)? {
-        candidates.push(one);
+    queries.push(q);
+    queries.push(format!(
+        "search?artist_name={}&track_name={}",
+        urlencode(artist),
+        urlencode(title)
+    ));
+    if cleaned != title || first != artist {
+        queries.push(format!(
+            "search?artist_name={}&track_name={}",
+            urlencode(&first),
+            urlencode(&cleaned)
+        ));
     }
-    let picked = pick_lrclib(&candidates, title, artist, duration);
-    let picked = match picked {
-        Some(p)
-            if p.get("syncedLyrics")
-                .and_then(|v| v.as_str())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false) =>
-        {
-            Some(p)
+    queries.push(format!(
+        "search?q={}",
+        urlencode(&format!("{cleaned} {first}"))
+    ));
+    queries.dedup();
+    let mut picked: Option<Value> = None;
+    for q in &queries {
+        match lrclib_get(q) {
+            Ok(Some(Value::Array(arr))) => candidates.extend(arr),
+            Ok(Some(one)) => candidates.push(one),
+            Ok(None) => {}
+            Err(_) => continue, // satu varian gagal != semua gagal
         }
-        _ => {
-            // Belum sinkron / belum ketemu: cari kandidat lain.
-            let q = format!(
-                "search?artist_name={}&track_name={}",
-                urlencode(artist),
-                urlencode(title)
-            );
-            if let Some(Value::Array(arr)) = lrclib_get(&q)? {
-                candidates.extend(arr);
-            }
-            pick_lrclib(&candidates, title, artist, duration).or(picked)
+        picked = pick_lrclib(&candidates, title, artist, duration);
+        if picked.as_ref().map(has_synced).unwrap_or(false) {
+            break;
         }
-    };
+    }
     let Some(picked) = picked else { return Ok(None) };
     if let Some(synced) = picked.get("syncedLyrics").and_then(|v| v.as_str()) {
         let lines = parse_lrc(synced);
@@ -1766,7 +1894,7 @@ mod tests {
     #[test]
     fn pick_lrclib_prefers_synced_and_close_duration() {
         let cands = vec![
-            json!({"trackName":"Evaluasi","artistName":"Hindia","duration":210.0,
+            json!({"trackName":"Evaluasi","artistName":"Hindia","duration":240.0,
                    "syncedLyrics":"[00:01.00] jauh"}),
             json!({"trackName":"Evaluasi","artistName":"Hindia","duration":197.0,
                    "plainLyrics":"polos saja"}),
@@ -1779,6 +1907,31 @@ mod tests {
         assert_eq!(picked["duration"], json!(198.0));
         // Durasi meleset jauh semua -> tidak ada yang dipilih.
         assert!(pick_lrclib(&cands[..1], "Evaluasi", "Hindia", 197).is_none());
+    }
+
+    #[test]
+    fn clean_lyrics_title_and_first_artist() {
+        assert_eq!(clean_lyrics_title("Sesi Potret (feat. Ari Lesmana)"), "Sesi Potret");
+        assert_eq!(clean_lyrics_title("Bohemian Rhapsody (Remastered 2011)"), "Bohemian Rhapsody");
+        assert_eq!(clean_lyrics_title("Teh Hijau (Official Audio)"), "Teh Hijau");
+        assert_eq!(clean_lyrics_title("Stay feat. Someone"), "Stay");
+        assert_eq!(first_artist("eńau & Ari Lesmana"), "eńau");
+        assert_eq!(first_artist("The Kid LAROI, Justin Bieber"), "The Kid LAROI");
+        assert_eq!(first_artist("Lady Gaga, Bruno Mars"), "Lady Gaga");
+    }
+
+    #[test]
+    fn pick_lrclib_tiered_duration_and_variants() {
+        // Durasi beda 25 dtk tapi judul+artis persis: diterima tier longgar.
+        let cands = vec![json!({"trackName":"Sial","artistName":"Mahalini","duration":244.0,
+            "syncedLyrics":"[00:01.00] sial"})];
+        assert!(pick_lrclib(&cands, "Sial (Official Audio)", "Mahalini", 219).is_some());
+        // Beda 60 dtk: tetap ditolak.
+        assert!(pick_lrclib(&cands, "Sial", "Mahalini", 184).is_none());
+        // Judul feat. cocok dengan kandidat polos.
+        let cands2 = vec![json!({"trackName":"Sesi Potret","artistName":"enau","duration":243.0,
+            "syncedLyrics":"[00:01.00] potret"})];
+        assert!(pick_lrclib(&cands2, "Sesi Potret (feat. Ari Lesmana)", "eńau & Ari Lesmana", 243).is_some());
     }
 
     #[test]

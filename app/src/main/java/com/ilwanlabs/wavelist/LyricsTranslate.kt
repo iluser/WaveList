@@ -47,16 +47,16 @@ import kotlinx.coroutines.withContext
 class LyricsTranslationStore(context: Context) {
     private val dir = File(context.filesDir, "lyrics-translation").apply { mkdirs() }
 
-    private fun fileFor(videoId: String): File =
-        File(dir, videoId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
+    private fun fileFor(videoId: String, target: String = "id"): File =
+        File(dir, videoId.replace(Regex("[^A-Za-z0-9_-]"), "_") + "." + target + ".json")
 
     /**
      * Terjemahan tersimpan untuk [videoId] bila hash baris aslinya sama
      * dengan [sourceLines] (lirik bisa berganti sumber/versi — terjemahan
      * lama yang tidak sejajar baris tidak boleh dipakai).
      */
-    fun get(videoId: String, sourceLines: List<String>): List<String?>? = try {
-        val f = fileFor(videoId)
+    fun get(videoId: String, sourceLines: List<String>, target: String = "id"): List<String?>? = try {
+        val f = fileFor(videoId, target)
         if (!f.exists()) {
             null
         } else {
@@ -79,7 +79,7 @@ class LyricsTranslationStore(context: Context) {
     }
 
     @Synchronized
-    fun save(videoId: String, sourceLines: List<String>, translated: List<String?>) {
+    fun save(videoId: String, sourceLines: List<String>, translated: List<String?>, target: String = "id") {
         if (translated.size != sourceLines.size) return
         // Hasil sebagian pun disimpan (19 Des 2026): retry hanya
         // mengambil baris yang bolong, tidak membakar kuota ulang
@@ -89,14 +89,14 @@ class LyricsTranslationStore(context: Context) {
             translated.forEach { arr.put(it ?: JSONObject.NULL) }
             val obj = JSONObject()
                 .put("version", 1)
-                .put("target", "id")
+                .put("target", target)
                 .put("sourceHash", lyricsLinesHash(sourceLines))
                 .put("lines", arr)
-            val target = fileFor(videoId)
-            val tmp = File(dir, target.name + ".tmp")
+            val targetFile = fileFor(videoId, target)
+            val tmp = File(dir, targetFile.name + ".tmp")
             tmp.writeText(obj.toString())
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+            if (!tmp.renameTo(targetFile)) {
+                tmp.copyTo(targetFile, overwrite = true)
                 tmp.delete()
             }
         } catch (_: Exception) {
@@ -143,6 +143,7 @@ object LyricsTranslator {
      * (circuit breaker) — fallback satunya yang lanjut.
      */
     suspend fun translateToIndonesian(
+        targetLang: String = "id",
         sourceLines: List<String>,
         priorityIndex: Int = 0,
         initial: List<String?>? = null,
@@ -194,7 +195,7 @@ object LyricsTranslator {
                     semaphore.withPermit {
                         val texts = chunk.map { sourceLines[it] }
                         val outcome = runCatching {
-                            translateChunk(texts, providers)
+                            translateChunk(texts, providers, targetLang)
                         }
                         synchronized(lock) {
                             outcome.onSuccess { translated ->
@@ -244,13 +245,13 @@ object LyricsTranslator {
      * tidak sejajar -> coba per baris (hanya kasus itu; kegagalan
      * penyedia TIDAK diulang per baris, itu membakar kuota).
      */
-    private fun translateChunk(texts: List<String>, providers: Providers): List<String> {
+    private fun translateChunk(texts: List<String>, providers: Providers, targetLang: String = "id"): List<String> {
         val joined = texts.joinToString("\n")
         val errors = mutableListOf<String>()
         var misaligned = false
         val attempts: List<Pair<String, (String) -> String>> = listOf(
-            "MyMemory" to ::myMemory,
-            "Google" to ::googleGtx,
+            "MyMemory" to { myMemory(it, targetLang) },
+            "Google" to { googleGtx(it, targetLang) },
         )
         for ((name, attempt) in attempts) {
             val dead = if (name == "MyMemory") providers.myMemoryDead
@@ -276,7 +277,7 @@ object LyricsTranslator {
         }
         if (misaligned && texts.size > 1) {
             val singles = texts.map { single ->
-                runCatching { translateChunk(listOf(single), providers) }
+                runCatching { translateChunk(listOf(single), providers, targetLang) }
                     .getOrNull()?.firstOrNull()
             }
             if (singles.all { it != null }) return singles.filterNotNull()
@@ -284,10 +285,10 @@ object LyricsTranslator {
         throw IllegalStateException(errors.joinToString("; "))
     }
 
-    private fun myMemory(text: String): String {
+    private fun myMemory(text: String, targetLang: String): String {
         val url = "https://api.mymemory.translated.net/get?q=" +
             URLEncoder.encode(text, "UTF-8") +
-            "&langpair=" + URLEncoder.encode("autodetect|id", "UTF-8")
+            "&langpair=" + URLEncoder.encode("autodetect|$targetLang", "UTF-8")
         val obj = JSONObject(httpGet(url))
         val status = obj.optInt("responseStatus", 0)
         val translated = obj.optJSONObject("responseData")
@@ -304,9 +305,9 @@ object LyricsTranslator {
         return translated
     }
 
-    private fun googleGtx(text: String): String {
+    private fun googleGtx(text: String, targetLang: String): String {
         val url = "https://translate.googleapis.com/translate_a/single" +
-            "?client=gtx&sl=auto&tl=id&dt=t&q=" + URLEncoder.encode(text, "UTF-8")
+            "?client=gtx&sl=auto&tl=$targetLang&dt=t&q=" + URLEncoder.encode(text, "UTF-8")
         val root = JSONArray(httpGet(url))
         val segments = root.optJSONArray(0)
             ?: throw IllegalStateException("respons Google kosong")

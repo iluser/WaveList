@@ -778,7 +778,7 @@ fun WaveListApp() {
     val metadataCache = remember { MetadataCache(context) }
     val historyStore = remember { HistoryStore(context) }
     val lyricsCache = remember { LyricsCache(context) }
-    val settingsStore = remember { SettingsStore(context) }
+    val settingsStore = remember { SettingsStore(context).also { I18n.pref = it.uiLanguage } }
     var streamQuality by remember { mutableStateOf(settingsStore.quality) }
     // Kualitas efektif sesi ini: bisa diturunkan otomatis saat jaringan
     // tidak cukup (buffering lama), naik lagi untuk lagu berikutnya
@@ -872,6 +872,7 @@ fun WaveListApp() {
     var lyricsForVideoId by remember { mutableStateOf<String?>(null) }
     var lyricsLoading by remember { mutableStateOf(false) }
     var lyricsError by remember { mutableStateOf<String?>(null) }
+    var lyricsRetry by remember { mutableIntStateOf(0) }
 
     // Antrean ala Spotify: konteks putar (hasil cari/playlist) + ekor
     // lagu terkait yang diambil otomatis dan diisi ulang (radio).
@@ -1659,21 +1660,24 @@ fun WaveListApp() {
 
     // Lirik lagu berjalan: cache disk dulu (offline tetap tampil),
     // lalu inti Rust. Kegagalan lirik tidak mengganggu putaran.
-    LaunchedEffect(currentSong?.videoId) {
+    LaunchedEffect(currentSong?.videoId, lyricsRetry) {
         val song = currentSong ?: return@LaunchedEffect
-        if (lyricsForVideoId == song.videoId && (currentLyrics != null || lyricsLoading)) {
+        if (lyricsRetry == 0 && lyricsForVideoId == song.videoId &&
+            (currentLyrics != null || lyricsLoading)) {
             return@LaunchedEffect
         }
         lyricsForVideoId = song.videoId
         currentLyrics = null
         lyricsError = null
         // Lagu terunduh: lirik permanennya selalu ada offline.
-        val saved = DownloadEngine.savedLyrics(song.videoId)
+        val saved = if (lyricsRetry == 0) DownloadEngine.savedLyrics(song.videoId) else null
         if (saved != null) {
             if (lyricsForVideoId == song.videoId) currentLyrics = saved
             return@LaunchedEffect
         }
-        val cached = withContext(Dispatchers.IO) { lyricsCache.get(song.videoId) }
+        val cached = if (lyricsRetry == 0) {
+            withContext(Dispatchers.IO) { lyricsCache.get(song.videoId) }
+        } else null
         if (cached != null) {
             if (lyricsForVideoId == song.videoId) currentLyrics = cached
             return@LaunchedEffect
@@ -1697,7 +1701,7 @@ fun WaveListApp() {
             if (lyricsForVideoId == song.videoId) currentLyrics = fresh
         } catch (e: Exception) {
             if (lyricsForVideoId == song.videoId) {
-                lyricsError = "Lirik tidak tersedia untuk lagu ini."
+                lyricsError = t("Lirik tidak tersedia untuk lagu ini.")
             }
         } finally {
             if (lyricsForVideoId == song.videoId) lyricsLoading = false
@@ -1909,31 +1913,31 @@ fun WaveListApp() {
                         selected = tab == 0,
                         onClick = { tab = 0; selectedPlaylistId = null },
                         icon = { NavGlyph(Glyph.Home, selected = tab == 0) },
-                        label = { Text("Beranda") },
+                        label = { Text(t("Beranda")) },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
                         icon = { NavGlyph(Glyph.Search, selected = tab == 1) },
-                        label = { Text("Cari") },
+                        label = { Text(t("Cari")) },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
                         icon = { NavGlyph(Glyph.List, selected = tab == 2) },
-                        label = { Text("Playlist") },
+                        label = { Text(t("Playlist")) },
                     )
                     NavigationBarItem(
                         selected = tab == 3,
                         onClick = { tab = 3; selectedPlaylistId = null },
                         icon = { NavGlyph(Glyph.Folder, selected = tab == 3) },
-                        label = { Text("Lokal") },
+                        label = { Text(t("Lokal")) },
                     )
                     NavigationBarItem(
                         selected = tab == 4,
                         onClick = { tab = 4 },
                         icon = { NavGlyph(Glyph.Download, selected = tab == 4) },
-                        label = { Text("Unduhan") },
+                        label = { Text(t("Unduhan")) },
                     )
                 }
             }
@@ -2000,7 +2004,7 @@ fun WaveListApp() {
                             value = query,
                             onValueChange = { query = it },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Cari lagu atau artis…") },
+                            placeholder = { Text(t("Cari lagu atau artis…")) },
                             singleLine = true,
                             leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
                             trailingIcon = {
@@ -2016,7 +2020,7 @@ fun WaveListApp() {
                         )
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = { doSearch(query) }, enabled = !searching) {
-                            Text("Cari")
+                            Text(t("Cari"))
                         }
                     }
 
@@ -2089,7 +2093,7 @@ fun WaveListApp() {
                     isPlaying = isPlaying,
                     resolvingVideoId = resolvingVideoId,
                     isLiked = { isLiked(it) },
-                    onPlay = { index, songs -> playContext(songs, index, "Unduhan") },
+                    onPlay = { index, songs -> playContext(songs, index, t("Unduhan")) },
                     onShufflePlay = { songs ->
                         playContext(songs.shuffled(Random), 0, "Unduhan (acak)")
                     },
@@ -2375,6 +2379,7 @@ fun WaveListApp() {
             onSeek = { controller?.seekTo(it) },
             onToggleLike = { toggleLike(lyricsSong) },
             keepScreenOn = lyricsKeepScreenOn,
+            onRetryLyrics = { lyricsRetry++ },
             onToggleKeepScreenOn = {
                 setLyricsKeepScreenOn(!lyricsKeepScreenOn)
                 toast = if (lyricsKeepScreenOn) {
@@ -2415,7 +2420,7 @@ fun WaveListApp() {
     addToPlaylistSong?.let { song ->
         AlertDialog(
             onDismissRequest = { addToPlaylistSong = null },
-            title = { Text("Tambah ke playlist") },
+            title = { Text(t("Tambah ke playlist")) },
             text = {
                 Column {
                     Text(
@@ -2463,10 +2468,10 @@ fun WaveListApp() {
                 TextButton(onClick = {
                     createRequest = CreatePlaylistRequest(song)
                     addToPlaylistSong = null
-                }) { Text("Buat playlist baru") }
+                }) { Text(t("Buat playlist baru")) }
             },
             dismissButton = {
-                TextButton(onClick = { addToPlaylistSong = null }) { Text("Batal") }
+                TextButton(onClick = { addToPlaylistSong = null }) { Text(t("Batal")) }
             },
         )
     }
@@ -2475,7 +2480,7 @@ fun WaveListApp() {
         NameDialog(
             title = "Buat playlist",
             initial = "",
-            confirmLabel = "Buat",
+            confirmLabel = t("Buat"),
             onDismiss = { createRequest = null },
             onConfirm = { name ->
                 createPlaylist(name, req.song)
@@ -2506,7 +2511,7 @@ fun WaveListApp() {
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text("Hapus playlist?") },
+            title = { Text(t("Hapus playlist?")) },
             text = {
                 Text(
                     "Playlist \"${target.name}\" (${target.songs.size} lagu) akan dihapus " +
@@ -2519,10 +2524,10 @@ fun WaveListApp() {
                     if (selectedPlaylistId == target.id) selectedPlaylistId = null
                     toast = "Playlist \"${target.name}\" dihapus"
                     deleteTarget = null
-                }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                }) { Text(t("Hapus"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("Batal") }
+                TextButton(onClick = { deleteTarget = null }) { Text(t("Batal")) }
             },
         )
     }
@@ -2548,10 +2553,10 @@ fun WaveListApp() {
                     }
                     toast = "Riwayat putar dihapus"
                     clearHistoryTarget = false
-                }) { Text("Hapus", color = MaterialTheme.colorScheme.error) }
+                }) { Text(t("Hapus"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { clearHistoryTarget = false }) { Text("Batal") }
+                TextButton(onClick = { clearHistoryTarget = false }) { Text(t("Batal")) }
             },
         )
     }
@@ -2574,7 +2579,7 @@ fun WaveListApp() {
                 }) { Text("Hapus semua", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteAllDownloadsTarget = false }) { Text("Batal") }
+                TextButton(onClick = { deleteAllDownloadsTarget = false }) { Text(t("Batal")) }
             },
         )
     }
@@ -2596,7 +2601,7 @@ fun NameDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                placeholder = { Text("Nama playlist…") },
+                placeholder = { Text(t("Nama playlist…")) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(
@@ -2611,7 +2616,7 @@ fun NameDialog(
             ) { Text(confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
+            TextButton(onClick = onDismiss) { Text(t("Batal")) }
         },
     )
 }
@@ -2740,7 +2745,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Statistik dengar",
+                            t("Statistik dengar"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -2783,7 +2788,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(14.dp))
-                    Button(onClick = { onGoSearch(null) }) { Text("Cari lagu") }
+                    Button(onClick = { onGoSearch(null) }) { Text(t("Cari lagu")) }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Atau coba contoh ini:",
@@ -2802,23 +2807,23 @@ fun HomeScreen(
 
         if (recent.isNotEmpty()) {
             item {
-                HomeSectionHeader("Terakhir diputar") {
+                HomeSectionHeader(t("Terakhir diputar")) {
                     TextButton(onClick = onClearHistory) {
-                        Text("Hapus riwayat", color = MaterialTheme.colorScheme.error)
+                        Text(t("Hapus riwayat"), color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
             itemsIndexed(recent, key = { _, e -> "recent-" + e.song.videoId }) { index, entry ->
-                songRow(entry.song, recent.map { it.song }, index, "Terakhir diputar",
+                songRow(entry.song, recent.map { it.song }, index, t("Terakhir diputar"),
                     Modifier.animateItem().entrance("recent-" + entry.song.videoId, index))
             }
         }
 
         if (mostPlayed.any { it.playCount > 1 }) {
-            item { HomeSectionHeader("Sering diputar") }
+            item { HomeSectionHeader(t("Sering diputar")) }
             itemsIndexed(mostPlayed, key = { _, e -> "most-" + e.song.videoId }) { index, entry ->
                 Column {
-                    songRow(entry.song, mostPlayed.map { it.song }, index, "Sering diputar",
+                    songRow(entry.song, mostPlayed.map { it.song }, index, t("Sering diputar"),
                         Modifier.animateItem().entrance("most-" + entry.song.videoId, index))
                     Text(
                         "diputar ${entry.playCount}×",
@@ -2834,7 +2839,7 @@ fun HomeScreen(
         // keadaan kosong jujur sebelum ada riwayat/disukai.
         item {
             HomeSectionHeader(
-                "Mix Harian Untuk Bos",
+                t("Mix Harian Untuk Bos"),
                 subtitle = "Mix harian · diperbarui besok",
             ) {
                 if (dailyMixLoading) {
@@ -2896,7 +2901,7 @@ fun HomeScreen(
             }
         }
 
-        item { HomeSectionHeader("Playlist Bos") }
+        item { HomeSectionHeader(t("Playlist Bos")) }
         item {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -2966,7 +2971,7 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Unduhan",
+                            t("Unduhan"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -3029,7 +3034,7 @@ fun PlaylistListScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Playlist Bos",
+                t("Playlist Bos"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
@@ -3038,7 +3043,7 @@ fun PlaylistListScreen(
                 GlyphIcon(Glyph.Plus, Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.onPrimary)
                 Spacer(Modifier.width(6.dp))
-                Text("Buat")
+                Text(t("Buat"))
             }
         }
         OutlinedButton(
@@ -3157,12 +3162,12 @@ fun PlaylistDetailScreen(
                     GlyphIcon(Glyph.Play, Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(6.dp))
-                    Text("Putar")
+                    Text(t("Putar"))
                 }
                 OutlinedButton(onClick = onShufflePlay, modifier = Modifier.weight(1f)) {
                     GlyphIcon(Glyph.Shuffle, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Acak")
+                    Text(t("Acak"))
                 }
             }
             val onlineSongs = playlist.songs.filter { !it.isLocal }
@@ -3427,7 +3432,7 @@ fun MiniPlayer(
                 IconButton(
                     onClick = onStop,
                     modifier = Modifier.semantics {
-                        contentDescription = "Hentikan musik"
+                        contentDescription = t("Hentikan musik")
                     },
                 ) {
                     GlyphIcon(
@@ -3585,7 +3590,7 @@ fun PlayerScreen(
                             GlyphIcon(Glyph.ChevronDown, Modifier.size(28.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Sedang diputar",
+                            Text(t("Sedang diputar"),
                                 style = MaterialTheme.typography.titleMedium)
                             if (queueLabel.isNotBlank()) {
                                 Text(
@@ -3612,7 +3617,7 @@ fun PlayerScreen(
                         IconButton(
                             onClick = onOpenCarMode,
                             modifier = Modifier.semantics {
-                                contentDescription = "Mode mobil"
+                                contentDescription = t("Mode mobil")
                             },
                         ) {
                             GlyphIcon(Glyph.Car, Modifier.size(26.dp), tint = muted)
@@ -3789,7 +3794,7 @@ fun PlayerScreen(
                             tint = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Antrean")
+                        Text(t("Antrean"))
                     }
                     OutlinedButton(
                         onClick = onOpenLyrics,
@@ -3797,7 +3802,7 @@ fun PlayerScreen(
                     ) {
                         GlyphIcon(Glyph.Lyrics, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Lirik")
+                        Text(t("Lirik"))
                     }
                 }
                 // Stop eksplisit, beda dari jeda: musik berhenti total,
@@ -3806,11 +3811,11 @@ fun PlayerScreen(
                     onClick = onStop,
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 2.dp)
-                        .semantics { contentDescription = "Hentikan musik" },
+                        .semantics { contentDescription = t("Hentikan musik") },
                 ) {
                     GlyphIcon(Glyph.Stop, Modifier.size(16.dp), tint = muted)
                     Spacer(Modifier.width(8.dp))
-                    Text("Hentikan musik", color = muted)
+                    Text(t("Hentikan musik"), color = muted)
                 }
             }
 
@@ -3823,7 +3828,7 @@ fun PlayerScreen(
                     GlyphIcon(Glyph.List, Modifier.size(22.dp), tint = primary)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Berikutnya",
+                        t("Berikutnya"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -3859,7 +3864,7 @@ fun PlayerScreen(
             itemsIndexed(queue, key = { _, e -> e.song.videoId }) { index, entry ->
                 if (entry.related && (index == 0 || !queue[index - 1].related)) {
                     Text(
-                        "Lagu terkait",
+                        t("Lagu terkait"),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = primary,
@@ -4014,13 +4019,13 @@ fun DownloadsScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text(
-                "Unduhan",
+                t("Unduhan"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
             Text(
                 when {
-                    records.isEmpty() && active.isEmpty() -> "Belum ada lagu terunduh"
+                    records.isEmpty() && active.isEmpty() -> t("Belum ada lagu terunduh")
                     records.isEmpty() ->
                         "${active.size} lagu sedang diunduh/antre" +
                             if (failedCount > 0) " · $failedCount gagal, bisa coba lagi" else ""
@@ -4041,12 +4046,12 @@ fun DownloadsScreen(
                     GlyphIcon(Glyph.Play, Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(Modifier.width(6.dp))
-                    Text("Putar semua")
+                    Text(t("Putar semua"))
                 }
                 OutlinedButton(onClick = { onShufflePlay(songs) }, modifier = Modifier.weight(1f)) {
                     GlyphIcon(Glyph.Shuffle, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Acak")
+                    Text(t("Acak"))
                 }
             }
             OutlinedButton(
@@ -4057,7 +4062,7 @@ fun DownloadsScreen(
                 GlyphIcon(Glyph.Trash, Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.error)
                 Spacer(Modifier.width(6.dp))
-                Text("Hapus semua unduhan", color = MaterialTheme.colorScheme.error)
+                Text(t("Hapus semua unduhan"), color = MaterialTheme.colorScheme.error)
             }
         }
         if (records.isEmpty() && active.isEmpty()) {
@@ -4066,7 +4071,7 @@ fun DownloadsScreen(
                 body = "Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist " +
                     "sekaligus. Lagu terunduh diputar dari file di HP ini — " +
                     "mode pesawat pun tetap bunyi. Liriknya ikut tersimpan.",
-                actionLabel = "Cari lagu",
+                actionLabel = t("Cari lagu"),
                 onAction = onGoSearch,
             )
         } else {
@@ -4151,14 +4156,14 @@ fun DownloadsScreen(
                                                         if (isNotEmpty()) append(" · ")
                                                         append(it)
                                                     }
-                                                    if (isEmpty()) append("Menyiapkan…")
+                                                    if (isEmpty()) append(t("Menyiapkan…"))
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             TextButton(onClick = { onCancelDownload(song) }) {
-                                                Text("Batalkan")
+                                                Text(t("Batalkan"))
                                             }
                                         }
                                     }
@@ -4175,7 +4180,7 @@ fun DownloadsScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(onClick = { onCancelDownload(song) }) {
-                                        Text("Batalkan")
+                                        Text(t("Batalkan"))
                                     }
                                 }
                                 is DownloadState.Failed -> Column(
@@ -4194,12 +4199,12 @@ fun DownloadsScreen(
                                             Text(
                                                 if (state.percent != null && state.percent > 0)
                                                     "Coba lagi (lanjut dari ${state.percent}%)"
-                                                else "Coba lagi"
+                                                else t("Coba lagi")
                                             )
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         TextButton(onClick = { onCancelDownload(song) }) {
-                                            Text("Buang")
+                                            Text(t("Buang"))
                                         }
                                     }
                                 }
@@ -4256,7 +4261,7 @@ fun SleepTimerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Sleep timer") },
+        title = { Text(t("Sleep timer")) },
         text = {
             Column {
                 if (activeLabel != null) {
@@ -4287,19 +4292,19 @@ fun SleepTimerDialog(
                     onClick = onPickEndOfTrack,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Akhir lagu ini", modifier = Modifier.fillMaxWidth())
+                    Text(t("Akhir lagu ini"), modifier = Modifier.fillMaxWidth())
                 }
             }
         },
         confirmButton = {
             if (activeLabel != null) {
                 TextButton(onClick = onCancelTimer) {
-                    Text("Batalkan timer", color = MaterialTheme.colorScheme.error)
+                    Text(t("Batalkan timer"), color = MaterialTheme.colorScheme.error)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Tutup") }
+            TextButton(onClick = onDismiss) { Text(t("Tutup")) }
         },
     )
 }
@@ -4385,7 +4390,7 @@ fun SettingsScreen(
                     }
                     Column {
                         Text(
-                            "Pengaturan",
+                            t("Pengaturan"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -4401,7 +4406,51 @@ fun SettingsScreen(
             item { UpdateSettingsSection() }
 
             item {
-                SettingsHeader("Kualitas stream", "Mode hemat kuota untuk putar online")
+                val langStore = remember { SettingsStore(context) }
+                var uiLang by remember { mutableStateOf(langStore.uiLanguage) }
+                var trTarget by remember { mutableStateOf(langStore.translationTarget) }
+                SettingsHeader(t("Bahasa"), "Indonesia · English · 中文")
+                for ((code, label) in listOf(
+                    "system" to t("Ikuti sistem"), "id" to "Indonesia",
+                    "en" to "English", "zh" to "中文简体",
+                )) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                uiLang = code; langStore.uiLanguage = code; I18n.pref = code
+                            }
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = uiLang == code, onClick = {
+                            uiLang = code; langStore.uiLanguage = code; I18n.pref = code
+                        })
+                        Spacer(Modifier.width(8.dp)); Text(label, fontWeight = FontWeight.Bold)
+                    }
+                }
+                SettingsHeader(t("Bahasa terjemahan lirik"), t("Ikuti bahasa aplikasi"))
+                for ((code, label) in listOf(
+                    "follow" to t("Ikuti bahasa aplikasi"), "id" to "Indonesia",
+                    "en" to "English", "zh" to "中文", "es" to "Español",
+                    "ja" to "日本語", "ko" to "한국어",
+                )) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { trTarget = code; langStore.translationTarget = code }
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = trTarget == code, onClick = {
+                            trTarget = code; langStore.translationTarget = code
+                        })
+                        Spacer(Modifier.width(8.dp)); Text(label, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(t("Kualitas stream"), "Mode hemat kuota untuk putar online")
                 for (option in StreamQuality.entries) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -4436,7 +4485,7 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Kualitas unduhan",
+                    t("Kualitas unduhan"),
                     "File lebih kecil = unduhan lebih cepat selesai",
                 )
                 val options: List<Pair<StreamQuality?, String>> = listOf(
@@ -4462,7 +4511,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                option?.label ?: "Sama dengan stream",
+                                option?.label ?: t("Sama dengan stream"),
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
@@ -4477,7 +4526,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader("Sleep timer", "Berhenti sendiri sesudah durasi / akhir lagu")
+                SettingsHeader(t("Sleep timer"), "Berhenti sendiri sesudah durasi / akhir lagu")
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(onClick = onSleepTimer)
@@ -4501,7 +4550,7 @@ fun SettingsScreen(
                             color = muted,
                         )
                     }
-                    Text("Pilih", color = primary, fontWeight = FontWeight.Bold)
+                    Text(t("Pilih"), color = primary, fontWeight = FontWeight.Bold)
                 }
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
@@ -4631,12 +4680,12 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = onOpenImport,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Impor playlist Spotify / YouTube") }
+                    ) { Text(t("Impor playlist Spotify / YouTube")) }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = onOpenStats,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Statistik dengar") }
+                    ) { Text(t("Statistik dengar")) }
                     Spacer(Modifier.height(14.dp))
                     Text(
                         "Cadangan berisi playlist (termasuk Lagu Disukai), " +
@@ -4650,9 +4699,9 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onExportBackup) { Text("Ekspor") }
-                        OutlinedButton(onClick = onShareBackup) { Text("Bagikan") }
-                        OutlinedButton(onClick = onImportBackup) { Text("Impor") }
+                        Button(onClick = onExportBackup) { Text(t("Ekspor")) }
+                        OutlinedButton(onClick = onShareBackup) { Text(t("Bagikan")) }
+                        OutlinedButton(onClick = onImportBackup) { Text(t("Impor")) }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -4660,7 +4709,7 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Mode mobil",
+                    t("Mode mobil"),
                     "Tombol sangat besar, layar tetap menyala",
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -4683,7 +4732,7 @@ fun SettingsScreen(
                             tint = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Buka mode mobil")
+                        Text(t("Buka mode mobil"))
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -4691,7 +4740,7 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Bagikan aplikasi",
+                    t("Bagikan aplikasi"),
                     "Kirim APK WaveList ke HP lain, tanpa internet",
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -4766,7 +4815,7 @@ fun SettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Menyiapkan APK…")
                         } else {
-                            Text("Bagikan WaveList")
+                            Text(t("Bagikan WaveList"))
                         }
                     }
                 }
@@ -5010,7 +5059,7 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = { UpdateManager.cancelDownload() }) {
-                        Text("Batalkan")
+                        Text(t("Batalkan"))
                     }
                 }
             }
@@ -5053,7 +5102,7 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(onClick = { UpdateManager.downloadAndInstall() }) {
-                    Text("Coba lagi")
+                    Text(t("Coba lagi"))
                 }
             }
         }
@@ -5068,7 +5117,7 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
                         tint = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Unduh & pasang")
+                    Text(t("Unduh & pasang"))
                 }
                 if (!compact) {
                     Text(
@@ -5131,10 +5180,10 @@ fun UpdateBanner() {
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { UpdateManager.snooze() }) {
-                        Text("Nanti")
+                        Text(t("Nanti"))
                     }
                     TextButton(onClick = { UpdateManager.skipVersion() }) {
-                        Text("Lewati versi ini")
+                        Text(t("Lewati versi ini"))
                     }
                 }
             }
@@ -5142,7 +5191,7 @@ fun UpdateBanner() {
     }
 }
 
-/** Bagian "Pembaruan" di Pengaturan: versi, cek manual, cek otomatis. */
+/** Bagian t("Pembaruan") di Pengaturan: versi, cek manual, cek otomatis. */
 @Composable
 fun UpdateSettingsSection() {
     val context = LocalContext.current
@@ -5150,7 +5199,7 @@ fun UpdateSettingsSection() {
     val state = UpdateManager.state
     val info = UpdateManager.latestKnown
     Column(modifier = Modifier.fillMaxWidth()) {
-        SettingsHeader("Pembaruan", "Versi baru dari rilis resmi GitHub WaveList")
+        SettingsHeader(t("Pembaruan"), "Versi baru dari rilis resmi GitHub WaveList")
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             Text(
                 "Versi terpasang: ${UpdateManager.currentVersionName(context)}",
@@ -5204,7 +5253,7 @@ fun UpdateSettingsSection() {
                 onClick = { UpdateManager.check(manual = true) },
                 enabled = state !is UpdateState.Checking &&
                     state !is UpdateState.Downloading,
-            ) { Text("Cek pembaruan") }
+            ) { Text(t("Cek pembaruan")) }
         }
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -5213,7 +5262,7 @@ fun UpdateSettingsSection() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Cek pembaruan otomatis", fontWeight = FontWeight.Bold)
+                Text(t("Cek pembaruan otomatis"), fontWeight = FontWeight.Bold)
                 Text(
                     "Maks 1x/6 jam ke GitHub, hemat kuota. Pemberitahuan " +
                         "hanya di dalam aplikasi, tidak ada notifikasi spam.",
