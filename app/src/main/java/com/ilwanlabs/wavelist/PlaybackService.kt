@@ -99,6 +99,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        syncUiLanguage(this)
         // Buffer dituning jaringan tidak stabil (tambang/Starlink putus-nyambung):
         // mulai bunyi cepat (1,5 dtk), tapi simpan cadangan besar (maks 60 dtk)
         // supaya jeda jaringan pendek tidak menghentikan lagu.
@@ -764,9 +765,9 @@ class PlaybackService : MediaLibraryService() {
             params: LibraryParams?,
         ): ListenableFuture<LibraryResult<MediaItem>> {
             val root = if (params?.isRecent == true) {
-                browsableItem(ID_RECENT, t("Terakhir diputar"), "Riwayat putar WaveList")
+                browsableItem(ID_RECENT, t("Terakhir diputar"), t("Riwayat putar WaveList"))
             } else {
-                browsableItem(ID_ROOT, "WaveList", "Playlist, unduhan, dan riwayat")
+                browsableItem(ID_ROOT, "WaveList", t("Playlist, unduhan, dan riwayat"))
             }
             return Futures.immediateFuture(LibraryResult.ofItem(root, params))
         }
@@ -828,7 +829,7 @@ class PlaybackService : MediaLibraryService() {
                     listOfNotNull(findSong(selected.mediaId))
                 }
                 val resolved = window.mapNotNull { song -> playableItem(song) }
-                check(resolved.isNotEmpty()) { "Lagu tidak bisa diputar" }
+                check(resolved.isNotEmpty()) { t("Lagu tidak bisa diputar") }
                 MediaSession.MediaItemsWithStartPosition(resolved, 0, startPositionMs)
             }
         }
@@ -878,14 +879,14 @@ class PlaybackService : MediaLibraryService() {
 
     private fun childrenOf(parentId: String): List<MediaItem>? = when {
         parentId == ID_ROOT -> listOf(
-            browsableItem(ID_RECENT, t("Terakhir diputar"), "Riwayat putar"),
-            browsableItem(ID_LIKED, LIKED_PLAYLIST_NAME, "Lagu favorit Bos"),
-            browsableItem(ID_PLAYLISTS, t("Playlist"), "Semua playlist lokal"),
-            browsableItem(ID_DOWNLOADS, t("Unduhan"), "Bisa diputar offline"),
+            browsableItem(ID_RECENT, t("Terakhir diputar"), t("Riwayat putar")),
+            browsableItem(ID_LIKED, t("Lagu Disukai"), t("Lagu favorit Bos")),
+            browsableItem(ID_PLAYLISTS, t("Playlist"), t("Semua playlist lokal")),
+            browsableItem(ID_DOWNLOADS, t("Unduhan"), t("Bisa diputar offline")),
         ) + if (hasLocalAudioPermission(this)) {
             listOf(
                 browsableItem(
-                    ID_LOCAL, "Perpustakaan lokal", "Lagu dari HP ini",
+                    ID_LOCAL, t("Perpustakaan lokal"), t("Lagu dari HP ini"),
                 )
             )
         } else {
@@ -901,7 +902,7 @@ class PlaybackService : MediaLibraryService() {
                 browsableItem(
                     ID_PLAYLIST_PREFIX + playlist.id,
                     playlist.name,
-                    "${playlist.songs.size} lagu",
+                    tf("%d lagu", playlist.songs.size),
                 )
             }
         parentId.startsWith(ID_PLAYLIST_PREFIX) -> {

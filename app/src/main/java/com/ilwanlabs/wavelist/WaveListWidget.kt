@@ -78,6 +78,7 @@ object WaveListWidgetUpdater {
 
     /** Gambar ulang semua widget dari keadaan tersimpan. */
     fun updateAll(context: Context) {
+        syncUiLanguage(context)
         val manager = AppWidgetManager.getInstance(context)
         val ids = manager.getAppWidgetIds(
             ComponentName(context, WaveListWidgetProvider::class.java)
@@ -236,7 +237,7 @@ object WaveListWidgetUpdater {
         )
         views.setTextViewText(
             R.id.widget_artist,
-            if (hasSong) state.artist ?: "" else "Ketuk untuk putar",
+            if (hasSong) state.artist ?: "" else t("Ketuk untuk putar"),
         )
         if (artwork != null) {
             views.setImageViewBitmap(R.id.widget_artwork, roundedArtwork(artwork))

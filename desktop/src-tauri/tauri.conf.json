@@ -2,7 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "app": {
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com https://*.youtube.com; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com https://*.youtube.com; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:5173 http://127.0.0.1:5173 https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'"
     },
     "windows": [
       {
@@ -35,5 +36,5 @@
   },
   "identifier": "com.ilwanlabs.wavelist.desktop",
   "productName": "WaveList",
-  "version": "0.2.2"
+  "version": "0.3.0"
 }

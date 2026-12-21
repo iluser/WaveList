@@ -1,30 +1,62 @@
 package com.ilwanlabs.wavelist
 
 import android.content.Context
+import com.ilwanlabs.wavelist.core.MixGroup
 import com.ilwanlabs.wavelist.core.Song
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 /**
- * Mix Harian (0.8.0): rekomendasi Beranda yang STABIL sepanjang hari.
+ * Mix Harian (0.8.0, dirombak 0.9.0): rekomendasi Beranda yang STABIL
+ * sepanjang hari, dibuat sekali per hari dari seed Lagu Disukai + sering
+ * diputar + riwayat terbaru (artis berbeda-beda).
  *
- * Dulu section "Untuk Bos" mengambil lagu terkait dari lagu terakhir
- * diputar, jadi isinya berubah tiap Bos memutar lagu lain. Sekarang mix
- * dibuat sekali per hari dari beberapa seed (Lagu Disukai + sering
- * diputar + riwayat terbaru, artis berbeda-beda), disimpan persisten,
- * dan dipakai apa adanya sampai ganti hari atau Bos menekan refresh.
+ * Algoritma murni TIDAK lagi di Kotlin (dulu terduplikasi Kotlin +
+ * TypeScript + probe Python): bobot seed dengan decay waktu dari
+ * [CoreAlgo.seedWeight], pencampuran grup related dari
+ * [CoreAlgo.blendMix] (batas artis, dedup judul, pengecualian impression
+ * kemarin + tersembunyi di core). Kotlin memegang: pilih seed berbobot,
+ * fetch related PARALEL, cache persisten, impression kemarin, cold
+ * start, dan label alasan.
  *
- * Logika murni (bobot seed, pilih seed, campur round-robin, cek tanggal)
- * ada di fungsi-fungsi di bawah dan dimirror persis oleh
- * scripts/probe-daily-mix.py — ubah konstanta/formula di sini, ubah juga
- * di probe itu.
+ * Alasan disimpan terstruktur (reasonKey + reasonArtist dari core),
+ * BUKAN teks jadi: label diregenerasi sesuai bahasa UI aktif lewat
+ * [mixReasonLabel], jadi ganti bahasa tidak menampilkan bahasa lama.
  */
 
-data class DailyMixEntry(val song: Song, val reason: String)
+data class DailyMixEntry(
+    val song: Song,
+    /** Kunci alasan dari core: liked|frequent|listened|popular_id|for_you. */
+    val reasonKey: String,
+    /** Artis seed penyebab alasan (nama lagu/artis tidak diterjemahkan). */
+    val reasonArtist: String,
+)
+
+/** Label alasan Mix dalam bahasa UI aktif, dari reason_key tersimpan. */
+fun mixReasonLabel(entry: DailyMixEntry): String {
+    val who = entry.reasonArtist.trim()
+    return when (entry.reasonKey) {
+        "liked" -> if (who.isBlank()) t("karena Bos suka lagu ini")
+            else tf("karena Bos suka %s", who)
+        "frequent" -> if (who.isBlank()) t("karena Bos sering memutar lagu ini")
+            else tf("karena Bos sering putar %s", who)
+        "listened" -> if (who.isBlank()) t("karena Bos mendengar lagu ini")
+            else tf("karena Bos dengar %s", who)
+        "popular_id" -> t(
+            "lagu populer Indonesia — sukai yang Bos suka biar Mix makin personal"
+        )
+        else -> t("dipilih untuk Bos")
+    }
+}
 
 data class DailyMix(
     /** Tanggal lokal pembuatan, format yyyy-MM-dd. */
@@ -48,66 +80,74 @@ const val MIX_SEED_COUNT = 5
 const val MIX_MAX_SONGS = 28
 const val MIX_POOL_SIZE = 30
 
-// Bobot seed (mirror di probe): dasar + disukai + sering diputar + baru.
-const val MIX_WEIGHT_BASE = 1.0
-const val MIX_WEIGHT_LIKED = 6.0
-const val MIX_WEIGHT_PER_PLAY = 0.8
-const val MIX_WEIGHT_PLAY_CAP = 20
-const val MIX_WEIGHT_RECENT_MAX = 3.5
-const val MIX_WEIGHT_RECENT_STEP = 0.35
-
 /** Kunci tanggal lokal (yyyy-MM-dd) untuk [nowMs] di zona waktu HP. */
 fun mixDateKey(nowMs: Long = System.currentTimeMillis()): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
 
+/** Kunci tanggal kemarin dari kunci hari ini (yyyy-MM-dd). */
+fun mixYesterdayKey(todayKey: String): String = try {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val cal = Calendar.getInstance()
+    cal.time = fmt.parse(todayKey) ?: Date()
+    cal.add(Calendar.DAY_OF_YEAR, -1)
+    fmt.format(cal.time)
+} catch (_: Exception) {
+    ""
+}
+
 /** Mix masih segar bila tanggalnya sama dengan hari ini (lokal). */
 fun isMixFresh(mixDate: String, todayKey: String): Boolean = mixDate == todayKey
 
-/** Nama artis ternormalisasi untuk aturan "seed dari artis berbeda". */
-fun mixArtistKey(artist: String, videoId: String): String =
-    artist.substringBefore(",").trim().lowercase(Locale.ROOT)
-        .ifBlank { "id:$videoId" }
+/** Umur hari (pecahan) sejak [lastPlayedAt]; 0 bila baru/tidak diketahui. */
+fun mixAgeDays(lastPlayedAt: Long, nowMs: Long): Double =
+    if (lastPlayedAt <= 0L) 0.0
+    else ((nowMs - lastPlayedAt).coerceAtLeast(0L) / 86_400_000.0)
+        .coerceAtMost(365.0)
 
 /**
- * Gabungkan riwayat + Lagu Disukai jadi kandidat seed berbobot.
- * Lagu lokal dilewati (tidak punya lagu terkait online). Urutan hasil:
- * bobot tertinggi dulu, seri dipecah yang terakhir diputar.
+ * Gabungkan riwayat + Lagu Disukai jadi kandidat seed. Bobot dari core
+ * ([CoreAlgo.seedWeight]: decay half-life dari umur terakhir diputar),
+ * lalu penalti skip cepat; seed yang sering diskip baru-baru ini dan
+ * lagu/artis tersembunyi dikeluarkan. Lagu lokal dilewati (tidak punya
+ * lagu terkait online). Urutan: bobot tertinggi dulu.
  */
 fun mixSeedCandidates(
     history: List<HistoryEntry>,
     likedSongs: List<Song>,
+    hidden: HiddenState = HiddenState(),
+    skipSignals: List<SkipSignal> = emptyList(),
+    nowMs: Long = System.currentTimeMillis(),
 ): List<MixSeedCandidate> {
     val likedIds = likedSongs.map { it.videoId }.toSet()
+    val skipById = skipSignals.associateBy { it.videoId }
     val byId = LinkedHashMap<String, MixSeedCandidate>()
-    history.forEachIndexed { rank, entry ->
-        val song = entry.song
-        if (song.isLocal || song.videoId.isBlank()) return@forEachIndexed
-        val recentBonus = maxOf(
-            0.0,
-            MIX_WEIGHT_RECENT_MAX - rank * MIX_WEIGHT_RECENT_STEP,
+
+    fun add(song: Song, liked: Boolean, playCount: Int, lastPlayedAt: Long) {
+        if (song.isLocal || song.videoId.isBlank() || hidden.isHidden(song)) return
+        val base = CoreAlgo.seedWeight(
+            liked = liked,
+            playCount = playCount,
+            ageDays = mixAgeDays(lastPlayedAt, nowMs),
         )
-        val weight = MIX_WEIGHT_BASE +
-            (if (song.videoId in likedIds) MIX_WEIGHT_LIKED else 0.0) +
-            minOf(entry.playCount, MIX_WEIGHT_PLAY_CAP) * MIX_WEIGHT_PER_PLAY +
-            recentBonus
-        byId[song.videoId] = MixSeedCandidate(
-            song = song,
-            weight = weight,
-            liked = song.videoId in likedIds,
+        val weight = applySkipPenalty(base, skipById[song.videoId], nowMs)
+            ?: return // sering diskip baru-baru ini: jangan jadi seed
+        if (weight <= 0.0) return
+        byId[song.videoId] = MixSeedCandidate(song, weight, liked, playCount, lastPlayedAt)
+    }
+
+    for (entry in history) {
+        add(
+            entry.song,
+            liked = entry.song.videoId in likedIds,
             playCount = entry.playCount,
             lastPlayedAt = entry.lastPlayedAt,
         )
     }
     for (song in likedSongs) {
-        if (song.isLocal || song.videoId.isBlank()) continue
         if (song.videoId in byId) continue
-        byId[song.videoId] = MixSeedCandidate(
-            song = song,
-            weight = MIX_WEIGHT_BASE + MIX_WEIGHT_LIKED,
-            liked = true,
-            playCount = 0,
-            lastPlayedAt = 0L,
-        )
+        // Disukai tapi belum pernah tercatat diputar: umur 0 (minat segar),
+        // bukan decay penuh — lagu yang baru disukai harus terasa.
+        add(song, liked = true, playCount = 0, lastPlayedAt = 0L)
     }
     return byId.values.sortedWith(
         compareByDescending<MixSeedCandidate> { it.weight }
@@ -117,8 +157,8 @@ fun mixSeedCandidates(
 }
 
 /**
- * RNG kecil deterministik (LCG 64-bit) supaya pilihan seed bisa diuji
- * persis di probe Python — kotlin.random tidak bisa dimirror semudah itu.
+ * RNG kecil deterministik (LCG 64-bit) supaya pilihan seed stabil per
+ * tanggal dan bisa diuji persis.
  */
 class MixRng(seed: Long) {
     private var state: Long = if (seed == 0L) 0x2545F4914F6CDD1DL else seed
@@ -142,9 +182,7 @@ fun mixDateSeed(dateKey: String): Long {
 /**
  * Pilih sampai [count] seed dari pool teratas berbobot, artis berbeda
  * dulu (pass kedua baru boleh artis sama bila pool sempit).
- * [weightedShuffle] = true: sampling berbobot tanpa pengembalian —
- * seed harian/refresh terasa baru tapi lagu favorit tetap lebih sering
- * terpilih. false: murni urutan bobot tertinggi.
+ * [weightedShuffle] = true: sampling berbobot tanpa pengembalian.
  */
 fun pickMixSeeds(
     candidates: List<MixSeedCandidate>,
@@ -158,7 +196,7 @@ fun pickMixSeeds(
     val usedArtists = mutableSetOf<String>()
     while (picked.size < count && pool.isNotEmpty()) {
         val distinct = pool.filter {
-            mixArtistKey(it.song.artist, it.song.videoId) !in usedArtists
+            hiddenArtistKey(it.song.artist).ifBlank { "id:${it.song.videoId}" } !in usedArtists
         }
         val choices = if (distinct.isNotEmpty()) distinct else pool
         val chosen = if (!weightedShuffle || choices.size == 1) {
@@ -177,109 +215,149 @@ fun pickMixSeeds(
             found
         }
         picked += chosen
-        usedArtists += mixArtistKey(chosen.song.artist, chosen.song.videoId)
+        usedArtists += hiddenArtistKey(chosen.song.artist)
+            .ifBlank { "id:${chosen.song.videoId}" }
         pool.remove(chosen)
     }
     return picked
 }
 
-/** Alasan kecil per lagu, disimpan bersama mix. */
-fun mixReason(seed: MixSeedCandidate): String {
-    val who = seed.song.artist.substringBefore(",").trim()
-        .ifBlank { seed.song.title.trim() }
-        .ifBlank { "lagu favorit Bos" }
-    return when {
-        seed.liked -> "karena Bos suka $who"
-        seed.playCount >= 3 -> "karena Bos sering putar $who"
-        else -> "karena Bos dengar $who"
-    }
+/** Kunci alasan terstruktur untuk satu seed (label dibuat di UI). */
+fun mixReasonKey(seed: MixSeedCandidate): String = when {
+    seed.liked -> "liked"
+    seed.playCount >= 3 -> "frequent"
+    else -> "listened"
 }
 
-/**
- * Campur lagu terkait tiap seed secara round-robin (satu dari seed A,
- * satu dari seed B, …) supaya mix tidak didominasi satu artis.
- * Dedup videoId, seed sendiri dibuang, lagu lokal dibuang.
- * Lagu yang sudah dikenal ([knownIds]: riwayat + disukai + playlist)
- * dilewati dulu demi penemuan lagu baru; bila hasil terlalu sedikit
- * (< [MIX_MAX_SONGS] / 2), pass kedua mengizinkan lagu dikenal
- * (tetap bukan seed) supaya mix tidak kurus di perpustakaan kecil.
- */
-fun blendDailyMix(
-    seeds: List<MixSeedCandidate>,
-    relatedBySeed: List<List<Song>>,
-    knownIds: Set<String>,
-    maxSongs: Int = MIX_MAX_SONGS,
-): List<DailyMixEntry> {
-    val seedIds = seeds.map { it.song.videoId }.toSet()
-    val out = mutableListOf<DailyMixEntry>()
-    val seen = mutableSetOf<String>()
-
-    fun pass(allowKnown: Boolean) {
-        val maxLen = relatedBySeed.maxOfOrNull { it.size } ?: 0
-        for (i in 0 until maxLen) {
-            for (s in seeds.indices) {
-                if (out.size >= maxSongs) return
-                val song = relatedBySeed.getOrNull(s)?.getOrNull(i) ?: continue
-                if (song.videoId.isBlank() || song.isLocal) continue
-                if (song.videoId in seedIds || song.videoId in seen) continue
-                if (!allowKnown && song.videoId in knownIds) continue
-                seen += song.videoId
-                out += DailyMixEntry(song, mixReason(seeds[s]))
-            }
-        }
-    }
-
-    pass(allowKnown = false)
-    if (out.size < maxSongs / 2) pass(allowKnown = true)
-    return out
-}
+fun mixReasonArtist(seed: MixSeedCandidate): String =
+    hiddenArtistDisplay(seed.song.artist).ifBlank { seed.song.title.trim() }
 
 /**
- * Buat mix baru (blocking — panggil dari Dispatchers.IO).
- * [fetchRelated] mengambil lagu terkait satu seed (cache + jaringan di
- * pemanggil). Seed yang gagal diambil dilewati; null bila tidak ada
- * seed sama sekali atau semua pengambilan kosong/gagal, supaya
- * pemanggil bisa mempertahankan mix lama.
+ * Buat mix baru. Fetch related tiap seed PARALEL (dulu berurutan 5x),
+ * pencampuran oleh core. [yesterdayIds] = impression Mix kemarin
+ * (dikecualikan core supaya lagu sama tidak tampil berhari-hari);
+ * [knownIds] disaring di sini demi penemuan lagu baru, dengan fallback
+ * mengizinkan lagu dikenal bila hasil penemuan terlalu sedikit.
+ * Null bila tidak ada seed atau semua fetch kosong/gagal, supaya
+ * pemanggil bisa mempertahankan mix lama / cold start.
  */
-fun generateDailyMix(
+suspend fun generateDailyMix(
     history: List<HistoryEntry>,
     likedSongs: List<Song>,
     knownIds: Set<String>,
     dateKey: String,
     rngSeed: Long,
-    fetchRelated: (Song) -> List<Song>,
+    hidden: HiddenState = HiddenState(),
+    skipSignals: List<SkipSignal> = emptyList(),
+    yesterdayIds: Set<String> = emptySet(),
+    nowMs: Long = System.currentTimeMillis(),
+    fetchRelated: suspend (Song) -> List<Song>,
 ): DailyMix? {
-    val candidates = mixSeedCandidates(history, likedSongs)
+    val candidates = mixSeedCandidates(history, likedSongs, hidden, skipSignals, nowMs)
     if (candidates.isEmpty()) return null
     val seeds = pickMixSeeds(candidates, rngSeed = rngSeed)
     if (seeds.isEmpty()) return null
-    val relatedBySeed = seeds.map { seed ->
-        try {
-            fetchRelated(seed.song)
-        } catch (_: Exception) {
-            emptyList()
-        }
+    val relatedBySeed = coroutineScope {
+        seeds.map { seed ->
+            async(Dispatchers.IO) {
+                try {
+                    fetchRelated(seed.song)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }.awaitAll()
     }
     if (relatedBySeed.all { it.isEmpty() }) return null
-    val entries = blendDailyMix(seeds, relatedBySeed, knownIds)
-    if (entries.isEmpty()) return null
+
+    val seedIds = seeds.map { it.song.videoId }.toSet()
+    val skipExcluded = skipExcludedIds(skipSignals, nowMs)
+    fun usable(song: Song, allowKnown: Boolean): Boolean =
+        song.videoId.isNotBlank() && !song.isLocal &&
+            song.videoId !in seedIds &&
+            song.videoId !in skipExcluded &&
+            !hidden.isHidden(song) &&
+            (allowKnown || song.videoId !in knownIds)
+
+    fun groups(allowKnown: Boolean): List<MixGroup> =
+        seeds.mapIndexed { i, seed ->
+            MixGroup(
+                songs = relatedBySeed[i].filter { usable(it, allowKnown) },
+                reasonKey = mixReasonKey(seed),
+                reasonArtist = mixReasonArtist(seed),
+                weight = seed.weight,
+            )
+        }
+
+    var picks = CoreAlgo.blendMix(
+        groups = groups(allowKnown = false),
+        yesterdayIds = yesterdayIds,
+        hiddenIds = hidden.songIds,
+        hiddenArtists = hidden.artists,
+        limit = MIX_MAX_SONGS,
+    )
+    if (picks.size < MIX_MAX_SONGS / 2) {
+        // Perpustakaan kecil / semua related sudah dikenal: izinkan lagu
+        // dikenal (tetap bukan seed/tersembunyi/kemarin) supaya mix
+        // tidak kurus.
+        val wider = CoreAlgo.blendMix(
+            groups = groups(allowKnown = true),
+            yesterdayIds = yesterdayIds,
+            hiddenIds = hidden.songIds,
+            hiddenArtists = hidden.artists,
+            limit = MIX_MAX_SONGS,
+        )
+        if (wider.size > picks.size) picks = wider
+    }
+    if (picks.isEmpty()) return null
     return DailyMix(
         date = dateKey,
-        entries = entries,
+        entries = picks.map { DailyMixEntry(it.song, it.reasonKey, it.reasonArtist) },
         seeds = seeds.map { it.song },
-        generatedAt = System.currentTimeMillis(),
+        generatedAt = nowMs,
+    )
+}
+
+/**
+ * Cold start (pengguna baru / belum ada seed): Mix tidak boleh kosong.
+ * [popular] hasil pencarian lagu populer Indonesia dari pemanggil,
+ * dikurasi core; alasannya mengajak Bos menyukai lagu supaya Mix
+ * berikutnya personal.
+ */
+fun coldStartMix(
+    popular: List<Song>,
+    dateKey: String,
+    hidden: HiddenState = HiddenState(),
+    yesterdayIds: Set<String> = emptySet(),
+    nowMs: Long = System.currentTimeMillis(),
+): DailyMix? {
+    val curated = CoreAlgo.curate(
+        candidates = popular.filter { !it.isLocal && !hidden.isHidden(it) },
+        excludeIds = yesterdayIds,
+        hiddenIds = hidden.songIds,
+        hiddenArtists = hidden.artists,
+        limit = MIX_MAX_SONGS,
+    )
+    if (curated.isEmpty()) return null
+    return DailyMix(
+        date = dateKey,
+        entries = curated.map { DailyMixEntry(it, "popular_id", "") },
+        seeds = emptyList(),
+        generatedAt = nowMs,
     )
 }
 
 /**
  * Cache mix persisten di filesDir (JSON atomik tmp+rename+.bak, pola
- * store lain). Satu mix saja yang disimpan: yang terakhir dibuat.
+ * store lain) + impression per tanggal (lagu yang tampil di Mix hari
+ * itu) supaya besoknya dikecualikan. Impression disimpan 3 hari.
  */
 class DailyMixStore(context: Context) {
     private val dir: File = context.filesDir
     private val file = File(dir, "daily-mix.json")
     private val bak = File(dir, "daily-mix.json.bak")
     private val tmp = File(dir, "daily-mix.json.tmp")
+    private val impressionFile = File(dir, "mix-impressions.json")
 
     fun load(): DailyMix? {
         for (candidate in listOf(file, bak)) {
@@ -306,6 +384,7 @@ class DailyMixStore(context: Context) {
         } catch (_: Exception) {
             // Gagal simpan: mix sesi ini tetap tampil dari memori.
         }
+        recordImpression(mix.date, mix.entries.map { it.song.videoId })
     }
 
     /** Hapus mix tersimpan (mis. Bos menghapus riwayat putar). */
@@ -320,19 +399,58 @@ class DailyMixStore(context: Context) {
         }
     }
 
+    /** Id lagu yang tampil di Mix pada [dateKey]; kosong bila tidak ada. */
+    fun impressionIds(dateKey: String): Set<String> {
+        if (dateKey.isBlank()) return emptySet()
+        return try {
+            val root = JSONObject(impressionFile.readText())
+            val arr = root.optJSONArray(dateKey) ?: return emptySet()
+            (0 until arr.length()).mapNotNull {
+                arr.optString(it).takeIf { id -> id.isNotBlank() }
+            }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    @Synchronized
+    fun recordImpression(dateKey: String, ids: List<String>) {
+        try {
+            val root = try {
+                JSONObject(impressionFile.readText())
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            root.put(dateKey, JSONArray(ids.distinct()))
+            // Simpan 3 tanggal terakhir saja (kunci yyyy-MM-dd terurut).
+            val keys = root.keys().asSequence().sorted().toList()
+            for (old in keys.dropLast(3)) root.remove(old)
+            val itmp = File(dir, "mix-impressions.json.tmp")
+            itmp.writeText(root.toString())
+            if (!itmp.renameTo(impressionFile)) {
+                itmp.copyTo(impressionFile, overwrite = true)
+                itmp.delete()
+            }
+        } catch (_: Exception) {
+            // Impression gagal simpan: besok mungkin ada lagu berulang,
+            // bukan kegagalan fatal.
+        }
+    }
+
     private fun serialize(mix: DailyMix): String {
         val entries = JSONArray()
         for (entry in mix.entries) {
             entries.put(
                 JSONObject()
                     .put("song", songToJson(entry.song))
-                    .put("reason", entry.reason)
+                    .put("reasonKey", entry.reasonKey)
+                    .put("reasonArtist", entry.reasonArtist)
             )
         }
         val seeds = JSONArray()
         for (seed in mix.seeds) seeds.put(songToJson(seed))
         return JSONObject()
-            .put("version", 1)
+            .put("version", 2)
             .put("date", mix.date)
             .put("generatedAt", mix.generatedAt)
             .put("seeds", seeds)
@@ -350,7 +468,10 @@ class DailyMixStore(context: Context) {
             val obj = entriesArr.optJSONObject(i) ?: continue
             val song = songFromJson(obj.optJSONObject("song")) ?: continue
             if (entries.any { it.song.videoId == song.videoId }) continue
-            entries += DailyMixEntry(song, obj.optString("reason"))
+            // v1 menyimpan teks alasan jadi (bahasa saat dibuat): jangan
+            // tampilkan bahasa lama — label generik dari reason_key.
+            val reasonKey = obj.optString("reasonKey").ifBlank { "for_you" }
+            entries += DailyMixEntry(song, reasonKey, obj.optString("reasonArtist"))
             if (entries.size >= MIX_MAX_SONGS) break
         }
         if (entries.isEmpty()) return null

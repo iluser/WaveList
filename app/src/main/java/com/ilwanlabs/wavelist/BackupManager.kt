@@ -105,11 +105,11 @@ fun buildBackupJson(
 fun parseBackupJson(text: String): BackupData {
     val root = JSONObject(text)
     require(root.optString("format") == BACKUP_FORMAT) {
-        "file ini bukan cadangan WaveList"
+        t("file ini bukan cadangan WaveList")
     }
     val version = root.optInt("version", 0)
     require(version in 1..BACKUP_VERSION) {
-        "versi cadangan $version belum didukung aplikasi ini"
+        tf("versi cadangan %d belum didukung aplikasi ini", version)
     }
     val playlists = mutableListOf<Playlist>()
     val pls = root.optJSONArray("playlists") ?: JSONArray()
@@ -265,8 +265,8 @@ fun shareBackupFile(context: Context, json: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "application/json"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "Cadangan WaveList")
+        putExtra(Intent.EXTRA_SUBJECT, t("Cadangan WaveList"))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Bagikan cadangan WaveList"))
+    context.startActivity(Intent.createChooser(intent, t("Bagikan cadangan WaveList")))
 }

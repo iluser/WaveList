@@ -24,10 +24,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use wavelist_core::{AudioQuality, StreamInfo};
+use wavelist_core::{AudioQuality, ResolvePurpose, StreamInfo};
 
 use crate::store::Store;
-use crate::util::{http, parse_quality, quality_tag, random_token, valid_video_id, Semaphore};
+use crate::util::{
+    core_err_code, err_code, err_code_detail, http, parse_quality, quality_tag, random_token,
+    valid_video_id, Semaphore,
+};
 
 /// Ukuran chunk Range ke googlevideo — sama dengan Android.
 pub const CHUNK: u64 = 512 * 1024;
@@ -47,14 +50,19 @@ struct Ctx {
 
 impl ProxyServer {
     pub fn start(store: Store) -> Result<Arc<Self>, String> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| format!("proxy lokal gagal bind: {e}"))?;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| err_code("proxy_bind"))?;
         let port = listener
             .local_addr()
-            .map_err(|e| e.to_string())?
+            .map_err(|_| err_code("proxy_bind"))?
             .port();
-        let token = random_token();
-        let ctx = Arc::new(Ctx { token: token.clone(), store, slots: Semaphore::new(8) });
+        // Token dari CSPRNG OS; gagal = proxy tidak start (jujur),
+        // bukan token lemah yang bisa ditebak proses lokal lain.
+        let token = random_token()?;
+        let ctx = Arc::new(Ctx {
+            token: token.clone(),
+            store,
+            slots: Semaphore::new(8),
+        });
         thread::Builder::new()
             .name("wavelist-proxy".to_string())
             .spawn(move || {
@@ -68,7 +76,7 @@ impl ProxyServer {
                     }
                 }
             })
-            .map_err(|e| format!("proxy lokal gagal start: {e}"))?;
+            .map_err(|_| err_code("proxy_bind"))?;
         Ok(Arc::new(ProxyServer { port, token }))
     }
 
@@ -83,7 +91,10 @@ impl ProxyServer {
     }
 
     pub fn file_url(&self, video_id: &str) -> String {
-        format!("http://127.0.0.1:{}/{}/file/{}", self.port, self.token, video_id)
+        format!(
+            "http://127.0.0.1:{}/{}/file/{}",
+            self.port, self.token, video_id
+        )
     }
 
     pub fn port(&self) -> u16 {
@@ -137,7 +148,12 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
             }
         }
     }
-    Some(Request { method, path, query, range })
+    Some(Request {
+        method,
+        path,
+        query,
+        range,
+    })
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {
@@ -227,20 +243,22 @@ fn write_media_headers(
 fn handle(mut stream: TcpStream, ctx: &Ctx) {
     stream.set_write_timeout(Some(Duration::from_secs(60))).ok();
     stream.set_nodelay(true).ok();
-    let Some(req) = read_request(&mut stream) else { return };
+    let Some(req) = read_request(&mut stream) else {
+        return;
+    };
     if req.method != "GET" && req.method != "HEAD" {
-        write_status(&mut stream, 405, "Method Not Allowed", "method tidak didukung");
+        write_status(&mut stream, 405, "Method Not Allowed", "method not allowed");
         return;
     }
     // /<token>/stream/<videoId> atau /<token>/file/<videoId>
     let segs: Vec<&str> = req.path.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() != 3 || segs[0] != ctx.token {
-        write_status(&mut stream, 404, "Not Found", "tidak ketemu");
+        write_status(&mut stream, 404, "Not Found", "not found");
         return;
     }
     let (kind, video_id) = (segs[1], segs[2]);
     if !valid_video_id(video_id) {
-        write_status(&mut stream, 404, "Not Found", "tidak ketemu");
+        write_status(&mut stream, 404, "Not Found", "not found");
         return;
     }
     let head_only = req.method == "HEAD";
@@ -248,10 +266,16 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) {
     match kind {
         "stream" => {
             let quality = parse_quality(&query_param(&req.query, "q").unwrap_or_default());
-            serve_stream(&mut stream, video_id, quality, req.range.as_deref(), head_only);
+            serve_stream(
+                &mut stream,
+                video_id,
+                quality,
+                req.range.as_deref(),
+                head_only,
+            );
         }
         "file" => serve_file(&mut stream, ctx, video_id, req.range.as_deref(), head_only),
-        _ => write_status(&mut stream, 404, "Not Found", "tidak ketemu"),
+        _ => write_status(&mut stream, 404, "Not Found", "not found"),
     }
     let _ = stream.shutdown(std::net::Shutdown::Write);
 }
@@ -262,9 +286,11 @@ fn handle(mut stream: TcpStream, ctx: &Ctx) {
 
 /// Sesi upstream satu lagu: URL hasil resolve + klien yang sudah
 /// terbukti ditolak (403) supaya fallback klien berikutnya.
+#[derive(Clone)]
 pub struct Upstream {
     video_id: String,
     quality: AudioQuality,
+    purpose: ResolvePurpose,
     pub info: StreamInfo,
     pub total: u64,
     excluded: Vec<String>,
@@ -277,21 +303,35 @@ pub struct Upstream {
 
 impl Upstream {
     pub fn resolve(video_id: &str, quality: AudioQuality) -> Result<Self, String> {
+        Self::resolve_purpose(video_id, quality, ResolvePurpose::Play)
+    }
+
+    /// Resolve dengan tujuan eksplisit. Unduhan memakai
+    /// ResolvePurpose::Download: core hanya mencoba klien
+    /// file-penuh (VISIONOS/IOS_PRODUCER), tidak membuang putaran
+    /// tangga 403 ke ANDROID_VR/IOS yang hanya melayani 1 MiB.
+    pub fn resolve_purpose(
+        video_id: &str,
+        quality: AudioQuality,
+        purpose: ResolvePurpose,
+    ) -> Result<Self, String> {
         let mut excluded: Vec<String> = Vec::new();
         let mut last_err = String::new();
         // Maks 3 klien InnerTube (VISIONOS -> ANDROID_VR -> IOS).
         for _ in 0..4 {
-            let info = wavelist_core::resolve_stream_excluding_many_quality(
+            let info = wavelist_core::resolve_stream_purpose(
                 video_id.to_string(),
                 excluded.join(","),
                 quality,
+                purpose,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| core_err_code(&e))?;
             match probe_total(&info) {
                 Ok((total, range_ignored)) => {
                     return Ok(Upstream {
                         video_id: video_id.to_string(),
                         quality,
+                        purpose,
                         info,
                         total,
                         excluded,
@@ -304,12 +344,16 @@ impl Upstream {
                     // cache core dan coba klien berikutnya.
                     wavelist_core::invalidate_stream(video_id.to_string());
                     excluded.push(info.client_name.clone());
-                    last_err = format!("klien {} ditolak (403)", info.client_name);
+                    last_err = err_code_detail("stream_forbidden", &info.client_name);
                 }
                 Err(ProbeError::Other(e)) => return Err(e),
             }
         }
-        Err(format!("semua klien stream ditolak: {last_err}"))
+        Err(if last_err.is_empty() {
+            err_code("stream_forbidden")
+        } else {
+            last_err
+        })
     }
 
     /// Resolve ulang melewati klien yang baru saja kena 403 di tengah
@@ -321,14 +365,15 @@ impl Upstream {
             self.excluded.push(self.info.client_name.clone());
             self.fresh_retried = false;
         }
-        let info = wavelist_core::resolve_stream_excluding_many_quality(
+        let info = wavelist_core::resolve_stream_purpose(
             self.video_id.clone(),
             self.excluded.join(","),
             self.quality,
+            self.purpose,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| core_err_code(&e))?;
         let (total, range_ignored) = probe_total(&info).map_err(|e| match e {
-            ProbeError::Forbidden => "klien cadangan juga ditolak (403)".to_string(),
+            ProbeError::Forbidden => err_code("stream_forbidden"),
             ProbeError::Other(m) => m,
         })?;
         self.info = info;
@@ -349,6 +394,43 @@ impl Upstream {
         end: u64,
         out: &mut dyn Write,
     ) -> Result<u64, String> {
+        self.fetch_chunk_to_mode(start, end, out, false)
+    }
+
+    /// Varian ketat untuk unduhan/resume: balasan 200 untuk Range
+    /// dengan start > 0 DITOLAK (range_ignored). Menerimanya dengan
+    /// skip seperti jalur stream berisiko menempel file utuh ke
+    /// .part bila upstream berubah perilaku di tengah jalan —
+    /// untuk file persisten, gagal jujur lebih aman daripada korup.
+    pub fn fetch_chunk_to_strict(
+        &mut self,
+        start: u64,
+        end: u64,
+        out: &mut dyn Write,
+    ) -> Result<u64, String> {
+        self.fetch_chunk_to_mode(start, end, out, true)
+    }
+
+    /// Ambil chunk ke memori (maks 512 KB) untuk prefetch pipeline
+    /// di serve_stream.
+    pub fn fetch_chunk_vec(&mut self, start: u64, end: u64) -> Result<Vec<u8>, String> {
+        let mut buf: Vec<u8> = Vec::with_capacity((end - start + 1) as usize);
+        let n = self.fetch_chunk_to(start, end, &mut buf)?;
+        if n != end - start + 1 {
+            // Chunk pendek (upstream tutup lebih awal): kembalikan
+            // apa adanya; pemanggil melanjutkan dari pos + n.
+            buf.truncate(n as usize);
+        }
+        Ok(buf)
+    }
+
+    fn fetch_chunk_to_mode(
+        &mut self,
+        start: u64,
+        end: u64,
+        out: &mut dyn Write,
+        strict_resume: bool,
+    ) -> Result<u64, String> {
         // Tangga 403 (19 Des 2026): dulu hanya satu reresolve ke
         // klien berikutnya (ANDROID_VR/IOS yang hanya melayani chunk
         // pertama lalu 403) — unduhan buntu. Sekarang: URL segar
@@ -361,11 +443,11 @@ impl Upstream {
                 .header("Accept-Encoding", "identity")
                 .header("Range", format!("bytes={start}-{end}"))
                 .send()
-                .map_err(|e| format!("ambil chunk stream: {e}"))?;
+                .map_err(|_| err_code("network"))?;
             let status = resp.status().as_u16();
             if status == 403 || status == 401 {
                 if attempt == 5 {
-                    return Err("stream ditolak googlevideo (403) sesudah semua klien".to_string());
+                    return Err(err_code("stream_forbidden"));
                 }
                 if !self.fresh_retried {
                     self.fresh_retried = true;
@@ -379,7 +461,10 @@ impl Upstream {
                 continue;
             }
             if status != 206 && status != 200 {
-                return Err(format!("googlevideo balas HTTP {status}"));
+                return Err(err_code_detail("stream_http", &status.to_string()));
+            }
+            if strict_resume && status == 200 && start > 0 {
+                return Err(err_code("range_ignored"));
             }
             // 200 untuk Range tertutup berarti Range diabaikan dan
             // badan = file penuh: lewati `start` byte, ambil sisanya
@@ -389,9 +474,7 @@ impl Upstream {
             let mut written: u64 = 0;
             let mut buf = [0u8; 64 * 1024];
             while remaining > 0 {
-                let n = resp
-                    .read(&mut buf)
-                    .map_err(|e| format!("baca chunk stream: {e}"))?;
+                let n = resp.read(&mut buf).map_err(|_| err_code("network"))?;
                 if n == 0 {
                     break;
                 }
@@ -406,16 +489,16 @@ impl Upstream {
                 }
                 let take = (remaining as usize).min(slice.len());
                 out.write_all(&slice[..take])
-                    .map_err(|e| format!("tulis chunk stream: {e}"))?;
+                    .map_err(|_| err_code("file_write"))?;
                 written += take as u64;
                 remaining -= take as u64;
             }
             if written == 0 {
-                return Err("chunk stream kosong".to_string());
+                return Err(err_code("stream_empty"));
             }
             return Ok(written);
         }
-        Err("chunk stream gagal".to_string())
+        Err(err_code("stream_empty"))
     }
 }
 
@@ -433,7 +516,7 @@ fn probe_total(info: &StreamInfo) -> Result<(u64, bool), ProbeError> {
         .header("User-Agent", &info.user_agent)
         .header("Range", "bytes=0-0")
         .send()
-        .map_err(|e| ProbeError::Other(format!("probe stream: {e}")))?;
+        .map_err(|_| ProbeError::Other(err_code("network")))?;
     let status = resp.status().as_u16();
     if status == 403 || status == 401 {
         return Err(ProbeError::Forbidden);
@@ -443,8 +526,12 @@ fn probe_total(info: &StreamInfo) -> Result<(u64, bool), ProbeError> {
             .headers()
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.rsplit('/').next().and_then(|t| t.trim().parse::<u64>().ok()))
-            .ok_or_else(|| ProbeError::Other("Content-Range stream tidak terbaca".to_string()))?;
+            .and_then(|s| {
+                s.rsplit('/')
+                    .next()
+                    .and_then(|t| t.trim().parse::<u64>().ok())
+            })
+            .ok_or_else(|| ProbeError::Other(err_code("stream_probe")))?;
         return Ok((total, false));
     }
     if status == 200 {
@@ -453,10 +540,13 @@ fn probe_total(info: &StreamInfo) -> Result<(u64, bool), ProbeError> {
             .get(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse::<u64>().ok())
-            .ok_or_else(|| ProbeError::Other("ukuran stream tidak diketahui".to_string()))?;
+            .ok_or_else(|| ProbeError::Other(err_code("stream_probe")))?;
         return Ok((total, true));
     }
-    Err(ProbeError::Other(format!("googlevideo balas HTTP {status}")))
+    Err(ProbeError::Other(err_code_detail(
+        "stream_http",
+        &status.to_string(),
+    )))
 }
 
 fn serve_stream(
@@ -496,18 +586,63 @@ fn serve_stream(
         serve_full_get_skip(stream, &up, start, end);
         return;
     }
-    // Inti anti-throttle: chunk Range tertutup 512 KB berurutan.
+    // Inti anti-throttle: chunk Range tertutup 512 KB berurutan,
+    // dengan prefetch chunk BERIKUTNYA (0.3.0): selagi chunk N
+    // ditulis ke webview, thread latar mengambil chunk N+1 ke
+    // memori (maks 512 KB), jadi jeda resolve/RTT antar-chunk
+    // tidak lagi mengosongkan buffer audio. Upstream hasil
+    // prefetch (mungkin sudah reresolve sesudah 403) diadopsi
+    // untuk chunk sesudahnya supaya tangga 403 tidak diulang.
     let mut pos = start;
+    let mut prefetched: Option<(u64, Vec<u8>, Upstream)> = None;
     while pos <= end {
         let chunk_end = (pos + CHUNK - 1).min(end);
-        match up.fetch_chunk_to(pos, chunk_end, stream) {
-            Ok(n) if n > 0 => pos += n,
-            // Webview putus (seek/ganti lagu) atau upstream gagal:
-            // tutup koneksi, webview akan retry sendiri.
-            Ok(_) => return,
-            Err(e) => {
-                eprintln!("[proxy] stream {video_id} berhenti di {pos}/{end}: {e}");
-                return;
+        let (bytes, next_up) = match prefetched.take() {
+            Some((ppos, bytes, pup)) if ppos == pos && !bytes.is_empty() => (bytes, pup),
+            _ => match up.fetch_chunk_vec(pos, chunk_end) {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let adopted = up.clone();
+                    (bytes, adopted)
+                }
+                Ok(_) => return,
+                Err(e) => {
+                    eprintln!("[proxy] stream {video_id} berhenti di {pos}/{end}: {e}");
+                    return;
+                }
+            },
+        };
+        up = next_up;
+        let written = bytes.len() as u64;
+        // Mulai prefetch chunk berikut SEBELUM menulis chunk ini.
+        let next_pos = pos + written;
+        let prefetch_handle = if next_pos <= end {
+            let mut pup = up.clone();
+            let pend = (next_pos + CHUNK - 1).min(end);
+            Some(thread::spawn(move || {
+                let fetched = pup.fetch_chunk_vec(next_pos, pend);
+                (next_pos, fetched, pup)
+            }))
+        } else {
+            None
+        };
+        if stream.write_all(&bytes).is_err() {
+            // Webview putus (seek/ganti lagu): tutup koneksi,
+            // webview akan retry sendiri. Thread prefetch dibiarkan
+            // selesai sendiri (maks satu chunk), hasilnya dibuang.
+            return;
+        }
+        pos = next_pos;
+        if let Some(handle) = prefetch_handle {
+            match handle.join() {
+                Ok((ppos, Ok(bytes), pup)) if !bytes.is_empty() => {
+                    prefetched = Some((ppos, bytes, pup));
+                }
+                Ok((_, Ok(_), _)) => return, // chunk kosong: berhenti jujur
+                Ok((_, Err(e), _)) => {
+                    eprintln!("[proxy] stream {video_id} prefetch berhenti di {pos}/{end}: {e}");
+                    return;
+                }
+                Err(_) => return,
             }
         }
     }
@@ -571,7 +706,11 @@ fn serve_file(
     let mime = ctx
         .store
         .download_entry(video_id)
-        .and_then(|e| e.get("mime").and_then(|m| m.as_str()).map(|s| s.to_string()))
+        .and_then(|e| {
+            e.get("mime")
+                .and_then(|m| m.as_str())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "audio/webm".to_string());
     let range = match parse_range(range_header, total) {
         Ok(r) => r,
@@ -588,7 +727,9 @@ fn serve_file(
     if write_media_headers(stream, &mime, total, range).is_err() || head_only || total == 0 {
         return;
     }
-    let Ok(mut file) = std::fs::File::open(&path) else { return };
+    let Ok(mut file) = std::fs::File::open(&path) else {
+        return;
+    };
     if file.seek(SeekFrom::Start(start)).is_err() {
         return;
     }
@@ -617,9 +758,18 @@ mod tests {
     fn range_parsing() {
         assert_eq!(parse_range(None, 1000).unwrap(), None);
         assert_eq!(parse_range(Some("bytes=0-"), 1000).unwrap(), Some((0, 999)));
-        assert_eq!(parse_range(Some("bytes=500-599"), 1000).unwrap(), Some((500, 599)));
-        assert_eq!(parse_range(Some("bytes=500-99999"), 1000).unwrap(), Some((500, 999)));
-        assert_eq!(parse_range(Some("bytes=-100"), 1000).unwrap(), Some((900, 999)));
+        assert_eq!(
+            parse_range(Some("bytes=500-599"), 1000).unwrap(),
+            Some((500, 599))
+        );
+        assert_eq!(
+            parse_range(Some("bytes=500-99999"), 1000).unwrap(),
+            Some((500, 999))
+        );
+        assert_eq!(
+            parse_range(Some("bytes=-100"), 1000).unwrap(),
+            Some((900, 999))
+        );
         assert_eq!(parse_range(Some("bytes=0-0"), 1000).unwrap(), Some((0, 0)));
         assert!(parse_range(Some("bytes=1000-"), 1000).is_err());
         assert!(parse_range(Some("bytes=-0"), 1000).is_err());

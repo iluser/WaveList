@@ -100,7 +100,7 @@ fun PlaylistImportScreen(
     fun startImport() {
         val trimmed = link.trim()
         if (trimmed.isEmpty()) {
-            error = "Tempel link playlist-nya dulu, Bos."
+            error = t("Tempel link playlist-nya dulu, Bos.")
             return
         }
         error = null
@@ -114,7 +114,7 @@ fun PlaylistImportScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Gagal mengambil playlist"
+                error = localizedError(e, "Gagal mengambil playlist.")
                 phase = ImportPhase.INPUT
                 return@launch
             }
@@ -143,7 +143,7 @@ fun PlaylistImportScreen(
                         } else {
                             rows[i].copy(
                                 status = ImportRowStatus.DUPLICATE,
-                                note = "lagu yang sama sudah ada di playlist ini",
+                                note = t("lagu yang sama sudah ada di playlist ini"),
                             )
                         }
                         continue
@@ -165,12 +165,12 @@ fun PlaylistImportScreen(
                     rows[i] = when {
                         found == null -> rows[i].copy(
                             status = ImportRowStatus.FAILED,
-                            note = "tidak ketemu yang cukup cocok",
+                            note = t("tidak ketemu yang cukup cocok"),
                         )
                         !seenVideoIds.add(found.videoId) -> rows[i].copy(
                             status = ImportRowStatus.DUPLICATE,
                             song = found,
-                            note = "hasil cocoknya lagu yang sama dengan lagu lain",
+                            note = t("hasil cocoknya lagu yang sama dengan lagu lain"),
                         )
                         else -> rows[i].copy(status = ImportRowStatus.MATCHED, song = found)
                     }
@@ -184,7 +184,7 @@ fun PlaylistImportScreen(
                     ) {
                         rows[i] = rows[i].copy(
                             status = ImportRowStatus.FAILED,
-                            note = "dibatalkan sebelum sempat dicocokkan",
+                            note = t("dibatalkan sebelum sempat dicocokkan"),
                         )
                     }
                 }
@@ -212,12 +212,12 @@ fun PlaylistImportScreen(
                 }
                 Column {
                     Text(
-                        "Impor playlist",
+                        t("Impor playlist"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Dari Spotify / YouTube / YouTube Music (publik)",
+                        t("Dari Spotify / YouTube / YouTube Music (publik)"),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -227,15 +227,7 @@ fun PlaylistImportScreen(
             if (phase == ImportPhase.INPUT || phase == ImportPhase.FETCHING) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        "Tempel link playlist publik, contoh:\n" +
-                            "• open.spotify.com/playlist/…\n" +
-                            "• music.youtube.com/playlist?list=…\n" +
-                            "• youtube.com/playlist?list=…\n\n" +
-                            "Lagu YouTube langsung masuk apa adanya. Lagu Spotify " +
-                            "dicocokkan satu per satu ke YouTube Music (judul + " +
-                            "artis + durasi); yang tidak ketemu dilaporkan, " +
-                            "tidak asal diganti lagu lain. Maksimal 200 lagu; " +
-                            "halaman publik Spotify hanya memuat 100 lagu pertama.",
+                        t("Tempel link playlist publik, contoh:\n• open.spotify.com/playlist/…\n• music.youtube.com/playlist?list=…\n• youtube.com/playlist?list=…\n\nLagu YouTube langsung masuk apa adanya. Lagu Spotify dicocokkan satu per satu ke YouTube Music (judul + artis + durasi); yang tidak ketemu dilaporkan, tidak asal diganti lagu lain. Maksimal 200 lagu; halaman publik Spotify hanya memuat 100 lagu pertama."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = muted,
                     )
@@ -257,19 +249,19 @@ fun PlaylistImportScreen(
                                 clipboard.getText()?.text?.let { link = it.trim() }
                             },
                             enabled = phase == ImportPhase.INPUT,
-                        ) { Text("Tempel dari clipboard") }
+                        ) { Text(t("Tempel dari clipboard")) }
                         Spacer(Modifier.width(10.dp))
                         Button(
                             onClick = { startImport() },
                             enabled = phase == ImportPhase.INPUT,
-                        ) { Text("Ambil playlist") }
+                        ) { Text(t("Ambil playlist")) }
                     }
                     if (phase == ImportPhase.FETCHING) {
                         Spacer(Modifier.height(16.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(10.dp))
-                            Text("Mengambil daftar lagu…", color = muted)
+                            Text(t("Mengambil daftar lagu…"), color = muted)
                         }
                     }
                     error?.let {
@@ -286,7 +278,7 @@ fun PlaylistImportScreen(
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     if (pl != null) {
                         Text(
-                            "${pl.name} · ${pl.source} · ${pl.tracks.size} lagu",
+                            tf("%s · %s · %d lagu", pl.name, pl.source, pl.tracks.size),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
@@ -295,12 +287,9 @@ fun PlaylistImportScreen(
                         if (pl.maybeTruncated) {
                             Text(
                                 if (pl.source == "Spotify") {
-                                    "Catatan: halaman publik Spotify hanya memuat " +
-                                        "100 lagu pertama — playlist aslinya mungkin " +
-                                        "lebih panjang dari ini."
+                                    t("Catatan: halaman publik Spotify hanya memuat 100 lagu pertama — playlist aslinya mungkin lebih panjang dari ini.")
                                 } else {
-                                    "Catatan: playlist ini lebih dari 200 lagu; " +
-                                        "yang diimpor 200 pertama."
+                                    t("Catatan: playlist ini lebih dari 200 lagu; yang diimpor 200 pertama.")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
@@ -316,15 +305,18 @@ fun PlaylistImportScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             when (phase) {
-                                ImportPhase.MATCHING ->
-                                    "Mencocokkan $doneCount dari ${rows.size} lagu… " +
-                                        "(${matchedSongs.size} cocok)"
-                                else ->
-                                    "Selesai${if (cancelled) " (dibatalkan)" else ""}: " +
-                                        "${matchedSongs.size} cocok dari ${rows.size} lagu" +
-                                        if (rows.size - matchedSongs.size > 0) {
-                                            ", ${rows.size - matchedSongs.size} tidak masuk"
-                                        } else ""
+                                ImportPhase.MATCHING -> tf(
+                                    "Mencocokkan %d dari %d lagu… (%d cocok)",
+                                    doneCount, rows.size, matchedSongs.size,
+                                )
+                                else -> tf(
+                                    "Selesai%s: %d cocok dari %d lagu%s",
+                                    if (cancelled) t(" (dibatalkan)") else "",
+                                    matchedSongs.size, rows.size,
+                                    if (rows.size - matchedSongs.size > 0) {
+                                        tf(", %d tidak masuk", rows.size - matchedSongs.size)
+                                    } else "",
+                                )
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = muted,
@@ -333,7 +325,7 @@ fun PlaylistImportScreen(
                     if (phase == ImportPhase.MATCHING) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = { job?.cancel() }) {
-                            Text("Batalkan pencocokan")
+                            Text(t("Batalkan pencocokan"))
                         }
                     }
                 }
@@ -371,8 +363,8 @@ fun PlaylistImportScreen(
                                 val sub = when (row.status) {
                                     ImportRowStatus.MATCHED ->
                                         row.song?.let { "→ ${it.title} — ${it.artist}" }
-                                    ImportRowStatus.SEARCHING -> "mencari…"
-                                    ImportRowStatus.PENDING -> "menunggu"
+                                    ImportRowStatus.SEARCHING -> t("mencari…")
+                                    ImportRowStatus.PENDING -> t("menunggu")
                                     else -> row.note
                                 }
                                 if (!sub.isNullOrBlank()) {
@@ -394,7 +386,7 @@ fun PlaylistImportScreen(
                             value = name,
                             onValueChange = { name = it },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Nama playlist di WaveList") },
+                            label = { Text(t("Nama playlist di WaveList")) },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                         )
@@ -404,23 +396,23 @@ fun PlaylistImportScreen(
                                 phase = ImportPhase.INPUT
                                 rows.clear()
                                 playlist = null
-                            }) { Text("Impor link lain") }
+                            }) { Text(t("Impor link lain")) }
                             Spacer(Modifier.weight(1f))
                             Button(
                                 onClick = {
                                     onSave(
-                                        name.trim().ifBlank { "Playlist impor" },
+                                        name.trim().ifBlank { t("Playlist impor") },
                                         matchedSongs,
                                     )
                                 },
                                 enabled = matchedSongs.isNotEmpty(),
                             ) {
-                                Text("Simpan ${matchedSongs.size} lagu")
+                                Text(tf("Simpan %d lagu", matchedSongs.size))
                             }
                         }
                         if (matchedSongs.isEmpty()) {
                             Text(
-                                "Tidak ada lagu yang cocok, jadi belum ada yang bisa disimpan.",
+                                t("Tidak ada lagu yang cocok, jadi belum ada yang bisa disimpan."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
                             )

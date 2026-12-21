@@ -137,7 +137,7 @@ fun CarModeScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 bigButton(
-                    description = "Keluar mode mobil",
+                    description = t("Keluar mode mobil"),
                     size = 72.dp,
                     background = Color.White.copy(alpha = 0.14f),
                     onClick = onClose,
@@ -153,7 +153,7 @@ fun CarModeScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Layar tetap menyala selama mode ini",
+                        t("Layar tetap menyala selama mode ini"),
                         color = Color.White.copy(alpha = 0.72f),
                         fontSize = 15.sp,
                     )
@@ -215,7 +215,7 @@ fun CarModeScreen(
             if (nextSong != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "Berikutnya: ${nextSong.title} — ${nextSong.artist}",
+                    tf("Berikutnya: %s — %s", nextSong.title, nextSong.artist),
                     color = primary,
                     fontSize = 18.sp,
                     textAlign = TextAlign.Center,
@@ -232,7 +232,7 @@ fun CarModeScreen(
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
             ) {
                 bigButton(
-                    description = "Lagu sebelumnya",
+                    description = t("Lagu sebelumnya"),
                     size = 96.dp,
                     background = Color.White.copy(alpha = 0.14f),
                     onClick = onPrev,
@@ -240,7 +240,7 @@ fun CarModeScreen(
                     GlyphIcon(Glyph.Prev, Modifier.size(52.dp), tint = Color.White)
                 }
                 bigButton(
-                    description = if (isPlaying) "Jeda" else t("Putar"),
+                    description = if (isPlaying) t("Jeda") else t("Putar"),
                     size = 132.dp,
                     background = primary,
                     onClick = onToggle,
@@ -260,7 +260,7 @@ fun CarModeScreen(
                     }
                 }
                 bigButton(
-                    description = "Lagu berikutnya",
+                    description = t("Lagu berikutnya"),
                     size = 96.dp,
                     background = Color.White.copy(alpha = 0.14f),
                     onClick = onNext,
@@ -277,9 +277,9 @@ fun CarModeScreen(
             ) {
                 bigButton(
                     description = if (liked) {
-                        "Hapus dari Lagu Disukai"
+                        t("Hapus dari Lagu Disukai")
                     } else {
-                        "Tambah ke Lagu Disukai"
+                        t("Tambah ke Lagu Disukai")
                     },
                     size = 84.dp,
                     background = Color.White.copy(alpha = 0.14f),
@@ -292,7 +292,7 @@ fun CarModeScreen(
                     )
                 }
                 bigButton(
-                    description = "Berhenti memutar",
+                    description = t("Berhenti memutar"),
                     size = 84.dp,
                     background = Color.White.copy(alpha = 0.14f),
                     onClick = onStop,

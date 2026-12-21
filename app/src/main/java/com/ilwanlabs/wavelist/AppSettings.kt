@@ -9,8 +9,8 @@ import com.ilwanlabs.wavelist.core.AudioQuality
  * berikutnya dan unduhan baru; lagu yang sudah terunduh tidak diubah.
  */
 enum class StreamQuality(
-    val label: String,
-    val description: String,
+    private val labelKey: String,
+    private val descriptionKey: String,
     val core: AudioQuality,
 ) {
     HIGH(
@@ -27,7 +27,20 @@ enum class StreamQuality(
         "Sangat hemat",
         "Sekitar 48 kbps — untuk jaringan/kuota paling ketat.",
         AudioQuality.ULTRA_SAVER,
-    ),
+    );
+
+    /** Label/deskripsi dalam bahasa UI aktif. */
+    val label: String get() = t(labelKey)
+    val description: String get() = t(descriptionKey)
+}
+
+/**
+ * Samakan bahasa UI dari pengaturan tersimpan. Dipanggil widget,
+ * notifikasi, dan service yang bisa hidup sebelum UI dibuka, supaya
+ * teksnya mengikuti bahasa pilihan Bos, bukan bawaan proses.
+ */
+fun syncUiLanguage(context: Context) {
+    I18n.pref = SettingsStore(context).uiLanguage
 }
 
 /** Pengaturan equalizer yang disimpan persisten. */

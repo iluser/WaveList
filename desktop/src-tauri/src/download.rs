@@ -17,13 +17,20 @@ use wavelist_core::{AudioQuality, Song};
 
 use crate::proxy::{Upstream, CHUNK};
 use crate::store::Store;
-use crate::util::{atomic_write, quality_tag, valid_video_id};
+use crate::util::{atomic_write, err_code, quality_tag, sync_parent_dir, valid_video_id};
 
 /// Penerima event progres; di aplikasi Tauri diteruskan sebagai event
 /// "download-progress" ke frontend.
 pub type ProgressFn = Arc<dyn Fn(Value) + Send + Sync>;
 
-fn emit(on_progress: &ProgressFn, video_id: &str, downloaded: u64, total: u64, status: &str, error: Option<&str>) {
+fn emit(
+    on_progress: &ProgressFn,
+    video_id: &str,
+    downloaded: u64,
+    total: u64,
+    status: &str,
+    error: Option<&str>,
+) {
     let percent = if total > 0 {
         (downloaded as f64 * 100.0 / total as f64).min(100.0)
     } else if status == "done" {
@@ -52,7 +59,7 @@ pub fn download_song(
 ) -> Result<Value, String> {
     let video_id = song.video_id.trim().to_string();
     if !valid_video_id(&video_id) {
-        let e = "videoId tidak valid".to_string();
+        let e = err_code("invalid_video_id");
         emit(&on_progress, &video_id, 0, 0, "error", Some(&e));
         return Err(e);
     }
@@ -73,7 +80,7 @@ pub fn download_song(
     let mut result = download_audio(store, song, &video_id, quality, &on_progress);
     for _ in 0..2 {
         match &result {
-            Err(e) if e.contains("format berubah") => {
+            Err(e) if *e == err_code("format_changed") => {
                 let _ = fs::remove_file(store.part_path(&video_id));
                 result = download_audio(store, song, &video_id, quality, &on_progress);
             }
@@ -97,11 +104,21 @@ fn download_audio(
     quality: AudioQuality,
     on_progress: &ProgressFn,
 ) -> Result<Value, String> {
-    let mut up = Upstream::resolve(video_id, quality)?;
+    let mut up =
+        Upstream::resolve_purpose(video_id, quality, wavelist_core::ResolvePurpose::Download)?;
     let total = up.total;
+    // Batas byte total (0.3.0): audio satu lagu tidak masuk akal
+    // di atas 1 GB; total sebesar itu = upstream/probe rusak, dan
+    // meneruskannya berisiko memenuhi disk.
+    const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+    if total == 0 || total > MAX_DOWNLOAD_BYTES {
+        return Err(err_code("download_too_large"));
+    }
     let mime = up.info.mime_type.clone();
     let part = store.part_path(video_id);
-    let meta_path = store.downloads_dir().join(format!("{video_id}.audio.part.json"));
+    let meta_path = store
+        .downloads_dir()
+        .join(format!("{video_id}.audio.part.json"));
 
     // Resume hanya bila .part berasal dari format yang sama (kualitas +
     // total + itag); selain itu byte-nya tidak nyambung, mulai ulang.
@@ -125,7 +142,7 @@ fn download_audio(
     }
     atomic_write(
         &meta_path,
-        &serde_json::to_vec(&want_meta).map_err(|e| e.to_string())?,
+        &serde_json::to_vec(&want_meta).map_err(|_| err_code("internal"))?,
     )?;
 
     emit(on_progress, video_id, offset, total, "downloading", None);
@@ -133,7 +150,7 @@ fn download_audio(
         .create(true)
         .append(true)
         .open(&part)
-        .map_err(|e| format!("buka file unduhan: {e}"))?;
+        .map_err(|_| err_code("file_open"))?;
 
     let start_itag = up.info.itag;
     let mut pos = offset;
@@ -142,21 +159,34 @@ fn download_audio(
         // Tulis streaming buffer 64 KB; gagal di tengah chunk
         // meninggalkan .part apa adanya dan resume berikutnya
         // melanjutkan dari ukuran file yang sebenarnya.
-        let n = up.fetch_chunk_to(pos, end, &mut file)?;
+        // Ketat: 200 saat resume (start > 0) ditolak di proxy;
+        // byte tertulis dibatasi rentang chunk di fetch itu sendiri
+        // dan diverifikasi ulang di sini (tidak boleh melewati total).
+        let n = up.fetch_chunk_to_strict(pos, end, &mut file)?;
         if up.info.itag != start_itag || up.total != total {
-            return Err("format berubah di tengah unduhan".to_string());
+            return Err(err_code("format_changed"));
         }
         if n == 0 {
-            return Err("chunk unduhan kosong dari googlevideo".to_string());
+            return Err(err_code("stream_empty"));
+        }
+        if n > end - pos + 1 || pos + n > total {
+            return Err(err_code("download_incomplete"));
         }
         pos += n;
         emit(on_progress, video_id, pos, total, "downloading", None);
     }
-    file.sync_all().ok();
+    // fsync wajib + verifikasi ukuran persis sebelum rename:
+    // .part yang belum ter-flush tidak boleh diakui utuh.
+    file.sync_all().map_err(|_| err_code("file_write"))?;
     drop(file);
+    let on_disk = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if on_disk != total {
+        return Err(err_code("download_incomplete"));
+    }
 
     let audio = store.audio_path(video_id);
-    fs::rename(&part, &audio).map_err(|e| format!("finalisasi unduhan: {e}"))?;
+    fs::rename(&part, &audio).map_err(|_| err_code("file_rename"))?;
+    sync_parent_dir(&audio);
     let _ = fs::remove_file(&meta_path);
     store.upsert_download(song, total, &mime)
 }

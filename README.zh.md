@@ -6,6 +6,13 @@
 
 [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
 
+<p align="center">
+  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Android_%E7%89%88-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="下载 Android 版"></a>
+  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows%2FLinux_%E7%89%88-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows/Linux 版"></a>
+</p>
+
+**选哪个文件？** Android：大多数手机选 `arm64`，`armeabi-v7a` 仅适用于旧款 32 位手机。Windows：选 `.exe` 文件。Linux：`.deb` 最轻量（Debian/Ubuntu），其他发行版选 AppImage。
+
 一款快速、轻量的 Android 音乐播放器，采用精简的 Kotlin 界面与 Rust 核心。
 Linux 与 Windows 的桌面伴侣应用位于 `desktop/`（见下文
 *桌面版 Linux 与 Windows*）。

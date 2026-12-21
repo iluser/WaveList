@@ -1681,3 +1681,13 @@ html.doc-blurred *, html.doc-blurred *::before, html.doc-blurred *::after {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+
+/* Tombol sembunyikan di kartu Mix (0.3.0) */
+.song-card { position: relative; }
+.card-hide {
+  position: absolute; top: 6px; right: 6px; z-index: 2;
+  background: rgba(10, 18, 16, 0.55); color: #e8f5ef;
+  opacity: 0; transition: opacity 0.18s ease;
+}
+.song-card:hover .card-hide, .card-hide:focus-visible { opacity: 1; }
+.lyric-romanization { display: block; opacity: 0.62; font-size: 0.82em; font-style: italic; }

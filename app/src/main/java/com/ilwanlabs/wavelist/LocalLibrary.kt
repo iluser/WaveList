@@ -150,7 +150,7 @@ fun queryLocalTracks(context: Context): List<LocalTrack> {
                         ?: continue
                     val artist = cursor.getString(artistCol)?.trim()
                         ?.takeIf { it.isNotBlank() && it != "<unknown>" }
-                        ?: "Artis tidak diketahui"
+                        ?: t("Artis tidak diketahui")
                     val album = cursor.getString(albumCol)?.trim()
                         ?.takeIf { it.isNotBlank() && it != "<unknown>" }
                     val albumId = cursor.getLong(albumIdCol)
@@ -180,12 +180,14 @@ fun queryLocalTracks(context: Context): List<LocalTrack> {
 }
 
 /** Urutan daftar perpustakaan lokal. */
-enum class LocalSort(val label: String) {
+enum class LocalSort(private val labelKey: String) {
     TITLE("Judul"),
     ARTIST("Artis"),
     ALBUM("Album"),
     NEWEST("Terbaru"),
-    DURATION("Durasi"),
+    DURATION("Durasi");
+
+    val label: String get() = t(labelKey)
 }
 
 /** Saring (judul/artis/album) + urutkan; murni, tanpa Android. */
@@ -279,18 +281,18 @@ fun LocalLibraryScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Perpustakaan lokal",
+                    t("Perpustakaan lokal"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
                     when {
-                        !granted -> "Lagu dari penyimpanan HP Bos"
-                        tracks == null -> "Membaca lagu di HP…"
+                        !granted -> t("Lagu dari penyimpanan HP Bos")
+                        tracks == null -> t("Membaca lagu di HP…")
                         else -> {
                             val list = tracks.orEmpty()
                             val totalSec = list.sumOf { it.song.durationSeconds.toLong() }
-                            "${list.size} lagu di HP · ${fmtTime(totalSec)} · tanpa kuota"
+                            tf("%d lagu di HP · %s · tanpa kuota", list.size, fmtTime(totalSec))
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -326,30 +328,20 @@ fun LocalLibraryScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    "Putar lagu dari HP Bos",
+                    t("Putar lagu dari HP Bos"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "WaveList bisa memutar file musik yang sudah ada di HP " +
-                        "(MP3, FLAC, M4A, dan sejenisnya) tanpa kuota, " +
-                        "dicampur dengan lagu online dalam satu playlist " +
-                        "dan antrean.\n\n" +
-                        "Untuk itu WaveList perlu izin membaca audio di HP. " +
-                        "Izin ini hanya untuk menampilkan dan memutar lagu " +
-                        "Bos — tidak ada file yang diunggah ke mana pun.\n\n" +
-                        "Tanpa izin pun pencarian, streaming, playlist, dan " +
-                        "unduhan online tetap jalan seperti biasa.",
+                    t("WaveList bisa memutar file musik yang sudah ada di HP (MP3, FLAC, M4A, dan sejenisnya) tanpa kuota, dicampur dengan lagu online dalam satu playlist dan antrean.\n\nUntuk itu WaveList perlu izin membaca audio di HP. Izin ini hanya untuk menampilkan dan memutar lagu Bos — tidak ada file yang diunggah ke mana pun.\n\nTanpa izin pun pencarian, streaming, playlist, dan unduhan online tetap jalan seperti biasa."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
                 if (permanentlyDenied) {
                     Text(
-                        "Izin pernah ditolak permanen, jadi dialog sistem " +
-                            "tidak muncul lagi. Berikan izin \"Musik dan audio\" " +
-                            "untuk WaveList di Pengaturan HP.",
+                        t("Izin pernah ditolak permanen, jadi dialog sistem tidak muncul lagi. Berikan izin Musik dan audio untuk WaveList di Pengaturan HP."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -363,10 +355,10 @@ fun LocalLibraryScreen(
                                 )
                             )
                         }
-                    }) { Text("Buka Pengaturan HP") }
+                    }) { Text(t("Buka Pengaturan HP")) }
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = { reload() }) {
-                        Text("Sudah diberikan, periksa lagi")
+                        Text(t("Sudah diberikan, periksa lagi"))
                     }
                 } else {
                     Button(onClick = {
@@ -382,12 +374,9 @@ fun LocalLibraryScreen(
         val all = tracks.orEmpty()
         if (tracks != null && all.isEmpty() && !loading) {
             EmptyState(
-                title = "Belum ada lagu di HP",
-                body = "Tidak ada file musik yang terbaca di penyimpanan HP ini. " +
-                    "Salin file MP3/FLAC/M4A ke HP (folder Music), lalu ketuk " +
-                    "tombol muat ulang di kanan atas. Lagu online tetap bisa " +
-                    "diputar dari tab Cari.",
-                actionLabel = "Muat ulang",
+                title = t("Belum ada lagu di HP"),
+                body = t("Tidak ada file musik yang terbaca di penyimpanan HP ini. Salin file MP3/FLAC/M4A ke HP (folder Music), lalu ketuk tombol muat ulang di kanan atas. Lagu online tetap bisa diputar dari tab Cari."),
+                actionLabel = t("Muat ulang"),
                 onAction = { reload() },
             )
             return@Column
@@ -433,7 +422,7 @@ fun LocalLibraryScreen(
             ) {
                 Button(
                     onClick = {
-                        onPlaySongs(shown.map { it.song }, 0, "Perpustakaan lokal")
+                        onPlaySongs(shown.map { it.song }, 0, t("Perpustakaan lokal"))
                     },
                     modifier = Modifier.weight(1f),
                 ) {
@@ -442,13 +431,13 @@ fun LocalLibraryScreen(
                         tint = MaterialTheme.colorScheme.onPrimary,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Putar semua (${shown.size})")
+                    Text(tf("Putar semua (%d)", shown.size))
                 }
                 OutlinedButton(
                     onClick = {
                         onPlaySongs(
                             shown.map { it.song }.shuffled(Random), 0,
-                            "Perpustakaan lokal (acak)",
+                            t("Perpustakaan lokal (acak)"),
                         )
                     },
                     modifier = Modifier.weight(1f),
@@ -462,9 +451,8 @@ fun LocalLibraryScreen(
 
         if (shown.isEmpty() && tracks != null && !loading) {
             EmptyState(
-                title = "Tidak ketemu di HP",
-                body = "Tidak ada lagu lokal untuk \"$query\". Coba kata lain, " +
-                    "atau cari online di tab Cari.",
+                title = t("Tidak ketemu di HP"),
+                body = tf("Tidak ada lagu lokal untuk %s. Coba kata lain, atau cari online di tab Cari.", query),
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -481,7 +469,7 @@ fun LocalLibraryScreen(
                         onAddToPlaylist = { onAddToPlaylist(track.song) },
                         onClick = {
                             onPlaySongs(
-                                shown.map { it.song }, index, "Perpustakaan lokal",
+                                shown.map { it.song }, index, t("Perpustakaan lokal"),
                             )
                         },
                     )

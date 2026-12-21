@@ -15,10 +15,10 @@ use wavelist_core::{ImportedPlaylist, Lyrics, Song};
 
 use crate::download;
 use crate::proxy::ProxyServer;
-use crate::store::{read_json_file, write_json_file, Store};
+use crate::store::{read_backup_file, write_backup_file, Store};
 use crate::translate;
 use crate::update;
-use crate::util::{parse_quality, valid_video_id, Semaphore};
+use crate::util::{core_err_code, err_code, parse_quality, valid_video_id, Semaphore};
 
 pub struct AppState {
     pub store: Store,
@@ -27,28 +27,40 @@ pub struct AppState {
     pub downloading: Mutex<HashSet<String>>,
     /// Maks 2 unduhan berjalan bersamaan (RAM/CPU kecil); sisanya antre.
     pub download_slots: Arc<Semaphore>,
+    /// Item menu tray, diisi lib.rs sesudah tray dibangun; labelnya
+    /// diganti frontend mengikuti bahasa UI (set_tray_labels).
+    pub tray_items: Mutex<Option<TrayItems>>,
 }
 
-async fn blocking<T, F>(f: F) -> Result<T, String>
+/// Pegangan item menu tray untuk ganti label per bahasa.
+pub struct TrayItems {
+    pub play_pause: tauri::menu::MenuItem<tauri::Wry>,
+    pub next: tauri::menu::MenuItem<tauri::Wry>,
+    pub previous: tauri::menu::MenuItem<tauri::Wry>,
+    pub show: tauri::menu::MenuItem<tauri::Wry>,
+    pub quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+pub async fn blocking<T, F>(f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
 {
     tauri::async_runtime::spawn_blocking(f)
         .await
-        .map_err(|e| format!("tugas latar gagal: {e}"))?
+        .map_err(|_| err_code("background_task"))?
 }
 
 // --- Katalog / radio / lirik -------------------------------------------
 
 #[tauri::command]
 pub async fn search_songs(query: String) -> Result<Vec<Song>, String> {
-    blocking(move || wavelist_core::search_songs(query).map_err(|e| e.to_string())).await
+    blocking(move || wavelist_core::search_songs(query).map_err(|e| core_err_code(&e))).await
 }
 
 #[tauri::command]
 pub async fn related_songs(video_id: String) -> Result<Vec<Song>, String> {
-    blocking(move || wavelist_core::related_songs(video_id).map_err(|e| e.to_string())).await
+    blocking(move || wavelist_core::related_songs(video_id).map_err(|e| core_err_code(&e))).await
 }
 
 #[tauri::command]
@@ -66,7 +78,7 @@ pub async fn lyrics(
             return Ok(cached);
         }
         wavelist_core::lyrics(video_id, title, artist, duration_seconds)
-            .map_err(|e| e.to_string())
+            .map_err(|e| core_err_code(&e))
     })
     .await
 }
@@ -120,7 +132,7 @@ pub async fn translate_lyrics(
 
 #[tauri::command]
 pub async fn fetch_playlist(link: String) -> Result<ImportedPlaylist, String> {
-    blocking(move || wavelist_core::fetch_playlist(link).map_err(|e| e.to_string())).await
+    blocking(move || wavelist_core::fetch_playlist(link).map_err(|e| core_err_code(&e))).await
 }
 
 #[tauri::command]
@@ -152,7 +164,7 @@ pub fn stream_url(
     quality: String,
 ) -> Result<String, String> {
     if !valid_video_id(&video_id) {
-        return Err("videoId tidak valid".to_string());
+        return Err(err_code("invalid_video_id"));
     }
     Ok(state.proxy.stream_url(&video_id, parse_quality(&quality)))
 }
@@ -181,7 +193,7 @@ pub fn download_song(
 ) -> Result<Value, String> {
     let video_id = song.video_id.trim().to_string();
     if !valid_video_id(&video_id) {
-        return Err("videoId tidak valid".to_string());
+        return Err(err_code("invalid_video_id"));
     }
     if let Some(mut entry) = state.store.download_entry(&video_id) {
         entry["status"] = json!("done");
@@ -222,10 +234,7 @@ pub async fn list_downloads(state: State<'_, AppState>) -> Result<Vec<Value>, St
 }
 
 #[tauri::command]
-pub async fn delete_download(
-    state: State<'_, AppState>,
-    video_id: String,
-) -> Result<bool, String> {
+pub async fn delete_download(state: State<'_, AppState>, video_id: String) -> Result<bool, String> {
     let store = state.store.clone();
     blocking(move || store.delete_download(&video_id)).await
 }
@@ -245,16 +254,23 @@ pub async fn save_state(app_state: State<'_, AppState>, state: Value) -> Result<
     blocking(move || store.save_state(&state)).await
 }
 
-/// Tulis backup JSON apa adanya (format wavelist-backup v1 dibentuk
-/// frontend, sama dengan Android) ke path pilihan pengguna.
+/// Tulis cadangan (format wavelist-backup v1, sama Android) ke path
+/// pilihan pengguna. Path + isi divalidasi backend (allowlist
+/// 0.3.0): .json di luar folder data aplikasi, isi format resmi.
 #[tauri::command]
-pub async fn write_backup(path: String, state: Value) -> Result<(), String> {
-    blocking(move || write_json_file(Path::new(&path), &state)).await
+pub async fn write_backup(
+    app_state: State<'_, AppState>,
+    path: String,
+    state: Value,
+) -> Result<(), String> {
+    let data_dir = app_state.store.data_dir.clone();
+    blocking(move || write_backup_file(Path::new(&path), &state, &data_dir)).await
 }
 
 #[tauri::command]
-pub async fn read_backup(path: String) -> Result<Value, String> {
-    blocking(move || read_json_file(Path::new(&path))).await
+pub async fn read_backup(app_state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let data_dir = app_state.store.data_dir.clone();
+    blocking(move || read_backup_file(Path::new(&path), &data_dir)).await
 }
 
 // --- Pembaruan -------------------------------------------------------------
@@ -277,9 +293,46 @@ pub async fn download_update(
     blocking(move || update::download_update(&downloads_dir, &asset_url, &asset_name)).await
 }
 
+/// Buka installer tervalidasi (allowlist ekstensi + file ada).
 #[tauri::command]
 pub fn open_path(path: String) -> Result<(), String> {
     update::open_path(&path)
+}
+
+/// Buka URL allowlist (repo/rilis resmi) di browser sistem.
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), String> {
+    update::open_url(&url)
+}
+
+/// Ganti label menu tray mengikuti bahasa UI aktif. Frontend
+/// mengirim string yang sudah diterjemahkan; backend tidak
+/// menyimpan kamus sendiri. Panjang dibatasi wajar.
+#[tauri::command]
+pub fn set_tray_labels(
+    state: State<'_, AppState>,
+    play_pause: String,
+    next: String,
+    previous: String,
+    show: String,
+    quit: String,
+) -> Result<(), String> {
+    let labels = [&play_pause, &next, &previous, &show, &quit];
+    if labels
+        .iter()
+        .any(|l| l.is_empty() || l.chars().count() > 64)
+    {
+        return Err(err_code("internal"));
+    }
+    let guard = state.tray_items.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(items) = guard.as_ref() {
+        let _ = items.play_pause.set_text(&play_pause);
+        let _ = items.next.set_text(&next);
+        let _ = items.previous.set_text(&previous);
+        let _ = items.show.set_text(&show);
+        let _ = items.quit.set_text(&quit);
+    }
+    Ok(())
 }
 
 #[tauri::command]

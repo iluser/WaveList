@@ -6,6 +6,7 @@
 //! (`proxy.rs`); inti InnerTube dipakai bersama Android
 //! (`wavelist-core`).
 
+pub mod algo;
 pub mod commands;
 pub mod download;
 pub mod proxy;
@@ -41,6 +42,7 @@ pub fn run() {
                 proxy,
                 downloading: Mutex::new(HashSet::new()),
                 download_slots: std::sync::Arc::new(util::Semaphore::new(2)),
+                tray_items: Mutex::new(None),
             });
             build_tray(app.handle())?;
             register_media_keys(app.handle());
@@ -65,7 +67,18 @@ pub fn run() {
             commands::check_update,
             commands::download_update,
             commands::open_path,
+            commands::open_url,
+            commands::set_tray_labels,
             commands::app_version,
+            algo::curate_songs,
+            algo::shuffle_bag,
+            algo::mix_seed_weight,
+            algo::mix_seed_weights,
+            algo::daily_mix_blend,
+            algo::plan_translation_chunks,
+            algo::translate_chunk,
+            algo::romanize_line,
+            algo::romanize_lines,
         ])
         .run(tauri::generate_context!())
         .expect("WaveList Desktop gagal jalan");
@@ -81,6 +94,18 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "Buka WaveList", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&play_pause, &next, &previous, &show, &quit])?;
+    // Simpan pegangan item supaya frontend bisa mengganti label
+    // mengikuti bahasa UI (set_tray_labels). Label awal Indonesia
+    // hanya tampil sesaat sebelum frontend selesai init.
+    if let Some(state) = app.try_state::<AppState>() {
+        *state.tray_items.lock().unwrap_or_else(|p| p.into_inner()) = Some(commands::TrayItems {
+            play_pause: play_pause.clone(),
+            next: next.clone(),
+            previous: previous.clone(),
+            show: show.clone(),
+            quit: quit.clone(),
+        });
+    }
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("WaveList")

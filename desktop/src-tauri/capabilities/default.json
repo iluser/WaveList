@@ -1,11 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "Izin bawaan jendela utama WaveList: core Tauri, dialog file (backup), global shortcut (tombol media).",
+  "description": "Izin jendela utama WaveList: core Tauri (event tray/media/unduhan) + dialog buka/simpan file cadangan saja. Global shortcut didaftarkan backend Rust, bukan dari JS, jadi tidak diberi izin JS.",
   "identifier": "default",
   "permissions": [
     "core:default",
-    "dialog:default",
-    "global-shortcut:default"
+    "dialog:allow-open",
+    "dialog:allow-save"
   ],
   "windows": [
     "main"

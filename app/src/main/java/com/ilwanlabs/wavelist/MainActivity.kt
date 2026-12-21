@@ -62,6 +62,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -206,7 +208,7 @@ class MainActivity : ComponentActivity() {
 enum class Glyph {
     Play, Pause, Stop, Next, Prev, Search, Close, Back, Note,
     Heart, HeartOutline, Plus, Shuffle, Repeat, Trash, Pencil, List, Download, Check, Home, Lyrics,
-    Moon, Gear, Sliders, ChevronDown, Sun, Refresh, Folder, Car,
+    Moon, Gear, Sliders, ChevronDown, Sun, Refresh, Folder, Car, More,
 }
 
 @Composable
@@ -463,6 +465,11 @@ fun GlyphIcon(glyph: Glyph, modifier: Modifier = Modifier, tint: Color = Materia
                 for (y in listOf(0.28f, 0.5f, 0.72f)) {
                     drawCircle(tint, radius = w * 0.06f, center = Offset(w * 0.2f, h * y))
                     drawLine(tint, Offset(w * 0.36f, h * y), Offset(w * 0.86f, h * y), sw, StrokeCap.Round)
+                }
+            }
+            Glyph.More -> {
+                for (fy in listOf(0.26f, 0.5f, 0.74f)) {
+                    drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.5f, h * fy))
                 }
             }
         }
@@ -822,7 +829,7 @@ fun WaveListApp() {
     }
     val sleepActive = SleepTimer.active
     val sleepLabel = when {
-        SleepTimer.endOfTrack -> "akhir lagu"
+        SleepTimer.endOfTrack -> t("akhir lagu")
         sleepActive -> {
             val totalSec = (SleepTimer.remainingMs() + 999) / 1000
             if (totalSec >= 3600) "%d:%02d:%02d".format(totalSec / 3600, (totalSec % 3600) / 60, totalSec % 60)
@@ -861,7 +868,17 @@ fun WaveListApp() {
     // Riwayat putar persisten + Mix Harian Beranda + lirik lagu berjalan.
     var playHistory by remember { mutableStateOf(historyStore.load()) }
     var clearHistoryTarget by remember { mutableStateOf(false) }
-    var countedVideoId by remember { mutableStateOf<String?>(null) }
+    // Sembunyikan lagu/artis + sinyal skip cepat: umpan balik negatif
+    // persisten untuk Mix + radio (lihat HiddenStore.kt/HistoryStore.kt).
+    val hiddenStore = remember { HiddenStore(context) }
+    var hidden by remember { mutableStateOf(hiddenStore.load()) }
+    val skipStore = remember { SkipStore(context) }
+    var skipSignals by remember { mutableStateOf(skipStore.load()) }
+    // Pelacakan dengar nyata lagu berjalan: riwayat hanya tercatat
+    // >=30 dtk atau >=50% durasi; skip <10 dtk jadi sinyal skip.
+    var trackVideoId by remember { mutableStateOf<String?>(null) }
+    var trackListenedMs by remember { mutableLongStateOf(0L) }
+    var trackCounted by remember { mutableStateOf(false) }
     // Mix Harian: stabil sepanjang hari (lihat DailyMix.kt). Tidak
     // diregenerasi hanya karena Bos memutar lagu lain.
     val dailyMixStore = remember { DailyMixStore(context) }
@@ -888,7 +905,17 @@ fun WaveListApp() {
     val windowIndices = remember { mutableStateListOf<Int>() }
     var relatedLoading by remember { mutableStateOf(false) }
     var relatedError by remember { mutableStateOf<String?>(null) }
+    // Seed radio yang fetch-nya SUDAH sukses (ditandai sesudah sukses,
+    // bukan sebelum — dulu fetch gagal mengunci radio selamanya).
     val refillSeeds = remember { mutableSetOf<String>() }
+    // Jangkar konteks awal radio: refill ditambatkan ke lagu konteks
+    // ini, bukan ekor antrean hasil related (anti drift genre).
+    var radioAnchor by remember { mutableStateOf<Song?>(null) }
+    var radioRetryJob by remember { mutableStateOf<Job?>(null) }
+    // Shuffle bag (id lagu tersisa, urutan core): tidak mengulang
+    // sampai bag habis. Id-based supaya tahan pangkas/append antrean.
+    val shuffleBag = remember { mutableStateListOf<String>() }
+    var shuffleBagReady by remember { mutableStateOf(false) }
     var queueGen by remember { mutableIntStateOf(0) }
 
     var isPlaying by remember { mutableStateOf(false) }
@@ -935,30 +962,30 @@ fun WaveListApp() {
             else if (liked) pl.copy(songs = pl.songs.filter { it.videoId != song.videoId })
             else pl.copy(songs = pl.songs + song)
         })
-        toast = if (liked) "Dihapus dari Lagu Disukai" else "Ditambahkan ke Lagu Disukai"
+        toast = if (liked) t("Dihapus dari Lagu Disukai") else t("Ditambahkan ke Lagu Disukai")
     }
 
     fun addToPlaylist(playlist: Playlist, song: Song) {
         if (playlist.songs.any { it.videoId == song.videoId }) {
-            toast = "\"${song.title}\" sudah ada di ${playlist.name}"
+            toast = tf("%s sudah ada di %s", song.title, playlist.displayName())
             return
         }
         updatePlaylists(playlists.map {
             if (it.id == playlist.id) it.copy(songs = it.songs + song) else it
         })
-        toast = "Ditambahkan ke ${playlist.name}"
+        toast = tf("Ditambahkan ke %s", playlist.displayName())
     }
 
     fun createPlaylist(name: String, pendingSong: Song?) {
-        val clean = name.trim().ifBlank { "Playlist baru" }
+        val clean = name.trim().ifBlank { t("Playlist baru") }
         val pl = Playlist(
             id = "pl-${System.currentTimeMillis()}",
             name = clean,
             songs = listOfNotNull(pendingSong),
         )
         updatePlaylists(playlists + pl)
-        toast = if (pendingSong != null) "Playlist \"$clean\" dibuat, lagu ditambahkan"
-        else "Playlist \"$clean\" dibuat"
+        toast = if (pendingSong != null) tf("Playlist %s dibuat, lagu ditambahkan", clean)
+        else tf("Playlist %s dibuat", clean)
     }
 
     // --- Cadangan (ekspor/impor JSON via SAF + share sheet) ---------------
@@ -974,11 +1001,11 @@ fun WaveListApp() {
                     withContext(Dispatchers.IO) {
                         context.contentResolver.openOutputStream(uri)?.use {
                             it.write(json.toByteArray(Charsets.UTF_8))
-                        } ?: error("tidak bisa membuka file tujuan")
+                        } ?: error(t("tidak bisa membuka file tujuan"))
                     }
-                    toast = "Cadangan tersimpan (playlist, riwayat, pengaturan)"
+                    toast = t("Cadangan tersimpan (playlist, riwayat, pengaturan)")
                 } catch (e: Exception) {
-                    toast = "Ekspor cadangan gagal: ${e.message ?: e.javaClass.simpleName}"
+                    toast = localizedError(e, "Ekspor cadangan gagal.")
                 }
             }
         }
@@ -992,7 +1019,7 @@ fun WaveListApp() {
                     val text = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use {
                             it.readBytes().toString(Charsets.UTF_8)
-                        } ?: error("tidak bisa membaca file")
+                        } ?: error(t("tidak bisa membaca file"))
                     }
                     val backup = parseBackupJson(text)
                     val merged = mergeBackup(playlists, playHistory, backup)
@@ -1014,11 +1041,9 @@ fun WaveListApp() {
                         settingsStore.saveEq(eq)
                         PlaybackService.instance?.applyEqSettings(eq)
                     }
-                    toast = "Cadangan digabung: ${merged.songsAdded} lagu baru, " +
-                        "${merged.playlistsAdded} playlist baru, " +
-                        "${merged.historyMerged} riwayat digabung (tanpa duplikat)"
+                    toast = tf("Cadangan digabung: %d lagu baru, %d playlist baru, %d riwayat digabung (tanpa duplikat)", merged.songsAdded, merged.playlistsAdded, merged.historyMerged)
                 } catch (e: Exception) {
-                    toast = "Impor cadangan gagal: ${e.message ?: e.javaClass.simpleName}"
+                    toast = localizedError(e, "Impor cadangan gagal.")
                 }
             }
         }
@@ -1034,19 +1059,19 @@ fun WaveListApp() {
         val online = songs.filter { !it.isLocal }
         if (online.isEmpty()) {
             if (songs.isNotEmpty()) {
-                toast = "Lagu lokal sudah ada di HP — tidak perlu diunduh"
+                toast = t("Lagu lokal sudah ada di HP — tidak perlu diunduh")
             }
             return
         }
         if (online.size < songs.size) {
-            toast = "${songs.size - online.size} lagu lokal dilewati (sudah di HP)"
+            toast = tf("%d lagu lokal dilewati (sudah di HP)", songs.size - online.size)
         }
         DownloadEngine.enqueue(context, online, downloadQuality ?: streamQuality)
     }
 
     fun deleteDownload(song: Song) {
         if (currentSong?.videoId == song.videoId && isPlaying) {
-            toast = "Lagu ini sedang diputar — jeda dulu sebelum menghapus unduhannya"
+            toast = t("Lagu ini sedang diputar — jeda dulu sebelum menghapus unduhannya")
             return
         }
         DownloadEngine.deleteDownload(song)
@@ -1058,15 +1083,129 @@ fun WaveListApp() {
     }
 
     // --- Antrean ------------------------------------------------------------
+    /** Isi ulang shuffle bag dari antrean saat ini lewat core. */
+    fun refillShuffleBag() {
+        val currentId = queue.getOrNull(currentIndex)?.song?.videoId
+        val order = CoreAlgo.shuffleBagOrder(
+            queue.map { it.song },
+            currentId,
+            System.nanoTime() xor (queueGen.toLong() shl 32),
+        )
+        shuffleBag.clear()
+        shuffleBag.addAll(order.map { it.videoId }.filter { it != currentId })
+        shuffleBagReady = true
+    }
+
+    fun resetShuffleBag() {
+        shuffleBag.clear()
+        shuffleBagReady = false
+    }
+
+    /**
+     * Lagu berikutnya terencana. Shuffle = bag core: tiap lagu tepat
+     * sekali sebelum berulang, repeat dihormati (1 = bag diisi ulang
+     * saat habis, 2 = lagu ini lagi, 0 = berhenti saat bag habis —
+     * radio related yang kemudian menambah lagu ke bag).
+     */
     fun computePlannedNext(): Int? {
         if (currentIndex < 0 || queue.isEmpty()) return null
         if (shuffleOn) {
-            val candidates = queue.indices.filter { it != currentIndex }
-            return candidates.randomOrNull(Random)
+            if (repeatMode == 2) return currentIndex
+            // Rencana yang sudah diambil dari bag tidak diambil ulang
+            // hanya karena fungsi ini dipanggil lagi (toggle repeat dll).
+            plannedNext?.let { planned ->
+                if (planned != currentIndex && planned in queue.indices) {
+                    return planned
+                }
+            }
+            if (!shuffleBagReady) refillShuffleBag()
+            val queueIds = queue.map { it.song.videoId }.toSet()
+            while (shuffleBag.isNotEmpty() && shuffleBag.first() !in queueIds) {
+                shuffleBag.removeAt(0)
+            }
+            if (shuffleBag.isEmpty()) {
+                if (repeatMode != 1 || queue.size <= 1) return null
+                refillShuffleBag()
+                if (shuffleBag.isEmpty()) return null
+            }
+            val nextId = shuffleBag.removeAt(0)
+            return queue.indexOfFirst { it.song.videoId == nextId }
+                .takeIf { it >= 0 }
         }
         if (currentIndex + 1 < queue.size) return currentIndex + 1
         if (repeatMode == 1 && queue.size > 1) return 0
         return null
+    }
+
+    /** Lagu baru masuk antrean (radio) ikut bag bila shuffle menyala. */
+    fun extendShuffleBag(newSongs: List<Song>) {
+        if (!shuffleOn || !shuffleBagReady || newSongs.isEmpty()) return
+        val currentId = queue.getOrNull(currentIndex)?.song?.videoId
+        val order = CoreAlgo.shuffleBagOrder(
+            newSongs, currentId, System.nanoTime(),
+        )
+        shuffleBag.addAll(order.map { it.videoId }.filter { it != currentId })
+    }
+
+    /**
+     * Akhiri pelacakan lagu berjalan. Skip manual sebelum 10 detik
+     * didengar (dan belum tercatat riwayat) = sinyal skip persisten.
+     */
+    fun finalizeTrack(manualSkip: Boolean) {
+        val id = trackVideoId
+        if (manualSkip && id != null && !trackCounted &&
+            isQuickSkip(trackListenedMs)
+        ) {
+            val song = queue.firstOrNull { it.song.videoId == id }?.song
+            if (song != null && !song.isLocal) {
+                val updated = recordSkipSignal(skipSignals, id)
+                skipSignals = updated
+                scope.launch(Dispatchers.IO) { skipStore.save(updated) }
+            }
+        }
+        trackVideoId = null
+        trackListenedMs = 0L
+        trackCounted = false
+    }
+
+    /** Mulai pelacakan lagu yang baru bunyi (instance baru). */
+    fun beginTrack(videoId: String) {
+        trackVideoId = videoId
+        trackListenedMs = 0L
+        trackCounted = false
+    }
+
+    fun persistHidden(new: HiddenState) {
+        hidden = new
+        scope.launch(Dispatchers.IO) { hiddenStore.save(new) }
+        // Mix yang sedang tampil langsung dibersihkan dari yang
+        // disembunyikan; radio berikutnya dikurasi core dengan daftar ini.
+        dailyMix?.let { mix ->
+            val kept = mix.entries.filter { !new.isHidden(it.song) }
+            if (kept.size != mix.entries.size) {
+                dailyMix = mix.copy(entries = kept)
+            }
+        }
+    }
+
+    fun hideSong(song: Song) {
+        if (song.isLocal) return
+        persistHidden(hidden.hideSong(song))
+        toast = tf(
+            "%s disembunyikan dari Mix & radio. Batalkan di Pengaturan.",
+            song.title,
+        )
+    }
+
+    fun hideArtist(song: Song) {
+        if (song.isLocal) return
+        val artist = hiddenArtistDisplay(song.artist)
+        if (artist.isBlank()) return
+        persistHidden(hidden.hideArtist(song.artist))
+        toast = tf(
+            "Artis %s disembunyikan dari Mix & radio. Batalkan di Pengaturan.",
+            artist,
+        )
     }
 
     fun desiredPrev(): Int? =
@@ -1132,7 +1271,65 @@ fun WaveListApp() {
         }
     }
 
-    fun fetchRelatedTail(seed: Song, gen: Int, initial: Boolean) {
+    /**
+     * Pangkas antrean yang sudah sangat panjang: buang lagu related
+     * yang jauh di belakang posisi sekarang. Semua indeks (sekarang,
+     * rencana, riwayat lompat, jendela player) digeser bersama; bag
+     * shuffle berbasis id jadi tidak terpengaruh.
+     */
+    fun pruneQueue() {
+        if (queue.size <= 120 || currentIndex <= 20) return
+        val drop = minOf(currentIndex - 10, queue.size - 80)
+        if (drop <= 0) return
+        queue = queue.drop(drop)
+        currentIndex -= drop
+        plannedNext = plannedNext?.minus(drop)?.takeIf { it >= 0 }
+        val keptHistory = history.map { it - drop }.filter { it >= 0 }
+        history.clear()
+        history.addAll(keptHistory)
+        val keptWindow = windowIndices.map { it - drop }.filter { it >= 0 }
+        windowIndices.clear()
+        windowIndices.addAll(keptWindow)
+    }
+
+    /**
+     * Ambil ekor related untuk radio. Seed ditandai HANYA sesudah fetch
+     * sukses (dulu sebelum fetch: sekali gagal, radio mati senyap
+     * selamanya). Gagal = retry terbatas dengan backoff, lalu pesan
+     * jujur + percobaan ulang terjadwal; seed tetap belum terpakai.
+     * Hasil dikurasi core (batas/spacing artis, dedup versi, filter
+     * durasi, tersembunyi + sering diskip dikeluarkan).
+     * [chain] membatasi lompatan ke seed alternatif bila hasil kosong.
+     */
+    /**
+     * Seed radio berikutnya, ditambatkan ke konteks awal: jangkar
+     * konteks dulu, lalu lagu sekarang, lalu lagu konteks terdekat —
+     * ekor related hanya pilihan terakhir (anti drift genre). Seed
+     * yang fetch-nya sudah sukses dilewati.
+     */
+    fun nextRadioSeed(exclude: String? = null): Song? {
+        val candidates = mutableListOf<Song>()
+        radioAnchor?.let { candidates += it }
+        queue.getOrNull(currentIndex)?.song?.let { candidates += it }
+        // Lagu konteks (bukan related) terdekat dari posisi sekarang.
+        candidates += queue.withIndex()
+            .filter { !it.value.related }
+            .sortedBy { kotlin.math.abs(it.index - currentIndex) }
+            .map { it.value.song }
+        // Pilihan terakhir: lagu online terakhir di antrean.
+        queue.lastOrNull { !it.song.isLocal }?.song?.let { candidates += it }
+        return candidates.firstOrNull {
+            !it.isLocal && it.videoId != exclude &&
+                it.videoId !in refillSeeds
+        }
+    }
+
+    fun fetchRelatedTail(
+        seed: Song,
+        gen: Int,
+        initial: Boolean,
+        chain: Int = 0,
+    ) {
         // Lagu lokal tidak punya lagu terkait di YouTube Music: antrean
         // berhenti di akhir konteks (atau repeat), tanpa radio karangan.
         if (seed.isLocal) {
@@ -1142,54 +1339,95 @@ fun WaveListApp() {
         }
         relatedLoading = true
         scope.launch {
-            try {
-                val related = withContext(Dispatchers.IO) {
-                    metadataCache.related(seed.videoId)
-                        ?: relatedSongs(seed.videoId).also {
-                            metadataCache.putRelated(seed.videoId, it)
-                        }
+            var lastError: Exception? = null
+            var related: List<Song>? = null
+            // Retry terbatas: 3 percobaan, backoff 2/5/12 detik.
+            for (attempt in 0..2) {
+                try {
+                    related = withContext(Dispatchers.IO) {
+                        metadataCache.related(seed.videoId)
+                            ?: relatedSongs(seed.videoId).also {
+                                metadataCache.putRelated(seed.videoId, it)
+                            }
+                    }
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    if (gen != queueGen) return@launch
+                    if (attempt < 2) delay(listOf(2_000L, 5_000L, 12_000L)[attempt])
                 }
-                if (gen != queueGen) return@launch
-                val known = queue.map { it.song.videoId }.toSet()
-                val fresh = related
-                    .filter { it.videoId !in known }
-                    .take(25)
-                    .map { QueueEntry(it, related = true) }
-                if (fresh.isNotEmpty()) {
-                    queue = queue + fresh
-                    relatedError = null
-                    if (plannedNext == null) plannedNext = computePlannedNext()
-                    syncWindow()
-                } else if (initial) {
-                    relatedError = "Lagu terkait tidak tersedia untuk lagu ini."
+            }
+            if (gen != queueGen) return@launch
+            if (related == null) {
+                // Gagal total: seed TIDAK ditandai, pesan jujur, dan
+                // satu percobaan ulang terjadwal supaya radio pulih
+                // sendiri saat jaringan kembali — bukan mati senyap.
+                relatedLoading = false
+                relatedError = tf(
+                    "Radio gagal dimuat (%s). Akan dicoba lagi otomatis.",
+                    localizedError(lastError, "jaringan bermasalah"),
+                )
+                radioRetryJob?.cancel()
+                radioRetryJob = scope.launch {
+                    delay(45_000)
+                    if (gen == queueGen) fetchRelatedTail(seed, gen, initial)
                 }
-            } catch (e: Exception) {
-                // Related gagal tidak menghentikan lagu yang sedang bunyi.
-                if (gen == queueGen) {
-                    relatedError = "Lagu terkait gagal dimuat: " +
-                        (e.message ?: e.javaClass.simpleName)
+                return@launch
+            }
+            // Fetch sukses: barulah seed ditandai terpakai.
+            refillSeeds.add(seed.videoId)
+            val known = queue.map { it.song.videoId }.toSet()
+            val freshSongs = CoreAlgo.curate(
+                candidates = related,
+                excludeIds = known + skipExcludedIds(skipSignals),
+                hiddenIds = hidden.songIds,
+                hiddenArtists = hidden.artists,
+                limit = 20,
+            )
+            if (freshSongs.isNotEmpty()) {
+                pruneQueue()
+                queue = queue + freshSongs.map { QueueEntry(it, related = true) }
+                extendShuffleBag(freshSongs)
+                relatedError = null
+                if (plannedNext == null) plannedNext = computePlannedNext()
+                syncWindow()
+                relatedLoading = false
+            } else {
+                // Semua related sudah dikenal/tersembunyi: coba seed
+                // alternatif dari konteks awal (terbatas), jangan diam.
+                val alternate = if (chain < 3) nextRadioSeed(exclude = seed.videoId)
+                    else null
+                if (alternate != null) {
+                    fetchRelatedTail(alternate, gen, initial, chain + 1)
+                } else {
+                    relatedLoading = false
+                    relatedError = if (initial) {
+                        t("Lagu terkait tidak tersedia untuk lagu ini.")
+                    } else {
+                        t("Radio kehabisan lagu terkait baru untuk konteks ini.")
+                    }
                 }
-            } finally {
-                if (gen == queueGen) relatedLoading = false
             }
         }
     }
 
-    /** Radio tanpa henti: antrean hampir habis -> ambil related dari lagu terakhir. */
+    /** Radio tanpa henti: antrean hampir habis -> related dari jangkar konteks. */
     fun maybeRefill() {
         if (repeatMode == 2 || relatedLoading) return
         if (currentIndex < 0 || queue.isEmpty()) return
         if (queue.size - 1 - currentIndex > 3) return
-        // Ekor antrean bisa lagu lokal (playlist campuran): radio diisi
-        // dari lagu online terakhir, bukan memaksa seed lokal.
-        val seed = queue.lastOrNull { !it.song.isLocal }?.song ?: return
-        if (!refillSeeds.add(seed.videoId)) return
+        val seed = nextRadioSeed() ?: return
         fetchRelatedTail(seed, queueGen, initial = false)
     }
 
     fun playAt(index: Int, pushHistory: Boolean = true) {
         val c = controller ?: return
         val song = queue.getOrNull(index)?.song ?: return
+        if (currentIndex >= 0 && currentIndex != index) {
+            // Lompat manual dari lagu yang baru sebentar bunyi = skip.
+            finalizeTrack(manualSkip = pushHistory)
+            shuffleBag.remove(song.videoId)
+        }
         if (pushHistory && currentIndex >= 0 && currentIndex != index) {
             history.add(currentIndex)
         }
@@ -1216,7 +1454,7 @@ fun WaveListApp() {
                 maybeRefill()
             } catch (e: Exception) {
                 if (gen == generation) {
-                    playerError = "Gagal memutar \"${song.title}\": ${e.message ?: e.javaClass.simpleName}"
+                    playerError = tf("Gagal memutar %s: %s", song.title, localizedError(e, "Gagal memutar lagu ini."))
                 }
             } finally {
                 if (gen == generation) resolvingVideoId = null
@@ -1234,9 +1472,14 @@ fun WaveListApp() {
         history.clear()
         relatedError = null
         refillSeeds.clear()
+        radioRetryJob?.cancel()
+        resetShuffleBag()
+        plannedNext = null
         val start = index.coerceIn(0, queue.lastIndex)
         val seed = queue[start].song
-        refillSeeds.add(seed.videoId)
+        // Jangkar radio = lagu konteks awal; seed ditandai hanya
+        // sesudah fetch related-nya sukses (lihat fetchRelatedTail).
+        radioAnchor = seed
         playAt(start, pushHistory = false)
         fetchRelatedTail(seed, gen, initial = true)
     }
@@ -1286,21 +1529,25 @@ fun WaveListApp() {
 
     fun toggleShuffle() {
         shuffleOn = !shuffleOn
+        resetShuffleBag()
+        plannedNext = null
         plannedNext = computePlannedNext()
         syncWindow()
-        toast = if (shuffleOn) "Acak nyala" else "Acak mati"
+        toast = if (shuffleOn) t("Acak nyala") else t("Acak mati")
     }
 
     fun cycleRepeat() {
+        val wasRepeatOne = repeatMode == 2
         repeatMode = (repeatMode + 1) % 3
         controller?.repeatMode = if (repeatMode == 2) Player.REPEAT_MODE_ONE
         else Player.REPEAT_MODE_OFF
+        if (wasRepeatOne) plannedNext = null
         plannedNext = computePlannedNext()
         syncWindow()
         toast = when (repeatMode) {
-            1 -> "Ulangi semua"
-            2 -> "Ulangi lagu ini"
-            else -> "Ulangi mati"
+            1 -> t("Ulangi semua")
+            2 -> t("Ulangi lagu ini")
+            else -> t("Ulangi mati")
         }
     }
 
@@ -1321,6 +1568,10 @@ fun WaveListApp() {
         history.clear()
         windowIndices.clear()
         refillSeeds.clear()
+        radioAnchor = null
+        radioRetryJob?.cancel()
+        resetShuffleBag()
+        finalizeTrack(manualSkip = false)
         relatedLoading = false
         relatedError = null
         resolvingVideoId = null
@@ -1328,7 +1579,6 @@ fun WaveListApp() {
         isPlaying = false
         positionMs = 0L
         durationMs = 0L
-        countedVideoId = null
         playerError = null
         bufferingNotice = null
         currentLyrics = null
@@ -1357,7 +1607,7 @@ fun WaveListApp() {
             controller?.clearMediaItems()
         }
         clearPlaybackState()
-        toast = "Musik dihentikan"
+        toast = t("Musik dihentikan")
     }
 
     // Sambungkan MediaController ke PlaybackService.
@@ -1379,21 +1629,16 @@ fun WaveListApp() {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                // Riwayat hanya untuk lagu yang benar-benar bunyi,
-                // sekali per lagu berjalan (jeda/lanjut tidak menghitung lagi).
                 if (playing) {
                     queue.getOrNull(currentIndex)?.song?.let {
                         triedClients.remove(it.videoId)
+                        // Pelacakan dengar nyata dimulai saat bunyi;
+                        // riwayat dicatat polling sesudah ambang
+                        // >=30 dtk / >=50% durasi (bukan saat mulai).
+                        if (trackVideoId != it.videoId) beginTrack(it.videoId)
                     }
                     localFailStreak = 0
                     bufferingNotice = null
-                    val song = queue.getOrNull(currentIndex)?.song
-                    if (song != null && countedVideoId != song.videoId) {
-                        countedVideoId = song.videoId
-                        val updated = recordPlay(playHistory, song)
-                        playHistory = updated
-                        scope.launch(Dispatchers.IO) { historyStore.save(updated) }
-                    }
                 }
             }
             override fun onPlaybackStateChanged(state: Int) {
@@ -1414,8 +1659,26 @@ fun WaveListApp() {
                 }
                 val idx = windowIndices.getOrNull(c.currentMediaItemIndex)
                     ?: queue.indexOfFirst { it.song.videoId == item?.mediaId }
+                if (idx >= 0 && idx == currentIndex &&
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                ) {
+                    // Repeat satu: putaran baru lagu sama, pelacakan
+                    // dengar mulai dari nol lagi.
+                    finalizeTrack(manualSkip = false)
+                    queue.getOrNull(idx)?.song?.let { beginTrack(it.videoId) }
+                }
                 if (idx >= 0 && idx != currentIndex) {
-                    countedVideoId = null
+                    // Next manual (tombol/notifikasi) sebelum 10 dtk
+                    // didengar = sinyal skip; transisi otomatis sesudah
+                    // lagu selesai bukan skip.
+                    finalizeTrack(
+                        manualSkip = reason ==
+                            Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                    )
+                    queue.getOrNull(idx)?.song?.let { song ->
+                        beginTrack(song.videoId)
+                        shuffleBag.remove(song.videoId)
+                    }
                     if (suppressHistoryOnce) {
                         suppressHistoryOnce = false
                     } else if (currentIndex >= 0) {
@@ -1441,15 +1704,10 @@ fun WaveListApp() {
                     if (target != null && localFailStreak <= 5 &&
                         repeatMode != 2
                     ) {
-                        playerError = "File lokal \"${song.title}\" tidak bisa " +
-                            "dibuka (mungkin sudah dihapus/dipindah, atau izin " +
-                            "audio dicabut) — lagu dilewati."
+                        playerError = tf("File lokal %s tidak bisa dibuka (mungkin sudah dihapus/dipindah, atau izin audio dicabut) — lagu dilewati.", song.title)
                         playAt(target)
                     } else {
-                        playerError = "File lokal \"${song.title}\" tidak bisa " +
-                            "dibuka (mungkin sudah dihapus/dipindah, format " +
-                            "tidak didukung, atau izin audio dicabut). " +
-                            "Periksa file-nya di tab Lokal."
+                        playerError = tf("File lokal %s tidak bisa dibuka (mungkin sudah dihapus/dipindah, format tidak didukung, atau izin audio dicabut). Periksa file-nya di tab Lokal.", song.title)
                     }
                     return
                 }
@@ -1468,11 +1726,9 @@ fun WaveListApp() {
                 if (song != null && online && tried != null && tried.size < 3) {
                     playerError = when {
                         http != null ->
-                            "Server menolak stream (HTTP $http, klien " +
-                                "${failedClient ?: "?"}) — mencoba klien lain…"
+                            tf("Server menolak stream (HTTP %d, klien %s) — mencoba klien lain…", http, failedClient ?: "?")
                         else ->
-                            "Jaringan putus/terlalu lambat (${error.errorCodeName})" +
-                                " — mencoba jalur lain…"
+                            t("Jaringan putus/terlalu lambat — mencoba jalur lain…")
                     }
                     val pos = c.currentPosition.coerceAtLeast(0)
                     val windowIndex = c.currentMediaItemIndex
@@ -1500,24 +1756,16 @@ fun WaveListApp() {
                             syncWindow()
                         } catch (e: Exception) {
                             if (gen == generation) {
-                                playerError =
-                                    "Gagal memutar \"${song.title}\": semua klien " +
-                                        "gagal (${tried.joinToString(", ")}). " +
-                                        (e.message ?: e.javaClass.simpleName) +
-                                        " — periksa jaringan lalu ketuk lagu lagi."
+                                playerError = tf("Gagal memutar %s: semua jalur gagal. %s — periksa jaringan lalu ketuk lagu lagi.", song.title, localizedError(e, "Gagal memutar lagu ini."))
                             }
                         }
                     }
                 } else {
                     playerError = when {
                         http != null ->
-                            "Gagal memutar: server menolak (HTTP $http" +
-                                (if (failedClient != null) ", klien $failedClient" else "") +
-                                "). Ketuk lagu untuk mencoba lagi."
+                            tf("Gagal memutar: server menolak (HTTP %d). Ketuk lagu untuk mencoba lagi.", http)
                         else ->
-                            "Gagal memutar: jaringan putus/terlalu lambat " +
-                                "(${error.errorCodeName}). Lagu terunduh tetap " +
-                                "bisa diputar offline dari tab Unduhan."
+                            t("Gagal memutar: jaringan putus/terlalu lambat. Lagu terunduh tetap bisa diputar offline dari tab Unduhan.")
                     }
                 }
             }
@@ -1548,8 +1796,7 @@ fun WaveListApp() {
                 syncWindow()
             } catch (e: Exception) {
                 if (gen == generation) {
-                    playerError = "Gagal mengganti kualitas: " +
-                        (e.message ?: e.javaClass.simpleName)
+                    playerError = localizedError(e, "Gagal mengganti kualitas.")
                 }
             }
         }
@@ -1558,10 +1805,35 @@ fun WaveListApp() {
     LaunchedEffect(controller) {
         var bufferingSinceMs = 0L
         var lastDropMs = 0L
+        var lastPollMs = 0L
         while (true) {
             controller?.let { c ->
                 positionMs = c.currentPosition.coerceAtLeast(0)
                 durationMs = c.duration.coerceAtLeast(0)
+                // Akumulasi waktu bunyi nyata (jeda/buffering tidak
+                // dihitung, seek tidak menambah) untuk ambang riwayat.
+                val nowPoll = System.currentTimeMillis()
+                if (c.isPlaying && trackVideoId != null) {
+                    val delta = if (lastPollMs == 0L) 250L
+                        else (nowPoll - lastPollMs).coerceIn(0L, 1_000L)
+                    trackListenedMs += delta
+                    val trackSong = queue.getOrNull(currentIndex)?.song
+                    if (!trackCounted && trackSong != null &&
+                        trackSong.videoId == trackVideoId
+                    ) {
+                        val dur = if (durationMs > 0) durationMs
+                            else trackSong.durationSeconds.toLong() * 1000
+                        if (shouldCountPlay(trackListenedMs, dur)) {
+                            trackCounted = true
+                            val updated = recordPlay(playHistory, trackSong)
+                            playHistory = updated
+                            scope.launch(Dispatchers.IO) {
+                                historyStore.save(updated)
+                            }
+                        }
+                    }
+                }
+                lastPollMs = nowPoll
                 val song = queue.getOrNull(currentIndex)?.song
                 val online = song != null && !song.isLocal && localFileFor(song) == null
                 val now = System.currentTimeMillis()
@@ -1570,13 +1842,9 @@ fun WaveListApp() {
                     val waited = now - bufferingSinceMs
                     bufferingNotice = when {
                         waited > 5_000 && effectiveQuality != StreamQuality.ULTRA_SAVER ->
-                            "Memuat… jaringan lambat untuk kualitas " +
-                                "${effectiveQuality.label}, sebentar lagi " +
-                                "kualitas diturunkan otomatis."
+                            tf("Memuat… jaringan lambat untuk kualitas %s, sebentar lagi kualitas diturunkan otomatis.", effectiveQuality.label)
                         waited > 5_000 ->
-                            "Memuat… jaringan sangat lambat, bahkan kualitas " +
-                                "Sangat hemat belum cukup. Lagu terunduh tetap " +
-                                "bisa diputar offline."
+                            t("Memuat… jaringan sangat lambat, bahkan kualitas Sangat hemat belum cukup. Lagu terunduh tetap bisa diputar offline.")
                         else -> null
                     }
                     // Buffering >8 dtk: throughput nyata tidak cukup untuk
@@ -1593,8 +1861,7 @@ fun WaveListApp() {
                             bufferingSinceMs = now
                             switchCurrentQuality(
                                 lower,
-                                "Jaringan lambat — kualitas diturunkan ke " +
-                                    "${lower.label} supaya tetap bunyi",
+                                tf("Jaringan lambat — kualitas diturunkan ke %s supaya tetap bunyi", lower.label),
                             )
                         }
                     }
@@ -1639,7 +1906,7 @@ fun WaveListApp() {
             } catch (e: Exception) {
                 if (lastQuery == trimmed) {
                     if (cached == null) {
-                        searchError = e.message ?: e.javaClass.simpleName
+                        searchError = localizedError(e, "Pencarian gagal.")
                         results = emptyList()
                     }
                     searchedOnce = true
@@ -1719,20 +1986,36 @@ fun WaveListApp() {
         if (dailyMixLoading) return
         val today = mixDateKey()
         val cached = dailyMix ?: withContext(Dispatchers.IO) { dailyMixStore.load() }
-        if (cached != null) dailyMix = cached
+        if (cached != null) {
+            // Sembunyikan yang sudah disembunyikan Bos dari mix cache.
+            dailyMix = cached.copy(
+                entries = cached.entries.filter { !hidden.isHidden(it.song) }
+            )
+        }
         if (!force && cached != null && isMixFresh(cached.date, today)) {
             dailyMixNote = null
             return
         }
-        if (!hasMixSeeds) return
         dailyMixLoading = true
         try {
             val likedSongs = playlists.firstOrNull { it.liked }?.songs ?: emptyList()
             val known = (playHistory.map { it.song.videoId } +
                 playlists.flatMap { pl -> pl.songs.map { it.videoId } }).toSet()
             val historySnapshot = playHistory
-            val generated = withContext(Dispatchers.IO) {
-                generateDailyMix(
+            val hiddenSnapshot = hidden
+            val skipSnapshot = skipSignals
+            // Impression kemarin dikecualikan; refresh manual hari ini
+            // juga mengecualikan isi mix sekarang supaya terasa baru.
+            val yesterdayIds = withContext(Dispatchers.IO) {
+                dailyMixStore.impressionIds(mixYesterdayKey(today))
+            } + if (force && cached != null && cached.date == today) {
+                cached.entries.map { it.song.videoId }.toSet()
+            } else {
+                emptySet()
+            }
+            var generated: DailyMix? = null
+            if (hasMixSeeds) {
+                generated = generateDailyMix(
                     history = historySnapshot,
                     likedSongs = likedSongs,
                     knownIds = known,
@@ -1741,33 +2024,71 @@ fun WaveListApp() {
                     // Refresh manual: seed waktu sekarang, terasa baru.
                     rngSeed = if (force) System.currentTimeMillis()
                     else mixDateSeed(today),
+                    hidden = hiddenSnapshot,
+                    skipSignals = skipSnapshot,
+                    yesterdayIds = yesterdayIds,
                     fetchRelated = { seed ->
-                        metadataCache.related(seed.videoId)
-                            ?: relatedSongs(seed.videoId).also {
-                                metadataCache.putRelated(seed.videoId, it)
-                            }
+                        // Dijalankan paralel per seed oleh generateDailyMix.
+                        withContext(Dispatchers.IO) {
+                            metadataCache.related(seed.videoId)
+                                ?: relatedSongs(seed.videoId).also {
+                                    metadataCache.putRelated(seed.videoId, it)
+                                }
+                        }
                     },
                 )
             }
+            if (generated == null) {
+                // Cold start / seed belum menghasilkan apa-apa: fallback
+                // lagu populer Indonesia, jangan tampil kosong. Alasan
+                // per lagu mengajak Bos menyukai lagu (lihat DailyMix).
+                val popular = withContext(Dispatchers.IO) {
+                    val queries = listOf(
+                        "lagu populer indonesia",
+                        "top hits indonesia",
+                    )
+                    queries.flatMap { q ->
+                        try {
+                            metadataCache.search(q)
+                                ?: searchSongs(q).also {
+                                    metadataCache.putSearch(q, it)
+                                }
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    }.distinctBy { it.videoId }
+                }
+                generated = withContext(Dispatchers.IO) {
+                    coldStartMix(popular, today, hiddenSnapshot, yesterdayIds)
+                }
+            }
             if (generated != null) {
                 dailyMix = generated
-                dailyMixNote = null
+                dailyMixNote = if (generated.seeds.isEmpty()) {
+                    t("Mix awal dari lagu populer Indonesia. Sukai lagu yang Bos suka, besok Mix-nya jadi personal.")
+                } else {
+                    null
+                }
                 withContext(Dispatchers.IO) { dailyMixStore.save(generated) }
             } else {
                 // Gagal/offline: pertahankan mix terakhir, jangan kosongkan.
                 dailyMixNote = if (cached != null) {
-                    "Mix dari ${cached.date} — belum bisa diperbarui, " +
-                        "cek koneksi Bos lalu ketuk refresh."
+                    tf(
+                        "Mix dari %s — belum bisa diperbarui, cek koneksi Bos lalu ketuk refresh.",
+                        cached.date,
+                    )
                 } else {
-                    "Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh."
+                    t("Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh.")
                 }
             }
         } catch (_: Exception) {
             dailyMixNote = if (cached != null) {
-                "Mix dari ${cached.date} — belum bisa diperbarui, " +
-                    "cek koneksi Bos lalu ketuk refresh."
+                tf(
+                    "Mix dari %s — belum bisa diperbarui, cek koneksi Bos lalu ketuk refresh.",
+                    cached.date,
+                )
             } else {
-                "Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh."
+                t("Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh.")
             }
         } finally {
             dailyMixLoading = false
@@ -1990,6 +2311,8 @@ fun WaveListApp() {
                     },
                     onClearHistory = { clearHistoryTarget = true },
                     onOpenStats = { showStats = true },
+                    onHideSong = { hideSong(it) },
+                    onHideArtist = { hideArtist(it) },
                 )
                 }
               }
@@ -2037,19 +2360,18 @@ fun WaveListApp() {
 
                     when {
                         searchError != null -> EmptyState(
-                            title = "Pencarian gagal",
+                            title = t("Pencarian gagal"),
                             body = searchError!!,
                         )
                         results.isEmpty() && !searchedOnce -> EmptyState(
-                            title = "Mau dengar apa, Bos?",
-                            body = "Ketik judul atau artis, hasilnya langsung bisa diputar.\n" +
-                                "Lagu terkait akan mengisi antrean otomatis.\nCoba ketuk contoh ini:",
+                            title = t("Mau dengar apa, Bos?"),
+                            body = t("Ketik judul atau artis, hasilnya langsung bisa diputar.\nLagu terkait akan mengisi antrean otomatis.\nCoba ketuk contoh ini:"),
                             actionLabel = "hindia evaluasi",
                             onAction = { query = "hindia evaluasi"; doSearch("hindia evaluasi") },
                         )
                         results.isEmpty() && searchedOnce && !searching -> EmptyState(
-                            title = "Tidak ketemu",
-                            body = "Tidak ada lagu untuk \"$lastQuery\". Coba kata lain.",
+                            title = t("Tidak ketemu"),
+                            body = tf("Tidak ada lagu untuk %s. Coba kata lain.", lastQuery),
                         )
                         else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
                             itemsIndexed(results, key = { _, s -> s.videoId }) { index, song ->
@@ -2066,7 +2388,9 @@ fun WaveListApp() {
                                     downloaded = downloads.containsKey(song.videoId),
                                     downloadState = downloadStateFor(song),
                                     onDownload = { enqueueDownloads(listOf(song)) },
-                                    onClick = { playContext(results, index, "Hasil pencarian") },
+                                    onHideSong = { hideSong(song) },
+                                    onHideArtist = { hideArtist(song) },
+                                    onClick = { playContext(results, index, t("Hasil pencarian")) },
                                 )
                             }
                         }
@@ -2095,7 +2419,7 @@ fun WaveListApp() {
                     isLiked = { isLiked(it) },
                     onPlay = { index, songs -> playContext(songs, index, t("Unduhan")) },
                     onShufflePlay = { songs ->
-                        playContext(songs.shuffled(Random), 0, "Unduhan (acak)")
+                        playContext(songs.shuffled(Random), 0, t("Unduhan (acak)"))
                     },
                     onToggleLike = { toggleLike(it) },
                     onAddToPlaylist = { addToPlaylistSong = it },
@@ -2137,10 +2461,10 @@ fun WaveListApp() {
                         resolvingVideoId = resolvingVideoId,
                         isLiked = { isLiked(it) },
                         onBack = { selectedPlaylistId = null },
-                        onPlay = { index -> playContext(detail.songs, index, detail.name) },
+                        onPlay = { index -> playContext(detail.songs, index, detail.displayName()) },
                         onShufflePlay = {
                             playContext(
-                                detail.songs.shuffled(Random), 0, "${detail.name} (acak)",
+                                detail.songs.shuffled(Random), 0, tf("%s (acak)", detail.displayName()),
                             )
                         },
                         onToggleLike = { toggleLike(it) },
@@ -2153,7 +2477,7 @@ fun WaveListApp() {
                                     })
                                 } else pl
                             })
-                            toast = "Dihapus dari ${detail.name}"
+                            toast = tf("Dihapus dari %s", detail.displayName())
                         },
                         onRename = { renameTarget = detail },
                         onDelete = { deleteTarget = detail },
@@ -2219,6 +2543,14 @@ fun WaveListApp() {
                   onSleepTimer = { showSleepDialog = true },
                   onOpenSettings = { showSettings = true },
                   onOpenCarMode = { showCarMode = true },
+                  onHideSong = { song ->
+                      hideSong(song)
+                      if (song.videoId == currentSong?.videoId) next()
+                  },
+                  onHideArtist = { song ->
+                      hideArtist(song)
+                      if (song.videoId == currentSong?.videoId) next()
+                  },
               )
             }
           }
@@ -2234,16 +2566,16 @@ fun WaveListApp() {
                       downloadQuality = quality
                       settingsStore.downloadQuality = quality
                       toast = if (quality == null) {
-                          "Kualitas unduhan: ikuti kualitas stream"
+                          t("Kualitas unduhan: ikuti kualitas stream")
                       } else {
-                          "Kualitas unduhan: ${quality.label} (unduhan baru)"
+                          tf("Kualitas unduhan: %s (unduhan baru)", quality.label)
                       }
                   },
                   onQualityChange = { quality ->
                       streamQuality = quality
                       effectiveQuality = quality
                       settingsStore.quality = quality
-                      toast = "Kualitas stream: ${quality.label} (berlaku lagu berikutnya)"
+                      toast = tf("Kualitas stream: %s (berlaku lagu berikutnya)", quality.label)
                   },
                   sleepLabel = sleepLabel,
                   onSleepTimer = { showSleepDialog = true },
@@ -2251,7 +2583,7 @@ fun WaveListApp() {
                   onSleepFadeChange = { seconds ->
                       sleepFadeSeconds = seconds
                       settingsStore.sleepFadeSeconds = seconds
-                      toast = "Fade sleep timer: $seconds detik"
+                      toast = tf("Fade sleep timer: %d detik", seconds)
                   },
                   lyricsKeepScreenOn = lyricsKeepScreenOn,
                   onLyricsKeepScreenOnChange = { setLyricsKeepScreenOn(it) },
@@ -2263,8 +2595,7 @@ fun WaveListApp() {
                           showSettings = false
                           showCarMode = true
                       } else {
-                          toast = "Putar lagu dulu, Bos — mode mobil " +
-                              "mengikuti lagu yang sedang diputar"
+                          toast = t("Putar lagu dulu, Bos — mode mobil mengikuti lagu yang sedang diputar")
                       }
                   },
                   onOpenStats = { showSettings = false; showStats = true },
@@ -2279,8 +2610,7 @@ fun WaveListApp() {
                               }
                               shareBackupFile(context, json)
                           } catch (e: Exception) {
-                              toast = "Bagikan cadangan gagal: " +
-                                  (e.message ?: e.javaClass.simpleName)
+                              toast = localizedError(e, "Bagikan cadangan gagal.")
                           }
                       }
                   },
@@ -2288,6 +2618,15 @@ fun WaveListApp() {
                       importBackupLauncher.launch(
                           arrayOf("application/json", "text/plain", "*/*")
                       )
+                  },
+                  hidden = hidden,
+                  onUnhideSong = { id ->
+                      persistHidden(hidden.unhideSong(id))
+                      toast = t("Lagu ditampilkan lagi di Mix & radio.")
+                  },
+                  onUnhideArtist = { artist ->
+                      persistHidden(hidden.unhideArtist(artist))
+                      toast = t("Artis ditampilkan lagi di Mix & radio.")
                   },
                   onClose = { showSettings = false },
               )
@@ -2309,7 +2648,7 @@ fun WaveListApp() {
                       showImport = false
                       tab = 2
                       selectedPlaylistId = pl.id
-                      toast = "Playlist \"$name\" diimpor: ${pl.songs.size} lagu"
+                      toast = tf("Playlist %s diimpor: %d lagu", name, pl.songs.size)
                   },
               )
           }
@@ -2383,9 +2722,9 @@ fun WaveListApp() {
             onToggleKeepScreenOn = {
                 setLyricsKeepScreenOn(!lyricsKeepScreenOn)
                 toast = if (lyricsKeepScreenOn) {
-                    "Layar tetap menyala saat lirik dibuka"
+                    t("Layar tetap menyala saat lirik dibuka")
                 } else {
-                    "Layar mengikuti timeout HP lagi"
+                    t("Layar mengikuti timeout HP lagi")
                 }
             },
         )
@@ -2401,17 +2740,17 @@ fun WaveListApp() {
             onPickMinutes = { minutes ->
                 SleepTimer.armMinutes(minutes)
                 showSleepDialog = false
-                toast = "Sleep timer $minutes menit — musik berhenti sendiri"
+                toast = tf("Sleep timer %d menit — musik berhenti sendiri", minutes)
             },
             onPickEndOfTrack = {
                 SleepTimer.armEndOfTrack()
                 showSleepDialog = false
-                toast = "Sleep timer: berhenti di akhir lagu ini"
+                toast = t("Sleep timer: berhenti di akhir lagu ini")
             },
             onCancelTimer = {
                 SleepTimer.cancel()
                 showSleepDialog = false
-                toast = "Sleep timer dibatalkan"
+                toast = t("Sleep timer dibatalkan")
             },
         )
     }
@@ -2424,7 +2763,7 @@ fun WaveListApp() {
             text = {
                 Column {
                     Text(
-                        "\"${song.title}\" — ${song.artist}",
+                        tf("%s — %s", song.title, song.artist),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -2445,10 +2784,10 @@ fun WaveListApp() {
                                 PlaylistCover(pl, Modifier.size(44.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(pl.name, fontWeight = FontWeight.Bold)
+                                    Text(pl.displayName(), fontWeight = FontWeight.Bold)
                                     Text(
-                                        if (contains) "Sudah ada di sini"
-                                        else "${pl.songs.size} lagu",
+                                        if (contains) t("Sudah ada di sini")
+                                        else tf("%d lagu", pl.songs.size),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -2478,7 +2817,7 @@ fun WaveListApp() {
 
     createRequest?.let { req ->
         NameDialog(
-            title = "Buat playlist",
+            title = t("Buat playlist"),
             initial = "",
             confirmLabel = t("Buat"),
             onDismiss = { createRequest = null },
@@ -2491,9 +2830,9 @@ fun WaveListApp() {
 
     renameTarget?.let { target ->
         NameDialog(
-            title = "Ganti nama playlist",
+            title = t("Ganti nama playlist"),
             initial = target.name,
-            confirmLabel = "Simpan",
+            confirmLabel = t("Simpan"),
             onDismiss = { renameTarget = null },
             onConfirm = { name ->
                 val clean = name.trim()
@@ -2501,7 +2840,7 @@ fun WaveListApp() {
                     updatePlaylists(playlists.map {
                         if (it.id == target.id) it.copy(name = clean) else it
                     })
-                    toast = "Nama playlist diganti jadi \"$clean\""
+                    toast = tf("Nama playlist diganti jadi %s", clean)
                 }
                 renameTarget = null
             },
@@ -2514,15 +2853,14 @@ fun WaveListApp() {
             title = { Text(t("Hapus playlist?")) },
             text = {
                 Text(
-                    "Playlist \"${target.name}\" (${target.songs.size} lagu) akan dihapus " +
-                        "dari HP ini. Lagunya sendiri tidak ikut hilang dari pencarian."
+                    tf("Playlist %s (%d lagu) akan dihapus dari HP ini. Lagunya sendiri tidak ikut hilang dari pencarian.", target.displayName(), target.songs.size)
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     updatePlaylists(playlists.filter { it.id != target.id })
                     if (selectedPlaylistId == target.id) selectedPlaylistId = null
-                    toast = "Playlist \"${target.name}\" dihapus"
+                    toast = tf("Playlist %s dihapus", target.displayName())
                     deleteTarget = null
                 }) { Text(t("Hapus"), color = MaterialTheme.colorScheme.error) }
             },
@@ -2535,11 +2873,10 @@ fun WaveListApp() {
     if (clearHistoryTarget) {
         AlertDialog(
             onDismissRequest = { clearHistoryTarget = false },
-            title = { Text("Hapus riwayat putar?") },
+            title = { Text(t("Hapus riwayat putar?")) },
             text = {
                 Text(
-                    "Daftar Terakhir diputar, Sering diputar, dan Mix Harian di " +
-                        "Beranda akan dikosongkan. Playlist, Lagu Disukai, dan unduhan tidak ikut hilang."
+                    t("Daftar Terakhir diputar, Sering diputar, dan Mix Harian di Beranda akan dikosongkan. Playlist, Lagu Disukai, dan unduhan tidak ikut hilang.")
                 )
             },
             confirmButton = {
@@ -2551,7 +2888,7 @@ fun WaveListApp() {
                         historyStore.save(emptyList())
                         dailyMixStore.clear()
                     }
-                    toast = "Riwayat putar dihapus"
+                    toast = t("Riwayat putar dihapus")
                     clearHistoryTarget = false
                 }) { Text(t("Hapus"), color = MaterialTheme.colorScheme.error) }
             },
@@ -2565,18 +2902,17 @@ fun WaveListApp() {
         val total = downloads.values.sumOf { it.sizeBytes }
         AlertDialog(
             onDismissRequest = { deleteAllDownloadsTarget = false },
-            title = { Text("Hapus semua unduhan?") },
+            title = { Text(t("Hapus semua unduhan?")) },
             text = {
                 Text(
-                    "${downloads.size} lagu (${fmtBytes(total)}) akan dihapus dari HP ini. " +
-                        "Playlist dan Lagu Disukai tidak ikut hilang; lagu bisa diunduh lagi kapan pun."
+                    tf("%d lagu (%s) akan dihapus dari HP ini. Playlist dan Lagu Disukai tidak ikut hilang; lagu bisa diunduh lagi kapan pun.", downloads.size, fmtBytes(total))
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     deleteAllDownloads()
                     deleteAllDownloadsTarget = false
-                }) { Text("Hapus semua", color = MaterialTheme.colorScheme.error) }
+                }) { Text(t("Hapus semua"), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteAllDownloadsTarget = false }) { Text(t("Batal")) }
@@ -2671,13 +3007,15 @@ fun HomeScreen(
     onGoSearch: (String?) -> Unit,
     onClearHistory: () -> Unit,
     onOpenStats: () -> Unit = {},
+    onHideSong: (Song) -> Unit = {},
+    onHideArtist: (Song) -> Unit = {},
 ) {
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = when (hour) {
-        in 4..10 -> "Selamat pagi, Bos"
-        in 11..14 -> "Selamat siang, Bos"
-        in 15..18 -> "Selamat sore, Bos"
-        else -> "Selamat malam, Bos"
+        in 4..10 -> t("Selamat pagi, Bos")
+        in 11..14 -> t("Selamat siang, Bos")
+        in 15..18 -> t("Selamat sore, Bos")
+        else -> t("Selamat malam, Bos")
     }
     val recent = history.take(10)
     val mostPlayed = history.sortedWith(
@@ -2702,6 +3040,8 @@ fun HomeScreen(
             downloaded = song.videoId in downloadedIds,
             downloadState = downloadState(song),
             onDownload = { onDownload(song) },
+            onHideSong = { onHideSong(song) },
+            onHideArtist = { onHideArtist(song) },
             onClick = { onPlaySongs(songs, index, label) },
         )
     }
@@ -2717,8 +3057,8 @@ fun HomeScreen(
                 Column {
                 Text(greeting, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    if (history.isEmpty()) "Mau dengar apa hari ini?"
-                    else "Lanjutkan dengar lagu favorit Bos.",
+                    if (history.isEmpty()) t("Mau dengar apa hari ini?")
+                    else t("Lanjutkan dengar lagu favorit Bos."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -2750,10 +3090,7 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "±${fmtMinutes(stats.totalMinutes)} · ${stats.totalPlays} putaran" +
-                                (stats.favoriteHour?.let {
-                                    " · jam favorit %02d.00".format(it)
-                                } ?: ""),
+                            tf("±%s · %d putaran%s", fmtMinutes(stats.totalMinutes), stats.totalPlays, stats.favoriteHour?.let { tf(" · jam favorit %02d.00", it) } ?: ""),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2775,15 +3112,13 @@ fun HomeScreen(
                     WaveListLogo(Modifier.size(72.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "Beranda Bos masih kosong",
+                        t("Beranda Bos masih kosong"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Cari dan putar satu lagu dulu. Sesudah itu Beranda akan " +
-                            "menampilkan terakhir diputar, yang sering diputar, " +
-                            "dan Mix Harian dari selera Bos.",
+                        t("Cari dan putar satu lagu dulu. Sesudah itu Beranda akan menampilkan terakhir diputar, yang sering diputar, dan Mix Harian dari selera Bos."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2791,7 +3126,7 @@ fun HomeScreen(
                     Button(onClick = { onGoSearch(null) }) { Text(t("Cari lagu")) }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Atau coba contoh ini:",
+                        t("Atau coba contoh ini:"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -2826,7 +3161,7 @@ fun HomeScreen(
                     songRow(entry.song, mostPlayed.map { it.song }, index, t("Sering diputar"),
                         Modifier.animateItem().entrance("most-" + entry.song.videoId, index))
                     Text(
-                        "diputar ${entry.playCount}×",
+                        tf("diputar %d×", entry.playCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(start = 84.dp, bottom = 4.dp),
@@ -2840,7 +3175,7 @@ fun HomeScreen(
         item {
             HomeSectionHeader(
                 t("Mix Harian Untuk Bos"),
-                subtitle = "Mix harian · diperbarui besok",
+                subtitle = t("Mix harian · diperbarui besok"),
             ) {
                 if (dailyMixLoading) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -2867,11 +3202,14 @@ fun HomeScreen(
             val mixSongs = mixEntries.map { it.song }
             itemsIndexed(mixEntries, key = { _, e -> "mix-" + e.song.videoId }) { index, entry ->
                 Column {
-                    songRow(entry.song, mixSongs, index, "Mix Harian",
+                    songRow(entry.song, mixSongs, index, t("Mix Harian"),
                         Modifier.animateItem().entrance("mix-" + entry.song.videoId, index))
-                    if (entry.reason.isNotBlank()) {
+                    // Label alasan diregenerasi dari reason_key sesuai
+                    // bahasa UI aktif (tidak meng-cache bahasa lama).
+                    val reasonLabel = mixReasonLabel(entry)
+                    if (reasonLabel.isNotBlank()) {
                         Text(
-                            entry.reason,
+                            reasonLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -2885,14 +3223,12 @@ fun HomeScreen(
             item {
                 Text(
                     when {
-                        dailyMixLoading -> "Menyiapkan mix untuk Bos…"
+                        dailyMixLoading -> t("Menyiapkan mix untuk Bos…")
                         history.none { !it.song.isLocal } &&
                             playlists.firstOrNull { it.liked }?.songs
                                 ?.none { !it.isLocal } != false ->
-                            "Putar atau sukai beberapa lagu dulu, Bos — " +
-                                "Mix Harian akan dibuat dari selera Bos."
-                        else -> "Mix belum tersedia. Ketuk tombol refresh " +
-                            "di atas untuk coba lagi."
+                            t("Putar atau sukai beberapa lagu dulu, Bos — Mix Harian akan dibuat dari selera Bos.")
+                        else -> t("Mix belum tersedia. Ketuk tombol refresh di atas untuk coba lagi.")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2915,13 +3251,13 @@ fun HomeScreen(
                         PlaylistCover(pl, Modifier.size(128.dp))
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            pl.name,
+                            pl.displayName(),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "${pl.songs.size} lagu",
+                            tf("%d lagu", pl.songs.size),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2943,13 +3279,13 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Perpustakaan lokal",
+                            t("Perpustakaan lokal"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            "Lagu dari HP Bos",
+                            t("Lagu dari HP Bos"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2977,8 +3313,8 @@ fun HomeScreen(
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            if (downloadsCount == 0) "Belum ada"
-                            else "$downloadsCount lagu · ${fmtBytes(downloadsBytes)}",
+                            if (downloadsCount == 0) t("Belum ada")
+                            else tf("%d lagu · %s", downloadsCount, fmtBytes(downloadsBytes)),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3053,7 +3389,7 @@ fun PlaylistListScreen(
         ) {
             GlyphIcon(Glyph.Download, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Impor playlist dari Spotify / YouTube")
+            Text(t("Impor playlist dari Spotify / YouTube"))
         }
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(playlists, key = { _, pl -> pl.id }) { index, pl ->
@@ -3069,14 +3405,14 @@ fun PlaylistListScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            pl.name,
+                            pl.displayName(),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            if (pl.songs.isEmpty()) "Belum ada lagu"
-                            else "${pl.songs.size} lagu",
+                            if (pl.songs.isEmpty()) t("Belum ada lagu")
+                            else tf("%d lagu", pl.songs.size),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3089,9 +3425,7 @@ fun PlaylistListScreen(
             }
             item {
                 Text(
-                    "Playlist tersimpan di HP ini saja, tanpa akun. " +
-                        "Tambah lagu lewat tombol + di hasil pencarian atau layar player, " +
-                        "atau ketuk hati untuk masuk Lagu Disukai.",
+                    t("Playlist tersimpan di HP ini saja, tanpa akun. Tambah lagu lewat tombol + di hasil pencarian atau layar player, atau ketuk hati untuk masuk Lagu Disukai."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
@@ -3131,13 +3465,13 @@ fun PlaylistDetailScreen(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    playlist.name,
+                    playlist.displayName(),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${playlist.songs.size} lagu",
+                    tf("%d lagu", playlist.songs.size),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -3183,24 +3517,22 @@ fun PlaylistDetailScreen(
                 Text(
                     when {
                         onlineSongs.isEmpty() ->
-                            "Semua lagu lokal, sudah ada di HP"
+                            t("Semua lagu lokal, sudah ada di HP")
                         downloadedCount == onlineSongs.size ->
-                            "Semua lagu online sudah terunduh" +
-                                if (localCount > 0) " ($localCount lokal di HP)" else ""
+                            t("Semua lagu online sudah terunduh") + if (localCount > 0) tf(" (%d lokal di HP)", localCount) else ""
                         else ->
-                            "Unduh playlist ini ($downloadedCount/${onlineSongs.size} terunduh)" +
-                                if (localCount > 0) " · $localCount lokal" else ""
+                            tf("Unduh playlist ini (%d/%d terunduh)", downloadedCount, onlineSongs.size) + if (localCount > 0) tf(" · %d lokal", localCount) else ""
                     }
                 )
             }
         }
         if (playlist.songs.isEmpty()) {
             EmptyState(
-                title = "Playlist ini masih kosong",
+                title = t("Playlist ini masih kosong"),
                 body = if (playlist.liked)
-                    "Ketuk hati di lagu mana pun, lagunya otomatis masuk sini."
+                    t("Ketuk hati di lagu mana pun, lagunya otomatis masuk sini.")
                 else
-                    "Cari lagu, lalu ketuk tombol + dan pilih playlist ini.",
+                    t("Cari lagu, lalu ketuk tombol + dan pilih playlist ini."),
             )
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
@@ -3268,6 +3600,8 @@ fun SongRow(
     downloaded: Boolean = false,
     downloadState: DownloadState? = null,
     onDownload: (() -> Unit)? = null,
+    onHideSong: (() -> Unit)? = null,
+    onHideArtist: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val rowBg by animateColorAsState(
@@ -3318,10 +3652,10 @@ fun SongRow(
             )
             Text(
                 fmtTime(song.durationSeconds.toLong()) + when {
-                    song.isLocal -> " · lokal di HP, tanpa kuota"
+                    song.isLocal -> t(" · lokal di HP, tanpa kuota")
                     downloaded && DownloadEngine.hasSavedLyrics(song.videoId) ->
-                        " · terunduh · lirik tersimpan, bisa offline"
-                    downloaded -> " · terunduh, bisa offline"
+                        t(" · terunduh · lirik tersimpan, bisa offline")
+                    downloaded -> t(" · terunduh, bisa offline")
                     else -> ""
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -3349,6 +3683,42 @@ fun SongRow(
             IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
                 GlyphIcon(Glyph.Trash, Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        // Menu sembunyikan lagu/artis dari Mix & radio (lagu online saja;
+        // lagu lokal tidak pernah ditawarkan rekomendasi).
+        if (!song.isLocal && (onHideSong != null || onHideArtist != null)) {
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    GlyphIcon(Glyph.More, Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    if (onHideSong != null) {
+                        DropdownMenuItem(
+                            text = { Text(t("Sembunyikan lagu ini")) },
+                            onClick = { menuOpen = false; onHideSong() },
+                        )
+                    }
+                    if (onHideArtist != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(tf(
+                                    "Sembunyikan artis %s",
+                                    hiddenArtistDisplay(song.artist),
+                                ))
+                            },
+                            onClick = { menuOpen = false; onHideArtist() },
+                        )
+                    }
+                }
             }
         }
     }
@@ -3485,6 +3855,8 @@ fun PlayerScreen(
     onSleepTimer: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenCarMode: () -> Unit = {},
+    onHideSong: (Song) -> Unit = {},
+    onHideArtist: (Song) -> Unit = {},
 ) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     val listState = rememberLazyListState()
@@ -3584,7 +3956,7 @@ fun PlayerScreen(
                         IconButton(
                             onClick = onClose,
                             modifier = Modifier.semantics {
-                                contentDescription = "Tutup player"
+                                contentDescription = t("Tutup player")
                             },
                         ) {
                             GlyphIcon(Glyph.ChevronDown, Modifier.size(28.dp))
@@ -3594,7 +3966,7 @@ fun PlayerScreen(
                                 style = MaterialTheme.typography.titleMedium)
                             if (queueLabel.isNotBlank()) {
                                 Text(
-                                    "dari $queueLabel",
+                                    tf("dari %s", queueLabel),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = muted,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -3700,6 +4072,38 @@ fun PlayerScreen(
                                 size = 48.dp,
                                 iconSize = 26.dp,
                             )
+                            var playerMenuOpen by remember(song.videoId) {
+                                mutableStateOf(false)
+                            }
+                            Box {
+                                IconButton(onClick = { playerMenuOpen = true }) {
+                                    GlyphIcon(Glyph.More, Modifier.size(26.dp), tint = muted)
+                                }
+                                DropdownMenu(
+                                    expanded = playerMenuOpen,
+                                    onDismissRequest = { playerMenuOpen = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(t("Sembunyikan lagu ini")) },
+                                        onClick = {
+                                            playerMenuOpen = false
+                                            onHideSong(song)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(tf(
+                                                "Sembunyikan artis %s",
+                                                hiddenArtistDisplay(song.artist),
+                                            ))
+                                        },
+                                        onClick = {
+                                            playerMenuOpen = false
+                                            onHideArtist(song)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -3834,7 +4238,7 @@ fun PlayerScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "${queue.size} lagu di antrean",
+                        tf("%d lagu di antrean", queue.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -3845,7 +4249,7 @@ fun PlayerScreen(
                 }
                 if (relatedLoading && queue.none { it.related }) {
                     Text(
-                        "Memuat lagu terkait…",
+                        t("Memuat lagu terkait…"),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -3887,6 +4291,8 @@ fun PlayerScreen(
                     downloaded = entry.song.videoId in downloadedIds,
                     downloadState = downloadState(entry.song),
                     onDownload = { onDownloadSong(entry.song) },
+                    onHideSong = { onHideSong(entry.song) },
+                    onHideArtist = { onHideArtist(entry.song) },
                     onClick = { onJump(index) },
                 )
             }
@@ -4027,10 +4433,8 @@ fun DownloadsScreen(
                 when {
                     records.isEmpty() && active.isEmpty() -> t("Belum ada lagu terunduh")
                     records.isEmpty() ->
-                        "${active.size} lagu sedang diunduh/antre" +
-                            if (failedCount > 0) " · $failedCount gagal, bisa coba lagi" else ""
-                    else -> "${records.size} lagu · ${fmtBytes(totalBytes)} · bisa diputar offline, tanpa kuota" +
-                        if (active.isNotEmpty()) " · ${active.size} dalam antrean" else ""
+                        tf("%d lagu sedang diunduh/antre", active.size) + if (failedCount > 0) tf(" · %d gagal, bisa coba lagi", failedCount) else ""
+                    else -> tf("%d lagu · %s · bisa diputar offline, tanpa kuota", records.size, fmtBytes(totalBytes)) + if (active.isNotEmpty()) tf(" · %d dalam antrean", active.size) else ""
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4067,10 +4471,8 @@ fun DownloadsScreen(
         }
         if (records.isEmpty() && active.isEmpty()) {
             EmptyState(
-                title = "Dengarkan tanpa internet",
-                body = "Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist " +
-                    "sekaligus. Lagu terunduh diputar dari file di HP ini — " +
-                    "mode pesawat pun tetap bunyi. Liriknya ikut tersimpan.",
+                title = t("Dengarkan tanpa internet"),
+                body = t("Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist sekaligus. Lagu terunduh diputar dari file di HP ini — mode pesawat pun tetap bunyi. Liriknya ikut tersimpan."),
                 actionLabel = t("Cari lagu"),
                 onAction = onGoSearch,
             )
@@ -4079,7 +4481,7 @@ fun DownloadsScreen(
                 if (active.isNotEmpty()) {
                     item {
                         Text(
-                            "Sedang diunduh / antre",
+                            t("Sedang diunduh / antre"),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -4140,8 +4542,7 @@ fun DownloadsScreen(
                                                     if (prog != null && prog.totalBytes != null) {
                                                         if (isNotEmpty()) append(" · ")
                                                         append(
-                                                            "${fmtBytes(prog.downloadedBytes)} dari " +
-                                                                fmtBytes(prog.totalBytes)
+                                                            tf("%s dari %s", fmtBytes(prog.downloadedBytes), fmtBytes(prog.totalBytes))
                                                         )
                                                     }
                                                     if (prog != null && prog.speedBps > 0) {
@@ -4174,7 +4575,7 @@ fun DownloadsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        "Antre — jalan otomatis, tetap lanjut walau aplikasi ditutup",
+                                        t("Antre — jalan otomatis, tetap lanjut walau aplikasi ditutup"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
@@ -4188,9 +4589,7 @@ fun DownloadsScreen(
                                         .padding(start = 84.dp, end = 16.dp, bottom = 8.dp),
                                 ) {
                                     Text(
-                                        "Gagal" +
-                                            (state.percent?.let { " di $it%" } ?: "") +
-                                            ": ${state.message}",
+                                        tf("Gagal%s: %s", state.percent?.let { tf(" di %d%%", it) } ?: "", state.message),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error,
                                     )
@@ -4198,7 +4597,7 @@ fun DownloadsScreen(
                                         Button(onClick = { onRetryDownload(song) }) {
                                             Text(
                                                 if (state.percent != null && state.percent > 0)
-                                                    "Coba lagi (lanjut dari ${state.percent}%)"
+                                                    tf("Coba lagi (lanjut dari %d%%)", state.percent)
                                                 else t("Coba lagi")
                                             )
                                         }
@@ -4233,10 +4632,7 @@ fun DownloadsScreen(
                 }
                 item {
                     Text(
-                        "Lagu terunduh diputar dari file lokal beserta liriknya, jadi " +
-                            "tidak memakai kuota dan tetap jalan saat offline. Unduhan " +
-                            "tetap jalan di latar belakang dan melanjutkan dari bagian " +
-                            "yang sudah terunduh bila koneksi putus.",
+                        t("Lagu terunduh diputar dari file lokal beserta liriknya, jadi tidak memakai kuota dan tetap jalan saat offline. Unduhan tetap jalan di latar belakang dan melanjutkan dari bagian yang sudah terunduh bila koneksi putus."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
@@ -4266,15 +4662,14 @@ fun SleepTimerDialog(
             Column {
                 if (activeLabel != null) {
                     Text(
-                        "Aktif: berhenti dalam $activeLabel. Pilih lagi untuk mengganti.",
+                        tf("Aktif: berhenti dalam %s. Pilih lagi untuk mengganti.", activeLabel),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Spacer(Modifier.height(10.dp))
                 } else {
                     Text(
-                        "Musik memudar lalu berhenti sendiri. Timer tetap jalan " +
-                            "walau aplikasi ditutup.",
+                        t("Musik memudar lalu berhenti sendiri. Timer tetap jalan walau aplikasi ditutup."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -4285,7 +4680,7 @@ fun SleepTimerDialog(
                         onClick = { onPickMinutes(minutes) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("$minutes menit", modifier = Modifier.fillMaxWidth())
+                        Text(tf("%d menit", minutes), modifier = Modifier.fillMaxWidth())
                     }
                 }
                 TextButton(
@@ -4340,6 +4735,9 @@ fun SettingsScreen(
     onExportBackup: () -> Unit = {},
     onShareBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    hidden: HiddenState = HiddenState(),
+    onUnhideSong: (String) -> Unit = {},
+    onUnhideArtist: (String) -> Unit = {},
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -4406,6 +4804,59 @@ fun SettingsScreen(
             item { UpdateSettingsSection() }
 
             item {
+                SettingsHeader(
+                    t("Lagu & artis disembunyikan"),
+                    t("Tidak ditawarkan di Mix Harian & radio. Playlist dan unduhan tidak terpengaruh."),
+                )
+                if (hidden.songs.isEmpty() && hidden.artists.isEmpty()) {
+                    Text(
+                        t("Belum ada yang disembunyikan. Pakai menu titik tiga di baris lagu atau player."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = muted,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
+                }
+                for (song in hidden.songs) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(song.title, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song.artist,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(onClick = { onUnhideSong(song.videoId) }) {
+                            Text(t("Tampilkan lagi"))
+                        }
+                    }
+                }
+                for (artist in hidden.artists) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(artist, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(t("Artis"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted)
+                        }
+                        TextButton(onClick = { onUnhideArtist(artist) }) {
+                            Text(t("Tampilkan lagi"))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
                 val langStore = remember { SettingsStore(context) }
                 var uiLang by remember { mutableStateOf(langStore.uiLanguage) }
                 var trTarget by remember { mutableStateOf(langStore.translationTarget) }
@@ -4450,7 +4901,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader(t("Kualitas stream"), "Mode hemat kuota untuk putar online")
+                SettingsHeader(t("Kualitas stream"), t("Mode hemat kuota untuk putar online"))
                 for (option in StreamQuality.entries) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -4474,8 +4925,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    "Berlaku untuk lagu berikutnya. Bila jaringan terlalu " +
-                        "lambat, kualitas diturunkan otomatis supaya tetap bunyi.",
+                    t("Berlaku untuk lagu berikutnya. Bila jaringan terlalu lambat, kualitas diturunkan otomatis supaya tetap bunyi."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -4486,16 +4936,15 @@ fun SettingsScreen(
             item {
                 SettingsHeader(
                     t("Kualitas unduhan"),
-                    "File lebih kecil = unduhan lebih cepat selesai",
+                    t("File lebih kecil = unduhan lebih cepat selesai"),
                 )
                 val options: List<Pair<StreamQuality?, String>> = listOf(
-                    null to "Ikuti kualitas stream di atas.",
-                    StreamQuality.HIGH to "Kualitas terbaik, file paling besar.",
+                    null to t("Ikuti kualitas stream di atas."),
+                    StreamQuality.HIGH to t("Kualitas terbaik, file paling besar."),
                     StreamQuality.SAVER to
-                        "File kira-kira separuh — unduhan ±2x lebih cepat, " +
-                        "suara sedikit di bawah Tinggi.",
+                        t("File kira-kira separuh — unduhan ±2x lebih cepat, suara sedikit di bawah Tinggi."),
                     StreamQuality.ULTRA_SAVER to
-                        "File kira-kira sepertiga — tercepat untuk jaringan lambat.",
+                        t("File kira-kira sepertiga — tercepat untuk jaringan lambat."),
                 )
                 for ((option, description) in options) {
                     Row(
@@ -4526,7 +4975,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader(t("Sleep timer"), "Berhenti sendiri sesudah durasi / akhir lagu")
+                SettingsHeader(t("Sleep timer"), t("Berhenti sendiri sesudah durasi / akhir lagu"))
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(onClick = onSleepTimer)
@@ -4540,12 +4989,12 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            if (sleepLabel != null) "Aktif — $sleepLabel lagi"
-                            else "Atur sleep timer",
+                            if (sleepLabel != null) tf("Aktif — %s lagi", sleepLabel)
+                            else t("Atur sleep timer"),
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "5–60 menit atau akhir lagu ini, dengan fade volume.",
+                            t("5–60 menit atau akhir lagu ini, dengan fade volume."),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -4554,14 +5003,12 @@ fun SettingsScreen(
                 }
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        "Durasi fade-out sebelum berhenti",
+                        t("Durasi fade-out sebelum berhenti"),
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Volume memudar halus selama durasi ini, juga " +
-                            "pada mode akhir lagu. Hitung mundur tampil " +
-                            "di bar atas dan player (mm:ss).",
+                        t("Volume memudar halus selama durasi ini, juga pada mode akhir lagu. Hitung mundur tampil di bar atas dan player (mm:ss)."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -4570,12 +5017,12 @@ fun SettingsScreen(
                         for (seconds in SLEEP_FADE_CHOICES) {
                             if (seconds == sleepFadeSeconds) {
                                 Button(onClick = { onSleepFadeChange(seconds) }) {
-                                    Text("$seconds dtk")
+                                    Text(tf("%d dtk", seconds))
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = { onSleepFadeChange(seconds) },
-                                ) { Text("$seconds dtk") }
+                                ) { Text(tf("%d dtk", seconds)) }
                             }
                         }
                     }
@@ -4585,8 +5032,8 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Layar lirik",
-                    "Layar tetap menyala selama lirik dibuka",
+                    t("Layar lirik"),
+                    t("Layar tetap menyala selama lirik dibuka"),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth()
@@ -4603,15 +5050,11 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Layar tetap menyala",
+                            t("Layar tetap menyala"),
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Saat layar lirik terbuka, layar tidak mati " +
-                                "kena batas waktu nyala HP — juga saat lagu " +
-                                "dijeda. Hanya di layar lirik, bukan di " +
-                                "tab/player biasa. Layar yang terus menyala " +
-                                "memakai baterai lebih banyak.",
+                            t("Saat layar lirik terbuka, layar tidak mati kena batas waktu nyala HP — juga saat lagu dijeda. Hanya di layar lirik, bukan di tab/player biasa. Layar yang terus menyala memakai baterai lebih banyak."),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -4627,21 +5070,21 @@ fun SettingsScreen(
             item {
                 SettingsHeader(
                     "Crossfade & gapless",
-                    "Tumpang-tindih halus antar-lagu, atau tanpa jeda",
+                    t("Tumpang-tindih halus antar-lagu, atau tanpa jeda"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (crossfadeSeconds == 0) {
-                                "Crossfade mati — lagu berganti tanpa jeda (gapless)"
+                                t("Crossfade mati — lagu berganti tanpa jeda (gapless)")
                             } else {
-                                "Crossfade $crossfadeSeconds detik"
+                                tf("Crossfade %d detik", crossfadeSeconds)
                             },
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            "${crossfadeSeconds} dtk",
+                            tf("%d dtk", crossfadeSeconds),
                             color = primary,
                             fontWeight = FontWeight.Bold,
                         )
@@ -4654,16 +5097,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "0 detik = perilaku lama: lagu berikutnya yang " +
-                            "sudah di-prefetch langsung menyambung tanpa " +
-                            "jeda (gapless, selama buffer siap). Di atas 0, " +
-                            "akhir lagu memudar sementara awal lagu " +
-                            "berikutnya masuk bersamaan. Berlaku untuk " +
-                            "antrean berurutan/acak/radio dan Android Auto; " +
-                            "tidak berlaku saat ulangi-satu-lagu atau sleep " +
-                            "timer aktif. Selama detik tumpang-tindih, lagu " +
-                            "yang masuk belum kena equalizer/bass boost — " +
-                            "sesudahnya berlaku penuh lagi.",
+                        t("0 detik = perilaku lama: lagu berikutnya yang sudah di-prefetch langsung menyambung tanpa jeda (gapless, selama buffer siap). Di atas 0, akhir lagu memudar sementara awal lagu berikutnya masuk bersamaan. Berlaku untuk antrean berurutan/acak/radio dan Android Auto; tidak berlaku saat ulangi-satu-lagu atau sleep timer aktif. Selama detik tumpang-tindih, lagu yang masuk belum kena equalizer/bass boost — sesudahnya berlaku penuh lagi."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -4673,8 +5107,8 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Impor, cadangan & statistik",
-                    "Playlist dari layanan lain, file cadangan, statistik dengar",
+                    t("Impor, cadangan & statistik"),
+                    t("Playlist dari layanan lain, file cadangan, statistik dengar"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     OutlinedButton(
@@ -4688,12 +5122,7 @@ fun SettingsScreen(
                     ) { Text(t("Statistik dengar")) }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        "Cadangan berisi playlist (termasuk Lagu Disukai), " +
-                            "riwayat putar, dan pengaturan penting dalam satu " +
-                            "file JSON. File unduhan TIDAK ikut — lagunya bisa " +
-                            "diunduh lagi dari playlist sesudah cadangan " +
-                            "dipulihkan. Impor menggabung tanpa duplikat; " +
-                            "pengaturan dari cadangan diterapkan.",
+                        t("Cadangan berisi playlist (termasuk Lagu Disukai), riwayat putar, dan pengaturan penting dalam satu file JSON. File unduhan TIDAK ikut — lagunya bisa diunduh lagi dari playlist sesudah cadangan dipulihkan. Impor menggabung tanpa duplikat; pengaturan dari cadangan diterapkan."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -4710,15 +5139,11 @@ fun SettingsScreen(
             item {
                 SettingsHeader(
                     t("Mode mobil"),
-                    "Tombol sangat besar, layar tetap menyala",
+                    t("Tombol sangat besar, layar tetap menyala"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        "Layar khusus berkendara: prev/play/next, hati, " +
-                            "dan stop berukuran besar dengan teks kontras " +
-                            "tinggi, plus lagu berikutnya. Layar tetap " +
-                            "menyala hanya selama mode mobil terbuka. " +
-                            "Juga bisa dibuka dari ikon mobil di player.",
+                        t("Layar khusus berkendara: prev/play/next, hati, dan stop berukuran besar dengan teks kontras tinggi, plus lagu berikutnya. Layar tetap menyala hanya selama mode mobil terbuka. Juga bisa dibuka dari ikon mobil di player."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -4741,40 +5166,28 @@ fun SettingsScreen(
             item {
                 SettingsHeader(
                     t("Bagikan aplikasi"),
-                    "Kirim APK WaveList ke HP lain, tanpa internet",
+                    t("Kirim APK WaveList ke HP lain, tanpa internet"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
                         if (apkInfo != null) {
-                            "WaveList v${apkInfo.versionName} · " +
-                                "${fmtBytes(apkInfo.sizeBytes)} — APK yang " +
-                                "sedang terpasang di HP Bos, dikirim lewat " +
-                                "Quick Share, Bluetooth, WhatsApp, dan " +
-                                "sejenisnya."
+                            tf("WaveList v%s · %s — APK yang sedang terpasang di HP Bos, dikirim lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.", apkInfo.versionName, fmtBytes(apkInfo.sizeBytes))
                         } else {
-                            "Kirim APK WaveList yang sedang terpasang di " +
-                                "HP Bos lewat Quick Share, Bluetooth, " +
-                                "WhatsApp, dan sejenisnya."
+                            t("Kirim APK WaveList yang sedang terpasang di HP Bos lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Penerima mungkin perlu mengizinkan instal dari " +
-                            "sumber ini (aplikasi pengirim file) di HP-nya. " +
-                            "APK ini untuk arsitektur HP Bos; HP dengan " +
-                            "arsitektur berbeda ambil rilis resmi di GitHub.",
+                        t("Penerima mungkin perlu mengizinkan instal dari sumber ini (aplikasi pengirim file) di HP-nya. APK ini untuk arsitektur HP Bos; HP dengan arsitektur berbeda ambil rilis resmi di GitHub."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
                     if (apkInfo?.hasSplits == true) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Catatan: instalasi ini punya komponen split " +
-                                "tambahan, jadi APK yang dikirim mungkin " +
-                                "tidak lengkap di HP penerima — rilis resmi " +
-                                "di GitHub lebih aman.",
+                            t("Catatan: instalasi ini punya komponen split tambahan, jadi APK yang dikirim mungkin tidak lengkap di HP penerima — rilis resmi di GitHub lebih aman."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -4793,9 +5206,7 @@ fun SettingsScreen(
                                     } catch (e: Exception) {
                                         Toast.makeText(
                                             context,
-                                            "Bagikan aplikasi gagal: " +
-                                                (e.message
-                                                    ?: e.javaClass.simpleName),
+                                            localizedError(e, "Bagikan aplikasi gagal."),
                                             Toast.LENGTH_LONG,
                                         ).show()
                                     } finally {
@@ -4813,7 +5224,7 @@ fun SettingsScreen(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Menyiapkan APK…")
+                            Text(t("Menyiapkan APK…"))
                         } else {
                             Text(t("Bagikan WaveList"))
                         }
@@ -4823,7 +5234,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader("Equalizer", "Preset + band manual + bass boost perangkat")
+                SettingsHeader(t("Equalizer"), t("Preset + band manual + bass boost perangkat"))
                 val info = eqInfo
                 when {
                     info == null && !eqChecked -> Row(
@@ -4832,12 +5243,10 @@ fun SettingsScreen(
                     ) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
-                        Text("Memeriksa equalizer perangkat…", color = muted)
+                        Text(t("Memeriksa equalizer perangkat…"), color = muted)
                     }
                     info == null -> Text(
-                        "Perangkat ini tidak menyediakan equalizer untuk aplikasi, " +
-                            "atau pemutar belum siap. Putar lagu dulu lalu buka lagi " +
-                            "pengaturan ini.",
+                        t("Perangkat ini tidak menyediakan equalizer untuk aplikasi, atau pemutar belum siap. Putar lagu dulu lalu buka lagi pengaturan ini."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = muted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -4849,10 +5258,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Equalizer aktif", fontWeight = FontWeight.Bold)
+                                Text(t("Equalizer aktif"), fontWeight = FontWeight.Bold)
                                 Text(
-                                    "${info.bandFreqHz.size} band · " +
-                                        "${info.minLevelMb / 100} sampai +${info.maxLevelMb / 100} dB",
+                                    tf("%d band · %d sampai +%d dB", info.bandFreqHz.size, info.minLevelMb / 100, info.maxLevelMb / 100),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = muted,
                                 )
@@ -4884,8 +5292,7 @@ fun SettingsScreen(
                             }
                             if (eq.presetIndex >= 0) {
                                 Text(
-                                    "Preset \"${info.presets.getOrNull(eq.presetIndex) ?: ""}\" " +
-                                        "dipakai. Geser slider band untuk manual.",
+                                    tf("Preset \"%s\" dipakai. Geser slider band untuk manual.", info.presets.getOrNull(eq.presetIndex) ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = muted,
                                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -4938,9 +5345,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Bass boost", fontWeight = FontWeight.Bold)
+                                Text(t("Bass boost"), fontWeight = FontWeight.Bold)
                                 Text(
-                                    "Menebalkan frekuensi rendah.",
+                                    t("Menebalkan frekuensi rendah."),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = muted,
                                 )
@@ -4981,8 +5388,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            "Pengaturan EQ tersimpan dan diterapkan lagi setiap " +
-                                "WaveList mulai memutar.",
+                            t("Pengaturan EQ tersimpan dan diterapkan lagi setiap WaveList mulai memutar."),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -5051,9 +5457,7 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Mengunduh ${info.tag}… $percent% " +
-                            "(${fmtBytes(state.downloadedBytes)} dari " +
-                            "${fmtBytes(state.totalBytes)})",
+                        tf("Mengunduh %s… %d%% (%s dari %s)", info.tag, percent, fmtBytes(state.downloadedBytes), fmtBytes(state.totalBytes)),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
@@ -5068,27 +5472,23 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (!canInstall) {
                     Text(
-                        "Unduhan selesai dan terverifikasi. Android perlu " +
-                            "izin sekali: izinkan WaveList memasang aplikasi, " +
-                            "lalu kembali ke sini.",
+                        t("Unduhan selesai dan terverifikasi. Android perlu izin sekali: izinkan WaveList memasang aplikasi, lalu kembali ke sini."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = { UpdateManager.openInstallPermissionSettings(context) },
-                    ) { Text("Izinkan instal dari WaveList") }
+                    ) { Text(t("Izinkan instal dari WaveList")) }
                 } else {
                     Text(
-                        "Unduhan selesai dan terverifikasi. Ketuk untuk " +
-                            "membuka installer — Android tetap meminta " +
-                            "konfirmasi pasang.",
+                        t("Unduhan selesai dan terverifikasi. Ketuk untuk membuka installer — Android tetap meminta konfirmasi pasang."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = { UpdateManager.installDownloaded() }) {
-                        Text("Pasang ${info.tag} sekarang")
+                        Text(tf("Pasang %s sekarang", info.tag))
                     }
                 }
             }
@@ -5154,12 +5554,12 @@ fun UpdateBanner() {
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Pembaruan tersedia: WaveList ${info.tag}",
+                        tf("Pembaruan tersedia: WaveList %s", info.tag),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "Unduh dan pasang langsung dari aplikasi ini.",
+                        t("Unduh dan pasang langsung dari aplikasi ini."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -5199,10 +5599,10 @@ fun UpdateSettingsSection() {
     val state = UpdateManager.state
     val info = UpdateManager.latestKnown
     Column(modifier = Modifier.fillMaxWidth()) {
-        SettingsHeader(t("Pembaruan"), "Versi baru dari rilis resmi GitHub WaveList")
+        SettingsHeader(t("Pembaruan"), t("Versi baru dari rilis resmi GitHub WaveList"))
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             Text(
-                "Versi terpasang: ${UpdateManager.currentVersionName(context)}",
+                tf("Versi terpasang: %s", UpdateManager.currentVersionName(context)),
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(4.dp))
@@ -5212,11 +5612,11 @@ fun UpdateSettingsSection() {
                 ) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Memeriksa pembaruan…", color = muted)
+                    Text(t("Memeriksa pembaruan…"), color = muted)
                 }
                 UpdateManager.updateAvailable && info != null -> {
                     Text(
-                        "Ada versi baru: WaveList ${info.tag}",
+                        tf("Ada versi baru: WaveList %s", info.tag),
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                     )
@@ -5237,13 +5637,11 @@ fun UpdateSettingsSection() {
                     color = MaterialTheme.colorScheme.error,
                 )
                 state is UpdateState.UpToDate -> Text(
-                    "Sudah versi terbaru" +
-                        (info?.let { " (rilis terakhir ${it.tag})" } ?: "") + ".",
+                    t("Sudah versi terbaru") + (info?.let { tf(" (rilis terakhir %s)", it.tag) } ?: "") + ".",
                     color = muted,
                 )
                 else -> Text(
-                    "Belum diperiksa. Cek otomatis berjalan maks 1x/6 jam " +
-                        "bila diaktifkan di bawah.",
+                    t("Belum diperiksa. Cek otomatis berjalan maks 1x/6 jam bila diaktifkan di bawah."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                 )
@@ -5264,8 +5662,7 @@ fun UpdateSettingsSection() {
             Column(modifier = Modifier.weight(1f)) {
                 Text(t("Cek pembaruan otomatis"), fontWeight = FontWeight.Bold)
                 Text(
-                    "Maks 1x/6 jam ke GitHub, hemat kuota. Pemberitahuan " +
-                        "hanya di dalam aplikasi, tidak ada notifikasi spam.",
+                    t("Maks 1x/6 jam ke GitHub, hemat kuota. Pemberitahuan hanya di dalam aplikasi, tidak ada notifikasi spam."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                 )

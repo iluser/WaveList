@@ -17,6 +17,14 @@ data class Playlist(
 const val LIKED_PLAYLIST_ID = "liked"
 const val LIKED_PLAYLIST_NAME = "Lagu Disukai"
 
+/**
+ * Nama playlist untuk ditampilkan: playlist Disukai diterjemahkan
+ * sesuai bahasa UI; nama playlist buatan Bos tidak diterjemahkan.
+ * Nama tersimpan tetap [LIKED_PLAYLIST_NAME] (data, bukan teks UI).
+ */
+fun Playlist.displayName(): String =
+    if (liked) t("Lagu Disukai") else name
+
 fun defaultPlaylists(): List<Playlist> =
     listOf(Playlist(LIKED_PLAYLIST_ID, LIKED_PLAYLIST_NAME, liked = true))
 

@@ -191,8 +191,8 @@ fun LyricsScreen(
                 if (currentVideoId == forVideoId) {
                     translation = partial
                     translationProgress =
-                        if (total > 1) "Menerjemahkan… $done/$total bagian"
-                        else "Menerjemahkan…"
+                        if (total > 1) tf("Menerjemahkan… %d/%d bagian", done, total)
+                        else t("Menerjemahkan…")
                 }
             }
             if (currentVideoId != forVideoId) return@LaunchedEffect
@@ -203,8 +203,7 @@ fun LyricsScreen(
             }
         } catch (e: Exception) {
             // Lirik asli tetap tampil; kegagalan hanya jadi catatan jujur.
-            translationError = "Terjemahan gagal dimuat: " +
-                (e.message ?: e.javaClass.simpleName)
+            translationError = localizedError(e, "Terjemahan gagal dimuat.")
         } finally {
             translationLoading = false
             translationProgress = ""
@@ -216,7 +215,7 @@ fun LyricsScreen(
     val romanizable = remember(lyricTexts) { hasRomanizableScript(lyricTexts) }
     val romanizedLines = remember(lyricTexts, romanizeOn) {
         if (!romanizeOn) emptyList()
-        else lyricTexts.map { romanizeLine(it) }
+        else lyricTexts.map { CoreAlgo.romanize(it) }
     }
     // Terjemahan yang hampir semua sama dengan aslinya = lirik memang
     // sudah Bahasa Indonesia; katakan terus terang, jangan pura-pura.
@@ -382,9 +381,9 @@ fun LyricsScreen(
                         .clickable(onClick = onToggleKeepScreenOn)
                         .semantics {
                             contentDescription = if (keepScreenOn) {
-                                "Layar tetap menyala aktif. Ketuk untuk mematikan."
+                                t("Layar tetap menyala aktif. Ketuk untuk mematikan.")
                             } else {
-                                "Layar tetap menyala mati. Ketuk untuk mengaktifkan."
+                                t("Layar tetap menyala mati. Ketuk untuk mengaktifkan.")
                             }
                         }
                         .padding(horizontal = 11.dp, vertical = 7.dp),
@@ -397,7 +396,7 @@ fun LyricsScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (keepScreenOn) "Tetap menyala" else "Layar normal",
+                        if (keepScreenOn) t("Tetap menyala") else t("Layar normal"),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (keepScreenOn) Color(0xFF0B2E2A)
@@ -407,7 +406,7 @@ fun LyricsScreen(
                 }
                 if (lyrics != null) {
                     Text(
-                        if (synced) "Sinkron · ${lyrics.source}" else lyrics.source,
+                        if (synced) tf("Sinkron · %s", lyrics.source) else lyrics.source,
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.65f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -444,20 +443,20 @@ fun LyricsScreen(
                     }
                     when {
                         translateOn && translationLoading -> Text(
-                            translationProgress.ifBlank { "Menerjemahkan…" },
+                            translationProgress.ifBlank { t("Menerjemahkan…") },
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         translateOn && effectiveTarget == "id" && translationLooksIndonesian -> Text(
-                            "Lirik tampaknya sudah Bahasa Indonesia",
+                            t("Lirik tampaknya sudah Bahasa Indonesia"),
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         romanizeOn && !romanizable &&
                             LyricsScript.HANZI in scripts -> Text(
-                            "Romanisasi aksara Hanzi belum didukung",
+                            t("Romanisasi aksara Hanzi belum didukung"),
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -466,7 +465,7 @@ fun LyricsScreen(
                 }
                 if (translateOn && translationError != null) {
                     Text(
-                        translationError!! + " Ketuk di sini untuk coba lagi.",
+                        translationError!! + " " + t("Ketuk di sini untuk coba lagi."),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color(0xFFFFD9A0),
                         modifier = Modifier.fillMaxWidth()
@@ -536,7 +535,7 @@ fun LyricsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Musik tetap jalan — tutup layar ini untuk kembali ke player.",
+                            t("Musik tetap jalan — tutup layar ini untuk kembali ke player."),
                             color = Color.White.copy(alpha = 0.6f),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(top = 6.dp),
@@ -761,9 +760,9 @@ private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit
             .clickable(onClick = onClick)
             .semantics {
                 contentDescription = if (active) {
-                    "$label aktif. Ketuk untuk mematikan."
+                    tf("%s aktif. Ketuk untuk mematikan.", label)
                 } else {
-                    "$label mati. Ketuk untuk mengaktifkan."
+                    tf("%s mati. Ketuk untuk mengaktifkan.", label)
                 }
             }
             .padding(horizontal = 13.dp, vertical = 7.dp),

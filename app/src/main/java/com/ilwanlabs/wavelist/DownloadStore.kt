@@ -5,8 +5,6 @@ import com.ilwanlabs.wavelist.core.Song
 import com.ilwanlabs.wavelist.core.StreamInfo
 import com.ilwanlabs.wavelist.core.invalidateStream
 import com.ilwanlabs.wavelist.core.refreshSession
-import com.ilwanlabs.wavelist.core.resolveStreamExcludingManyQuality
-import com.ilwanlabs.wavelist.core.resolveStreamQuality
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -254,9 +252,9 @@ fun fmtSpeed(bps: Long): String = when {
 
 /** "sisa ±40 dtk" / "sisa ±3 mnt" untuk perkiraan waktu unduhan. */
 fun fmtEta(seconds: Long): String = when {
-    seconds < 60 -> "sisa ±$seconds dtk"
-    seconds < 3600 -> "sisa ±${(seconds + 30) / 60} mnt"
-    else -> "sisa ±${seconds / 3600} jam ${(seconds % 3600) / 60} mnt"
+    seconds < 60 -> tf("sisa ±%d dtk", seconds)
+    seconds < 3600 -> tf("sisa ±%d mnt", (seconds + 30) / 60)
+    else -> tf("sisa ±%d jam %d mnt", seconds / 3600, (seconds % 3600) / 60)
 }
 
 private fun extensionFor(mimeType: String): String = when {
@@ -271,27 +269,28 @@ private fun safeBase(videoId: String): String =
     videoId.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
 class DownloadHttpException(val code: Int, message: String) : Exception(message)
-class DownloadCancelledException : Exception("Unduhan dibatalkan")
+class DownloadCancelledException : Exception("download cancelled")
 
 /** Alasan gagal yang bisa dipahami Bos, bukan stack trace. */
 fun friendlyDownloadError(e: Exception): String = when (e) {
-    is DownloadCancelledException -> "Dibatalkan"
+    is DownloadCancelledException -> t("Dibatalkan")
     is DownloadHttpException -> when (e.code) {
-        403 -> "Server menolak (HTTP 403) — coba lagi, jalur cadangan akan dipakai"
-        404 -> "Lagu tidak ditemukan di server (HTTP 404)"
-        429 -> "Server membatasi unduhan (HTTP 429) — tunggu sebentar lalu coba lagi"
-        else -> "Server menjawab HTTP ${e.code} — coba lagi"
+        403 -> t("Server menolak (HTTP 403) — coba lagi, jalur cadangan akan dipakai")
+        404 -> t("Lagu tidak ditemukan di server (HTTP 404)")
+        429 -> t("Server membatasi unduhan (HTTP 429) — tunggu sebentar lalu coba lagi")
+        else -> tf("Server menjawab HTTP %d — coba lagi", e.code)
     }
-    is UnknownHostException -> "Tidak ada koneksi internet"
-    is SocketTimeoutException -> "Koneksi terlalu lambat/putus di tengah jalan"
+    is UnknownHostException -> t("Tidak ada koneksi internet")
+    is SocketTimeoutException -> t("Koneksi terlalu lambat/putus di tengah jalan")
     else -> {
-        val msg = e.message ?: e.javaClass.simpleName
+        val msg = e.message ?: ""
         when {
-            msg.contains("tidak utuh", ignoreCase = true) ->
-                "Koneksi putus sebelum selesai — coba lagi, lanjut dari bagian yang sudah terunduh"
+            msg.contains("incomplete", ignoreCase = true) ->
+                t("Koneksi putus sebelum selesai — coba lagi, lanjut dari bagian yang sudah terunduh")
             msg.contains("Unable to resolve host", ignoreCase = true) ->
-                "Tidak ada koneksi internet"
-            else -> msg
+                t("Tidak ada koneksi internet")
+            // Pesan backend mentah tidak ditampilkan: petakan per bahasa.
+            else -> localizedError(e, "Unduhan gagal.")
         }
     }
 }
@@ -342,13 +341,10 @@ suspend fun downloadSong(
     while (true) {
         if (isCancelled()) throw DownloadCancelledException()
         try {
-            val info: StreamInfo = if (triedClients.isEmpty()) {
-                resolveStreamQuality(song.videoId, quality.core)
-            } else {
-                resolveStreamExcludingManyQuality(
-                    song.videoId, triedClients.joinToString(","), quality.core
-                )
-            }
+            // Purpose Download: core hanya memakai klien file-penuh.
+            val info: StreamInfo = CoreAlgo.resolveForDownload(
+                song.videoId, triedClients.joinToString(","), quality.core,
+            )
             lastClient = info.clientName
             val limit: () -> Int = if (sequentialOnly) ({ 1 }) else maxParallel
             return@withContext downloadFrom(
@@ -366,14 +362,17 @@ suspend fun downloadSong(
                 if (!sequentialOnly) {
                     sequentialOnly = true
                     onProgress(noteProgress(
-                        "Server menolak jalur paralel — mencoba jalur berurutan…"))
+                        t("Server menolak jalur paralel — mencoba jalur berurutan…")))
                     continue
                 }
                 if (lastClient != null) triedClients.add(lastClient!!)
-                if (triedClients.size < 4) {
+                // Klien file-penuh unduhan hanya dua (VISIONOS +
+                // IOS_PRODUCER): sesudah keduanya dicoba, putaran
+                // terakhir sesi segar di bawah yang jalan.
+                if (triedClients.size < 2) {
                     runCatching { refreshSession() }
                     onProgress(noteProgress(
-                        "Server menolak (HTTP $http) — sesi baru, klien cadangan…"))
+                        tf("Server menolak (HTTP %d) — sesi baru, klien cadangan…", http)))
                     continue
                 }
                 if (!finalRound) {
@@ -381,7 +380,7 @@ suspend fun downloadSong(
                     triedClients.clear()
                     runCatching { refreshSession() }
                     onProgress(noteProgress(
-                        "Mencoba sekali lagi dengan sesi baru…"))
+                        t("Mencoba sekali lagi dengan sesi baru…")))
                     delay(3_000)
                     continue
                 }
@@ -393,7 +392,7 @@ suspend fun downloadSong(
             val waitMs = backoffsMs[attempt]
             attempt++
             onProgress(noteProgress(
-                "Koneksi putus — menyambung lagi (percobaan ${attempt + 1})…"))
+                tf("Koneksi putus — menyambung lagi (percobaan %d)…", attempt + 1)))
             var waited = 0L
             while (waited < waitMs) {
                 if (isCancelled()) throw DownloadCancelledException()
@@ -403,7 +402,7 @@ suspend fun downloadSong(
         }
     }
     @Suppress("UNREACHABLE_CODE")
-    throw lastError ?: IllegalStateException("Unduhan gagal")
+    throw lastError ?: IllegalStateException(t("Unduhan gagal"))
 }
 
 private fun noteProgress(note: String) = DownloadProgress(
@@ -572,7 +571,7 @@ private suspend fun downloadFrom(
                     note = note ?: if (resumedBytes > 0 &&
                         now - startedMs < 4_000
                     ) {
-                        "Melanjutkan dari ${fmtBytes(resumedBytes)} yang sudah terunduh"
+                        tf("Melanjutkan dari %s yang sudah terunduh", fmtBytes(resumedBytes))
                     } else null,
                 )
             )
@@ -639,17 +638,15 @@ private suspend fun downloadFrom(
         val written = synchronized(stateLock) { done.sum() }
         if (written != total) {
             throw IllegalStateException(
-                "Unduhan tidak utuh: $written dari $total byte"
+                "download incomplete: $written of $total bytes"
             )
         }
+        // fsync sebelum rename final (di dalam try, channel masih buka).
+        runCatching { channel.force(true) }
     } finally {
         runCatching { raf.close() }
     }
-    if (finalFile.exists()) finalFile.delete()
-    if (!partFile.renameTo(finalFile)) {
-        partFile.copyTo(finalFile, overwrite = true)
-        partFile.delete()
-    }
+    finalizePartFile(partFile, finalFile)
     metaFile.delete()
     return DownloadRecord(
         song = song,
@@ -676,7 +673,7 @@ private fun probeTotalBytes(info: StreamInfo): Long? {
         val code = conn.responseCode
         if (code == 403) {
             throw DownloadHttpException(
-                code, "HTTP $code dari server stream (klien ${info.clientName})"
+                code, "HTTP $code client=${info.clientName}"
             )
         }
         if (code != 206) return null
@@ -720,13 +717,13 @@ private suspend fun downloadSegment(
             if (e.code == 403 || e.code == 404) throw e
             failures++
             if (failures > 5) throw e
-            onNote("Koneksi putus — menyambung lagi…")
+            onNote(t("Koneksi putus — menyambung lagi…"))
             delay(minOf(2_000L shl (failures - 1), 15_000L))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             failures++
             if (failures > 5) throw e
-            onNote("Koneksi putus — menyambung lagi…")
+            onNote(t("Koneksi putus — menyambung lagi…"))
             delay(minOf(2_000L shl (failures - 1), 15_000L))
         }
     }
@@ -755,15 +752,29 @@ private fun fetchChunk(
         val code = conn.responseCode
         if (code !in 200..299) {
             throw DownloadHttpException(
-                code, "HTTP $code dari server stream (klien ${info.clientName})"
+                code, "HTTP $code client=${info.clientName}"
             )
         }
         if (code == 200 && from > 0) {
             // Server mengabaikan Range: menulis ini di offset segmen
-            // akan merusak file. Gagal jujur, retry jalur lain.
+            // akan merusak file. Gagal jujur, tangga retry klien lain
+            // yang melanjutkan (segmen lain yang sudah benar utuh).
             throw IllegalStateException(
-                "Server mengabaikan Range unduhan (klien ${info.clientName})"
+                "server ignored Range client=${info.clientName}"
             )
+        }
+        if (code == 206) {
+            // Content-Range harus mulai tepat di byte yang diminta;
+            // kalau tidak, byte yang datang bukan untuk offset ini.
+            val rangeStart = conn.getHeaderField("Content-Range")
+                ?.substringAfter("bytes ", "")?.substringBefore('-')
+                ?.toLongOrNull()
+            if (rangeStart != null && rangeStart != from) {
+                throw IllegalStateException(
+                    "Content-Range mismatch: start=$rangeStart " +
+                        "wanted=$from client=${info.clientName}"
+                )
+            }
         }
         var pos = from
         conn.inputStream.use { input ->
@@ -784,7 +795,7 @@ private fun fetchChunk(
         }
         if (pos <= to) {
             throw IllegalStateException(
-                "Unduhan tidak utuh: chunk berhenti di $pos dari ${to + 1}"
+                "download incomplete: chunk stopped at $pos of ${to + 1}"
             )
         }
     } finally {
@@ -793,8 +804,45 @@ private fun fetchChunk(
 }
 
 /**
+ * Byte yang boleh ditulis berikutnya: tidak pernah melewati batas total
+ * [totalCap] (contentLength/Content-Range server). Tanpa batas ini,
+ * server yang mengabaikan Range menempel file utuh berulang sampai
+ * disk penuh (bug jalur cadangan lama).
+ */
+fun cappedWriteBytes(want: Long, written: Long, totalCap: Long?): Long {
+    if (want <= 0) return 0
+    if (totalCap == null || totalCap <= 0) return want
+    return minOf(want, (totalCap - written).coerceAtLeast(0))
+}
+
+/** fsync file sebelum rename final: sidecar tidak mengklaim byte yang
+ *  belum ter-flush, file korup tidak diterima utuh sesudah mati daya. */
+private fun fsyncFile(file: File) {
+    runCatching {
+        java.io.RandomAccessFile(file, "rw").use { it.channel.force(true) }
+    }
+}
+
+private fun finalizePartFile(partFile: File, finalFile: File) {
+    fsyncFile(partFile)
+    if (finalFile.exists()) finalFile.delete()
+    if (!partFile.renameTo(finalFile)) {
+        partFile.copyTo(finalFile, overwrite = true)
+        fsyncFile(finalFile)
+        partFile.delete()
+    }
+}
+
+/**
  * Cadangan bila server tidak mendukung Range: chunk berurutan
  * menempel di akhir .part (resume kontigu seperti versi lama).
+ *
+ * Keamanan non-Range (0.9.0): HTTP 200 saat resume (from > 0) berarti
+ * server mengabaikan Range dan mengirim file utuh dari awal — respons
+ * itu dipakai untuk RESTART file dari 0 dengan benar (truncate dulu),
+ * bukan ditempel. Restart hanya sekali per percobaan; 200 kedua saat
+ * resume = gagal jujur. Total byte dibatasi contentLength/
+ * Content-Range; bacaan per chunk dibatasi rentang yang diminta.
  */
 private fun downloadSingleChunked(
     song: Song,
@@ -810,34 +858,45 @@ private fun downloadSingleChunked(
     val partFile = File(downloadsDir, "$base.$ext.part")
     val metaFile = File(downloadsDir, "$base.part.json")
     var resumeFrom = 0L
+    var knownTotal: Long? = null
     if (partFile.exists() && partFile.length() > 0) {
-        val metaItag = runCatching {
-            JSONObject(metaFile.readText()).optInt("itag", -1)
-        }.getOrDefault(-1)
+        val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull()
+        val metaItag = meta?.optInt("itag", -1) ?: -1
         val sameFormat = when {
             metaItag > 0 -> metaItag == info.itag.toInt()
             else -> quality == StreamQuality.HIGH
         }
         // Sidecar v2 = file dialokasikan penuh, isinya berlubang:
         // tidak aman ditempel kontigu, mulai bersih.
-        val segmented = runCatching {
-            JSONObject(metaFile.readText()).optInt("version", 1) >= 2
-        }.getOrDefault(false)
-        if (sameFormat && !segmented) resumeFrom = partFile.length()
-        else partFile.delete()
+        val segmented = (meta?.optInt("version", 1) ?: 1) >= 2
+        if (sameFormat && !segmented) {
+            resumeFrom = partFile.length()
+            knownTotal = meta?.optLong("totalBytes", -1)?.takeIf { it > 0 }
+            if (knownTotal != null && resumeFrom > knownTotal) {
+                // .part lebih panjang dari total resmi: isinya tidak
+                // bisa dipercaya (sisa bug tempel lama), mulai bersih.
+                partFile.delete()
+                resumeFrom = 0
+            }
+        } else {
+            partFile.delete()
+        }
     }
     val tracker = SpeedTracker()
     var written = resumeFrom
     var lastEmitMs = 0L
+    var restartedFromZero = false
     fun emit(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastEmitMs < 500) return
         lastEmitMs = now
         onProgress(
             DownloadProgress(
-                percent = null,
+                percent = knownTotal?.let {
+                    (written * 100 / it).toInt().coerceIn(0, 100)
+                },
                 downloadedBytes = written,
-                totalBytes = null,
+                totalBytes = knownTotal,
                 speedBps = tracker.speedBps(now, written),
                 etaSeconds = null,
                 note = null,
@@ -847,6 +906,7 @@ private fun downloadSingleChunked(
     // Chunk Range berurutan juga di jalur cadangan (anti-throttle).
     while (true) {
         if (isCancelled()) throw DownloadCancelledException()
+        if (knownTotal != null && written >= knownTotal) break
         val from = written
         val to = from + DOWNLOAD_CHUNK_BYTES - 1
         val conn = (URL(info.url).openConnection() as HttpURLConnection).apply {
@@ -863,30 +923,58 @@ private fun downloadSingleChunked(
             if (code !in 200..299) {
                 throw DownloadHttpException(
                     code,
-                    "HTTP $code dari server stream (klien ${info.clientName})"
+                    "HTTP $code client=${info.clientName}"
                 )
             }
-            val total = conn.getHeaderField("Content-Range")
-                ?.substringAfter('/', "")?.toLongOrNull()
-            if (total != null) {
+            val rangeTotal = conn.getHeaderField("Content-Range")
+                ?.substringAfter('/', "")?.toLongOrNull()?.takeIf { it > 0 }
+            val contentLength = conn.contentLengthLong.takeIf { it > 0 }
+            var fullBody = false
+            if (code == 200) {
+                // Server mengabaikan Range: ini file utuh dari byte 0.
+                fullBody = true
+                if (from > 0) {
+                    if (restartedFromZero) {
+                        throw IllegalStateException(
+                            "server ignored Range client=${info.clientName}"
+                        )
+                    }
+                    // Restart segmen/file ini dari 0 dengan benar:
+                    // buang isi lama, tulis respons ini dari awal.
+                    restartedFromZero = true
+                    partFile.delete()
+                    written = 0
+                }
+                if (contentLength != null) knownTotal = contentLength
+            } else if (rangeTotal != null) {
+                knownTotal = rangeTotal
+            }
+            if (knownTotal != null) {
                 runCatching {
                     metaFile.writeText(
                         JSONObject()
                             .put("itag", info.itag.toInt())
-                            .put("totalBytes", total)
+                            .put("totalBytes", knownTotal)
                             .toString()
                     )
                 }
             }
+            // Batas bacaan respons ini: file utuh = sampai contentLength;
+            // chunk Range = rentang yang diminta saja, tidak lebih.
+            val responseCap = if (fullBody) knownTotal
+                else minOf(to + 1, knownTotal ?: (to + 1))
             var got = 0L
             conn.inputStream.use { input ->
-                BufferedOutputStream(
-                    FileOutputStream(partFile, written > 0), 128 * 1024
-                ).use { output ->
+                val fos = FileOutputStream(partFile, written > 0)
+                BufferedOutputStream(fos, 128 * 1024).use { output ->
                     val buffer = ByteArray(128 * 1024)
                     while (true) {
                         if (isCancelled()) throw DownloadCancelledException()
-                        val n = input.read(buffer)
+                        val allowance = cappedWriteBytes(
+                            buffer.size.toLong(), written, responseCap,
+                        )
+                        if (allowance <= 0L) break
+                        val n = input.read(buffer, 0, allowance.toInt())
                         if (n < 0) break
                         output.write(buffer, 0, n)
                         written += n
@@ -894,21 +982,24 @@ private fun downloadSingleChunked(
                         emit()
                     }
                     output.flush()
+                    fos.fd.sync()
                 }
             }
             emit(force = true)
+            if (fullBody) break // satu respons utuh = selesai/gagal di bawah
             if (got < DOWNLOAD_CHUNK_BYTES) break // chunk pendek = EOF
-            if (total != null && written >= total) break
+            if (knownTotal != null && written >= knownTotal) break
         } finally {
             conn.disconnect()
         }
     }
-    if (written <= 0) throw IllegalStateException("Unduhan kosong")
-    if (finalFile.exists()) finalFile.delete()
-    if (!partFile.renameTo(finalFile)) {
-        partFile.copyTo(finalFile, overwrite = true)
-        partFile.delete()
+    if (written <= 0) throw IllegalStateException("download empty")
+    if (knownTotal != null && written != knownTotal) {
+        throw IllegalStateException(
+            "download incomplete: $written of $knownTotal bytes"
+        )
     }
+    finalizePartFile(partFile, finalFile)
     metaFile.delete()
     return DownloadRecord(
         song = song,

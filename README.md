@@ -6,6 +6,13 @@
 
 [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
 
+<p align="center">
+  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/Unduh_untuk_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Unduh untuk Android"></a>
+  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Unduh_untuk_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Unduh untuk Windows/Linux"></a>
+</p>
+
+**Pilih file yang mana?** Android: `arm64` untuk kebanyakan HP, `armeabi-v7a` hanya HP lama 32-bit. Windows: file `.exe`. Linux: `.deb` paling ringan (Debian/Ubuntu), AppImage untuk distro lain.
+
 Pemutar musik Android yang cepat dan ringan, dengan UI Kotlin yang ramping
 dan inti Rust. Pendamping desktop untuk Linux dan Windows ada di `desktop/`
 (lihat *Desktop (Linux & Windows)* di bawah).

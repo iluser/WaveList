@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+mod algo;
+mod romanize;
+mod translate;
+
 uniffi::setup_scaffolding!();
 
 // ---------------------------------------------------------------------------
@@ -126,6 +130,57 @@ pub struct Lyrics {
     pub source: String,
 }
 
+/// Satu grup kandidat Mix Harian: lagu terkait dari satu seed +
+/// alasan terstruktur (reason_key mis. "liked"/"frequent"/"heard",
+/// reason_artist nama artis seed) + bobot seed (mix_seed_weight).
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixGroup {
+    pub songs: Vec<Song>,
+    pub reason_key: String,
+    pub reason_artist: String,
+    pub weight: f64,
+}
+
+/// Satu lagu terpilih Mix Harian beserta alasan grup asalnya.
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MixPick {
+    pub song: Song,
+    pub reason_key: String,
+    pub reason_artist: String,
+}
+
+/// Satu chunk terjemahan dari plan_translation_chunks: `text` =
+/// baris unik digabung "\n" (<= 480 char, <= 24 baris), `indices` =
+/// semua indeks kemunculan baris-baris itu di daftar asal,
+/// dikelompokkan per baris unik mengikuti urutan baris di `text`.
+#[derive(Debug, Clone, uniffi::Record, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslationChunk {
+    pub indices: Vec<u32>,
+    pub text: String,
+}
+
+/// Tujuan resolve stream. Download mengecualikan ANDROID_VR/IOS:
+/// URL kedua klien itu hanya melayani 1 MiB pertama (terbukti fix1),
+/// jadi untuk unduhan hanya klien file-penuh yang dicoba.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResolvePurpose {
+    Play,
+    Download,
+}
+
+impl ResolvePurpose {
+    fn cache_tag(self) -> &'static str {
+        match self {
+            ResolvePurpose::Play => "play",
+            ResolvePurpose::Download => "download",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum CoreError {
     #[error("jaringan: {0}")]
@@ -154,7 +209,7 @@ const BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPri
 // Filter "Lagu" pada pencarian YouTube Music (parameter publik InnerTube).
 const SONGS_PARAMS: &str = "EgWKAQIIAWoKEAoQAxAEEAkQBQ==";
 
-fn http() -> &'static reqwest::blocking::Client {
+pub(crate) fn http() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::blocking::Client::builder()
@@ -272,7 +327,16 @@ fn client_json(p: &ClientProfile) -> Value {
     c
 }
 
-fn post_innertube(url: &str, p: &ClientProfile, mut body: Value) -> CoreResult<Value> {
+fn post_innertube(url: &str, p: &ClientProfile, body: Value) -> CoreResult<Value> {
+    post_innertube_timeout(url, p, body, None)
+}
+
+fn post_innertube_timeout(
+    url: &str,
+    p: &ClientProfile,
+    mut body: Value,
+    timeout: Option<Duration>,
+) -> CoreResult<Value> {
     body["context"] = json!({ "client": client_json(p) });
     let mut req = http()
         .post(url)
@@ -285,6 +349,9 @@ fn post_innertube(url: &str, p: &ClientProfile, mut body: Value) -> CoreResult<V
         .header("Referer", "https://music.youtube.com/");
     if let Some(vd) = current_visitor() {
         req = req.header("X-Goog-Visitor-Id", vd);
+    }
+    if let Some(t) = timeout {
+        req = req.timeout(t);
     }
     let resp = req
         .json(&body)
@@ -318,10 +385,11 @@ fn ensure_visitor() -> CoreResult<()> {
     if current_visitor().is_some() {
         return Ok(());
     }
-    let _ = post_innertube(
+    let _ = post_innertube_timeout(
         SEARCH_URL,
         &WEB_REMIX,
         json!({ "query": "musik", "params": SONGS_PARAMS }),
+        Some(Duration::from_secs(10)),
     )?;
     Ok(())
 }
@@ -363,6 +431,53 @@ fn parse_duration(s: &str) -> Option<u32> {
         total = total * 60 + part.parse::<u32>().ok()?;
     }
     Some(total)
+}
+
+/// Kecilkan thumbnail ke maks 226px bila URL mendukung resize
+/// (pola googleusercontent `=w544-h544-...` / `=s544-...`): daftar
+/// lagu tidak butuh 544px, boros kuota. URL tanpa pola resize
+/// (mis. i.ytimg.com/.../hqdefault.jpg) dibiarkan apa adanya.
+fn shrink_thumbnail(url: &str) -> String {
+    const MAX_PX: u32 = 226;
+    // Pola =w<lebar>-h<tinggi>
+    if let Some(pos) = url.find("=w") {
+        let rest = &url[pos + 2..];
+        let w_end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        if w_end > 0 && rest[w_end..].starts_with("-h") {
+            let h_rest = &rest[w_end + 2..];
+            let h_end = h_rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(h_rest.len());
+            if h_end > 0 {
+                if let (Ok(w), Ok(h)) = (rest[..w_end].parse::<u32>(), h_rest[..h_end].parse::<u32>()) {
+                    if w > MAX_PX || h > MAX_PX {
+                        let scale = MAX_PX as f64 / w.max(h) as f64;
+                        let nw = ((w as f64 * scale).round() as u32).max(1);
+                        let nh = ((h as f64 * scale).round() as u32).max(1);
+                        return format!(
+                            "{}=w{}-h{}{}",
+                            &url[..pos],
+                            nw,
+                            nh,
+                            &h_rest[h_end..]
+                        );
+                    }
+                    return url.to_string();
+                }
+            }
+        }
+    }
+    // Pola =s<ukuran>
+    if let Some(pos) = url.find("=s") {
+        let rest = &url[pos + 2..];
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        if end > 0 {
+            if let Ok(size) = rest[..end].parse::<u32>() {
+                if size > MAX_PX {
+                    return format!("{}=s{}{}", &url[..pos], MAX_PX, &rest[end..]);
+                }
+            }
+        }
+    }
+    url.to_string()
 }
 
 fn parse_song_item(item: &Value) -> Option<Song> {
@@ -417,7 +532,7 @@ fn parse_song_item(item: &Value) -> Option<Song> {
         })
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .map(|u| u.to_string());
+        .map(shrink_thumbnail);
     Some(Song {
         video_id,
         title,
@@ -451,6 +566,71 @@ fn collect_songs(value: &Value, out: &mut Vec<Song>) {
     }
 }
 
+/// Skor re-ranking hasil search: urutan YouTube Music tetap fondasi
+/// (posisi awal lebih tinggi), match_score menambah kecocokan
+/// judul + penalti cover/live/karaoke/remix/dsb. HANYA bila kata itu
+/// tidak ada di query, dan token artis yang disebut query memberi
+/// bonus. Penalti 0,22 setara turun ±11 posisi.
+fn search_score(query: &str, position: usize, song: &Song) -> f64 {
+    let mut score = 2.0 - position as f64 * 0.02 + match_score(query, "", 0, song);
+    let q = normalize(query);
+    let q_tokens: Vec<&str> = q.split_whitespace().collect();
+    // Penalti tambahan khusus search: kata versi di nama artis
+    // (mis. "SCORPIO REMIX") dan akustik/mix di judul, hanya bila
+    // query tidak memintanya.
+    let artist_norm = normalize(&song.artist);
+    for bad in ["cover", "live", "karaoke", "remix"] {
+        if artist_norm.split_whitespace().any(|w| w == bad) && !q_tokens.contains(&bad) {
+            score -= 0.22;
+        }
+    }
+    let title_norm = normalize(&song.title);
+    for bad in ["akustik", "acoustic", "mix"] {
+        if title_norm.split_whitespace().any(|w| w == bad) && !q_tokens.contains(&bad) {
+            score -= 0.15;
+        }
+    }
+    let artist = algo::artist_key(song);
+    if !artist.starts_with("id:") {
+        let hits = artist
+            .split_whitespace()
+            .filter(|w| q_tokens.contains(w))
+            .count();
+        if hits > 0 {
+            score += 0.15 + 0.1 * hits as f64;
+        }
+    }
+    score
+}
+
+/// Dedup versi (judul ternormalisasi + artis sama, durasi kompatibel)
+/// menyimpan versi berskor tertinggi, lalu urutkan ulang stabil
+/// menurut skor. Versi live yang durasinya jauh beda (>20 dtk)
+/// tetap tampil, hanya kena penalti peringkat.
+fn rerank_search(query: &str, songs: Vec<Song>) -> Vec<Song> {
+    let mut kept: Vec<(f64, Song)> = Vec::new();
+    for (position, song) in songs.into_iter().enumerate() {
+        let score = search_score(query, position, &song);
+        let key = algo::song_dedup_key(&song);
+        let dup = kept.iter_mut().find(|(_, other)| {
+            algo::song_dedup_key(other) == key
+                && (other.duration_seconds == 0
+                    || song.duration_seconds == 0
+                    || other.duration_seconds.abs_diff(song.duration_seconds) <= 20)
+        });
+        match dup {
+            Some(slot) => {
+                if score > slot.0 {
+                    *slot = (score, song);
+                }
+            }
+            None => kept.push((score, song)),
+        }
+    }
+    kept.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    kept.into_iter().map(|(_, song)| song).collect()
+}
+
 fn search_impl(query: &str) -> CoreResult<Vec<Song>> {
     let resp = post_innertube(
         SEARCH_URL,
@@ -459,12 +639,9 @@ fn search_impl(query: &str) -> CoreResult<Vec<Song>> {
     )?;
     let mut songs = Vec::new();
     collect_songs(&resp, &mut songs);
-    if songs.is_empty() {
-        return Err(CoreError::Parse(
-            "tidak ada lagu terbaca dari respons search".to_string(),
-        ));
-    }
-    Ok(songs)
+    // Hasil kosong = daftar kosong ("tidak ditemukan" di UI),
+    // bukan error.
+    Ok(rerank_search(query, songs))
 }
 
 
@@ -524,7 +701,7 @@ fn parse_panel_video(item: &Value) -> Option<Song> {
         })
         .and_then(|t| t.get("url"))
         .and_then(|u| u.as_str())
-        .map(|u| u.to_string());
+        .map(shrink_thumbnail);
     Some(Song {
         video_id,
         title,
@@ -640,7 +817,7 @@ fn plain_lines(text: &str) -> Vec<LyricLine> {
         .collect()
 }
 
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()
         .map(|c| match c {
@@ -681,7 +858,7 @@ fn lrclib_get(path_and_query: &str) -> CoreResult<Option<Value>> {
     Ok(Some(value))
 }
 
-fn urlencode(s: &str) -> String {
+pub(crate) fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -700,7 +877,7 @@ fn urlencode(s: &str) -> String {
 /// di luar kurung; di dalam kurung dibuang karena LRCLIB sering
 /// menyimpan versi studio dengan judul polos — skor durasi yang
 /// menjaga dari versi yang benar-benar beda.
-fn clean_lyrics_title(title: &str) -> String {
+pub(crate) fn clean_lyrics_title(title: &str) -> String {
     let mut t = title.to_string();
     // Buang segmen (...) dan [...] berisi kata kunci non-judul.
     for (open, close) in [('(', ')'), ('[', ']')] {
@@ -745,7 +922,7 @@ fn clean_lyrics_title(title: &str) -> String {
 }
 
 /// Artis pertama saja: "A, B & C feat. D" -> "A".
-fn first_artist(artist: &str) -> String {
+pub(crate) fn first_artist(artist: &str) -> String {
     let mut a = artist.trim().to_string();
     let lower = a.to_lowercase();
     for marker in [" feat.", " feat ", " ft.", " featuring "] {
@@ -858,9 +1035,12 @@ fn has_synced(v: &Value) -> bool {
         .unwrap_or(false)
 }
 
-fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> CoreResult<Option<Lyrics>> {
+/// Hasil LRCLIB + pesan error bila ada varian yang gagal jaringan/
+/// HTTP (untuk membedakan "memang tidak ada lirik" dari kegagalan
+/// sementara — yang terakhir tidak boleh masuk negative cache).
+fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> (Option<Lyrics>, Option<String>) {
     if title.trim().is_empty() {
-        return Ok(None);
+        return (None, None);
     }
     let cleaned = clean_lyrics_title(title);
     let first = first_artist(artist);
@@ -897,40 +1077,60 @@ fn lrclib_lyrics(title: &str, artist: &str, duration: u32) -> CoreResult<Option<
     ));
     queries.dedup();
     let mut picked: Option<Value> = None;
-    for q in &queries {
-        match lrclib_get(q) {
-            Ok(Some(Value::Array(arr))) => candidates.extend(arr),
-            Ok(Some(one)) => candidates.push(one),
-            Ok(None) => {}
-            Err(_) => continue, // satu varian gagal != semua gagal
+    let mut last_error: Option<String> = None;
+    // Varian query dijalankan paralel maks 2 sekaligus (latensi lagu
+    // tanpa lirik tidak lagi 4 request berurutan); berhenti sesudah
+    // batch yang menghasilkan kandidat sinkron. Urutan kandidat
+    // tetap urutan varian, bukan urutan selesai.
+    for batch in queries.chunks(2) {
+        let results: Vec<CoreResult<Option<Value>>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|q| scope.spawn(move || lrclib_get(q)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| {
+                    Err(CoreError::Network("thread LRCLIB panik".to_string()))
+                }))
+                .collect()
+        });
+        for result in results {
+            match result {
+                Ok(Some(Value::Array(arr))) => candidates.extend(arr),
+                Ok(Some(one)) => candidates.push(one),
+                Ok(None) => {}
+                // Satu varian gagal != semua gagal, tapi dicatat.
+                Err(e) => last_error = Some(e.to_string()),
+            }
         }
         picked = pick_lrclib(&candidates, title, artist, duration);
         if picked.as_ref().map(has_synced).unwrap_or(false) {
             break;
         }
     }
-    let Some(picked) = picked else { return Ok(None) };
+    let Some(picked) = picked else { return (None, last_error) };
     if let Some(synced) = picked.get("syncedLyrics").and_then(|v| v.as_str()) {
         let lines = parse_lrc(synced);
         if lines.len() >= 2 {
-            return Ok(Some(Lyrics {
+            return (Some(Lyrics {
                 lines,
                 synced: true,
                 source: "LRCLIB".to_string(),
-            }));
+            }), last_error);
         }
     }
     if let Some(plain) = picked.get("plainLyrics").and_then(|v| v.as_str()) {
         let lines = plain_lines(plain);
         if !lines.is_empty() {
-            return Ok(Some(Lyrics {
+            return (Some(Lyrics {
                 lines,
                 synced: false,
                 source: "LRCLIB".to_string(),
-            }));
+            }), last_error);
         }
     }
-    Ok(None)
+    (None, last_error)
 }
 
 fn find_lyrics_browse_id(value: &Value) -> Option<String> {
@@ -1013,50 +1213,79 @@ fn innertube_id(video_id: &str) -> Option<&str> {
     }
 }
 
+/// Negative cache lirik in-memory: lagu yang terbukti tidak punya
+/// lirik (semua sumber menjawab kosong, bukan error jaringan) tidak
+/// ditanyakan lagi selama 7 hari — dulu tiap membuka lagu tanpa
+/// lirik mengulang 4–6 request. Terbatas 256 entri.
+fn lyrics_negative_cache() -> &'static Mutex<HashMap<String, Instant>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lyrics_cache_key(video_id: &str, title: &str, artist: &str, duration_seconds: u32) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        video_id,
+        normalize(title),
+        normalize(artist),
+        duration_seconds
+    )
+}
+
 fn lyrics_impl(
     video_id: &str,
     title: &str,
     artist: &str,
     duration_seconds: u32,
 ) -> CoreResult<Lyrics> {
+    let cache_key = lyrics_cache_key(video_id, title, artist, duration_seconds);
+    if let Ok(cache) = lyrics_negative_cache().lock() {
+        if let Some(until) = cache.get(&cache_key) {
+            if *until > Instant::now() {
+                return Err(CoreError::Parse(
+                    "lirik tidak tersedia untuk lagu ini".to_string(),
+                ));
+            }
+        }
+    }
     // Sinkron dulu (LRCLIB): InnerTube anonim hanya memberi lirik polos.
     let online_id = innertube_id(video_id);
     let mut errors: Vec<String> = Vec::new();
-    match lrclib_lyrics(title, artist, duration_seconds) {
-        Ok(Some(l)) if l.synced => return Ok(l),
-        Ok(plain) => {
-            // Simpan lirik polos LRCLIB sebagai cadangan terakhir,
-            // utamakan polos resmi YouTube Music bila ada (lagu online).
-            let inner = match online_id {
-                Some(id) => innertube_lyrics(id),
-                None => Ok(None),
-            };
-            match inner {
-                Ok(Some(l)) => return Ok(l),
-                Ok(None) => {
-                    if let Some(l) = plain {
-                        return Ok(l);
-                    }
-                }
-                Err(e) => {
-                    errors.push(e.to_string());
-                    if let Some(l) = plain {
-                        return Ok(l);
-                    }
-                }
-            }
+    let (lrclib, lrclib_error) = lrclib_lyrics(title, artist, duration_seconds);
+    if let Some(l) = &lrclib {
+        if l.synced {
+            return Ok(l.clone());
         }
-        Err(e) => {
-            errors.push(e.to_string());
-            let inner = match online_id {
-                Some(id) => innertube_lyrics(id),
-                None => Ok(None),
-            };
-            match inner {
-                Ok(Some(l)) => return Ok(l),
-                Ok(None) => {}
-                Err(e2) => errors.push(e2.to_string()),
+    }
+    if let Some(e) = lrclib_error {
+        errors.push(e);
+    }
+    // Lirik polos LRCLIB disimpan sebagai cadangan terakhir;
+    // utamakan polos resmi YouTube Music bila ada (lagu online).
+    let inner = match online_id {
+        Some(id) => innertube_lyrics(id),
+        None => Ok(None),
+    };
+    match inner {
+        Ok(Some(l)) => return Ok(l),
+        Ok(None) => {}
+        Err(e) => errors.push(e.to_string()),
+    }
+    if let Some(l) = lrclib {
+        return Ok(l);
+    }
+    if errors.is_empty() {
+        // Semua sumber menjawab kosong: memang tidak ada lirik.
+        if let Ok(mut cache) = lyrics_negative_cache().lock() {
+            let now = Instant::now();
+            cache.retain(|_, until| *until > now);
+            while cache.len() >= 256 {
+                let Some(oldest) = cache.iter().min_by_key(|(_, until)| **until).map(|(k, _)| k.clone()) else {
+                    break;
+                };
+                cache.remove(&oldest);
             }
+            cache.insert(cache_key, now + Duration::from_secs(7 * 24 * 3600));
         }
     }
     Err(CoreError::Parse(format!(
@@ -1141,7 +1370,7 @@ fn pick_audio(resp: &Value, profile: &ClientProfile, quality: AudioQuality) -> O
 }
 
 fn resolve_with(p: &ClientProfile, video_id: &str, quality: AudioQuality) -> CoreResult<StreamInfo> {
-    let resp = post_innertube(
+    let resp = post_innertube_timeout(
         PLAYER_URL,
         p,
         json!({
@@ -1149,6 +1378,7 @@ fn resolve_with(p: &ClientProfile, video_id: &str, quality: AudioQuality) -> Cor
             "racyCheckOk": true,
             "contentCheckOk": true,
         }),
+        Some(Duration::from_secs(10)),
     )?;
     let status = resp
         .pointer("/playabilityStatus/status")
@@ -1172,51 +1402,140 @@ fn resolve_with(p: &ClientProfile, video_id: &str, quality: AudioQuality) -> Cor
     })
 }
 
-fn resolve_impl(
-    video_id: &str,
-    exclude_clients: &[&str],
-    quality: AudioQuality,
-) -> CoreResult<StreamInfo> {
-    // Cache per kualitas: URL hemat tidak boleh disajikan untuk mode
-    // tinggi dan sebaliknya.
-    let cache_key = format!("{}|{}", video_id, quality.cache_tag());
-    if let Ok(cache) = stream_cache().lock() {
-        if let Some(hit) = cache.get(&cache_key) {
-            // URL dari klien yang dikecualikan (terbukti 403 di player)
-            // tidak boleh disajikan lagi dari cache.
-            if hit.valid_until > Instant::now()
-                && !exclude_clients.contains(&hit.info.client_name.as_str())
-            {
-                return Ok(hit.info.clone());
-            }
-        }
+/// Peringkat preferensi klien player (lebih kecil = lebih baik):
+/// VISIONOS + IOS_PRODUCER file-penuh, ANDROID_VR/IOS hanya 1 MiB.
+fn client_rank(name: &str) -> usize {
+    match name {
+        "VISIONOS" => 0,
+        "IOS_PRODUCER" => 1,
+        "ANDROID_VR" => 2,
+        "IOS" => 3,
+        _ => 4,
     }
-    ensure_visitor()?;
+}
+
+fn resolve_clients(purpose: ResolvePurpose, exclude_clients: &[&str]) -> Vec<&'static ClientProfile> {
     // VISIONOS utama (URL file penuh, terbukti fix1), IOS_PRODUCER
     // cadangan file-penuh, lalu ANDROID_VR/IOS (hanya 1 MiB pertama,
-    // pilihan terakhir untuk lagu sangat pendek).
+    // pilihan terakhir putar untuk lagu sangat pendek). Unduhan
+    // tidak pernah mencoba dua klien terakhir itu.
+    let all: [&'static ClientProfile; 4] = [&VISIONOS, &IOS_PRODUCER, &ANDROID_VR, &IOS];
+    all.into_iter()
+        .filter(|p| purpose == ResolvePurpose::Play || client_rank(p.name) <= 1)
+        .filter(|p| !exclude_clients.contains(&p.name))
+        .collect()
+}
+
+/// Hedged resolve: klien pertama mulai duluan; bila 1,2 dtk belum
+/// ada jawaban sukses (atau klien gagal lebih cepat), klien
+/// berikutnya ikut mulai. Sukses pertama menang — latensi ekor
+/// tidak lagi timeout berurutan 4 klien. Thread yang kalah dibiarkan
+/// selesai sendiri (timeout per klien 10 dtk, hasilnya dibuang).
+fn hedged_resolve(
+    clients: Vec<&'static ClientProfile>,
+    video_id: &str,
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    use std::sync::mpsc;
+    if clients.is_empty() {
+        return Err(CoreError::Blocked(
+            "semua klien player dikecualikan".to_string(),
+        ));
+    }
+    let (tx, rx) = mpsc::channel::<CoreResult<StreamInfo>>();
+    let mut started = 0usize;
+    let mut finished = 0usize;
     let mut errors: Vec<String> = Vec::new();
-    let mut info: Option<StreamInfo> = None;
-    for profile in [&VISIONOS, &IOS_PRODUCER, &ANDROID_VR, &IOS] {
-        if exclude_clients.contains(&profile.name) {
-            continue;
-        }
-        match resolve_with(profile, video_id, quality) {
-            Ok(found) => {
-                info = Some(found);
-                break;
+    let start_next = |started: &mut usize| {
+        let profile = clients[*started];
+        *started += 1;
+        let tx = tx.clone();
+        let id = video_id.to_string();
+        std::thread::spawn(move || {
+            let _ = tx.send(resolve_with(profile, &id, quality));
+        });
+    };
+    start_next(&mut started);
+    loop {
+        let wait = if started < clients.len() {
+            Duration::from_millis(1200)
+        } else {
+            Duration::from_secs(11)
+        };
+        match rx.recv_timeout(wait) {
+            Ok(Ok(info)) => return Ok(info),
+            Ok(Err(e)) => {
+                finished += 1;
+                errors.push(e.to_string());
+                if finished >= clients.len() {
+                    break;
+                }
+                if started < clients.len() {
+                    start_next(&mut started);
+                }
             }
-            Err(e) => errors.push(e.to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if started < clients.len() {
+                    start_next(&mut started);
+                } else if finished >= clients.len() {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let info = info.ok_or_else(|| {
-        CoreError::Blocked(format!("semua klien gagal: {}", errors.join("; ")))
-    })?;
+    Err(CoreError::Blocked(format!(
+        "semua klien gagal: {}",
+        errors.join("; ")
+    )))
+}
+
+/// Kunci singleflight per videoId+kualitas+tujuan: request resolve
+/// bersamaan untuk lagu yang sama (player + prefetch + unduhan)
+/// berbagi satu pekerjaan, bukan menembak InnerTube dobel.
+fn flight_locks() -> &'static Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_stream(
+    cache_key: &str,
+    exclude_clients: &[&str],
+    purpose: ResolvePurpose,
+) -> Option<StreamInfo> {
+    let cache = stream_cache().lock().ok()?;
+    let hit = cache.get(cache_key)?;
+    // URL dari klien yang dikecualikan (terbukti 403 di player) atau
+    // klien 1 MiB untuk unduhan tidak boleh disajikan dari cache.
+    if hit.valid_until > Instant::now()
+        && !exclude_clients.contains(&hit.info.client_name.as_str())
+        && (purpose == ResolvePurpose::Play || client_rank(&hit.info.client_name) <= 1)
+    {
+        Some(hit.info.clone())
+    } else {
+        None
+    }
+}
+
+/// Simpan ke cache tanpa poisoning: entri sehat yang masih berlaku
+/// tidak ditimpa hasil resolve berklien lebih buruk (mis. resolve
+/// dengan exclude menimpa URL VISIONOS sehat dengan cadangan).
+/// Cache dibatasi 128 entri (kedaluwarsa dibuang dulu, lalu yang
+/// paling dekat kedaluwarsa).
+fn store_stream(cache_key: String, info: &StreamInfo, exclude_clients: &[&str]) {
     let ttl = info
         .expires_in_seconds
         .map(|e| (e - 300).max(60) as u64)
         .unwrap_or(3600);
     if let Ok(mut cache) = stream_cache().lock() {
+        if let Some(existing) = cache.get(&cache_key) {
+            let keep_existing = existing.valid_until > Instant::now()
+                && !exclude_clients.contains(&existing.info.client_name.as_str())
+                && client_rank(&existing.info.client_name) <= client_rank(&info.client_name);
+            if keep_existing {
+                return;
+            }
+        }
         cache.insert(
             cache_key,
             CachedStream {
@@ -1224,10 +1543,66 @@ fn resolve_impl(
                 valid_until: Instant::now() + Duration::from_secs(ttl),
             },
         );
+        let now = Instant::now();
+        cache.retain(|_, v| v.valid_until > now);
+        while cache.len() > 128 {
+            let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, v)| v.valid_until)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            cache.remove(&oldest);
+        }
     }
-    Ok(info)
 }
 
+fn resolve_impl(
+    video_id: &str,
+    exclude_clients: &[&str],
+    quality: AudioQuality,
+) -> CoreResult<StreamInfo> {
+    resolve_purpose_impl(video_id, exclude_clients, quality, ResolvePurpose::Play)
+}
+
+fn resolve_purpose_impl(
+    video_id: &str,
+    exclude_clients: &[&str],
+    quality: AudioQuality,
+    purpose: ResolvePurpose,
+) -> CoreResult<StreamInfo> {
+    // Cache per kualitas + tujuan: URL hemat tidak boleh disajikan
+    // untuk mode tinggi, URL klien 1 MiB tidak untuk unduhan.
+    let cache_key = format!("{}|{}|{}", video_id, quality.cache_tag(), purpose.cache_tag());
+    if let Some(hit) = cached_stream(&cache_key, exclude_clients, purpose) {
+        return Ok(hit);
+    }
+    // Singleflight: satu resolve per lagu+kualitas+tujuan pada satu
+    // waktu; penunggu memeriksa cache lagi sesudah gilirannya.
+    let flight = {
+        let mut locks = flight_locks()
+            .lock()
+            .map_err(|_| CoreError::Network("kunci singleflight rusak".to_string()))?;
+        if locks.len() > 256 {
+            locks.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
+        }
+        locks
+            .entry(cache_key.clone())
+            .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+            .clone()
+    };
+    let _guard = flight
+        .lock()
+        .map_err(|_| CoreError::Network("kunci singleflight rusak".to_string()))?;
+    if let Some(hit) = cached_stream(&cache_key, exclude_clients, purpose) {
+        return Ok(hit);
+    }
+    ensure_visitor()?;
+    let info = hedged_resolve(resolve_clients(purpose, exclude_clients), video_id, quality)?;
+    store_stream(cache_key, &info, exclude_clients);
+    Ok(info)
+}
 
 // ---------------------------------------------------------------------------
 // Impor playlist publik (0.7.0): Spotify (halaman embed, tanpa API key)
@@ -1754,6 +2129,97 @@ pub fn match_imported_track(
     pick_match(title.trim(), artist.trim(), duration_seconds, &candidates)
 }
 
+/// Resolve dengan tujuan eksplisit: Download hanya mencoba klien
+/// file-penuh (VISIONOS, IOS_PRODUCER) — ANDROID_VR/IOS yang hanya
+/// melayani 1 MiB pertama tidak pernah dicoba untuk unduhan.
+/// excluded_clients_csv seperti resolve_stream_excluding_many_quality.
+/// Blocking — thread IO.
+#[uniffi::export]
+pub fn resolve_stream_purpose(
+    video_id: String,
+    excluded_clients_csv: String,
+    quality: AudioQuality,
+    purpose: ResolvePurpose,
+) -> CoreResult<StreamInfo> {
+    let excluded: Vec<&str> = excluded_clients_csv
+        .split(',')
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    resolve_purpose_impl(video_id.trim(), &excluded, quality, purpose)
+}
+
+/// Kurasi kandidat radio/antrean: dedup videoId + judul
+/// ternormalisasi/artis, buang exclude/hidden (id + artis), filter
+/// durasi 60–600 dtk (0 = tidak diketahui, lolos), maks 2 lagu per
+/// artis per jendela 10 dan spacing artis sama >= 3 bila
+/// memungkinkan (dilonggarkan bertingkat supaya daftar tetap terisi).
+#[uniffi::export]
+pub fn curate_songs(
+    candidates: Vec<Song>,
+    exclude_ids: Vec<String>,
+    hidden_ids: Vec<String>,
+    hidden_artists: Vec<String>,
+    limit: u32,
+) -> Vec<Song> {
+    algo::curate_songs_impl(candidates, &exclude_ids, &hidden_ids, &hidden_artists, limit)
+}
+
+/// Shuffle bag: permutasi semua lagu selain current_id,
+/// deterministik per seed (seed sama = urutan sama), artis sama
+/// dihindari beruntun sebisa mungkin.
+#[uniffi::export]
+pub fn shuffle_bag(songs: Vec<Song>, current_id: String, seed: u64) -> Vec<Song> {
+    algo::shuffle_bag_impl(songs, current_id.trim(), seed)
+}
+
+/// Bobot seed Mix Harian: 1 + liked 6 + min(play_count, 20) x 0,8
+/// dengan komponen play_count meluruh half-life 30 hari menurut
+/// age_days (hari sejak terakhir diputar).
+#[uniffi::export]
+pub fn mix_seed_weight(liked: bool, play_count: u32, age_days: f64) -> f64 {
+    algo::mix_seed_weight_impl(liked, play_count, age_days)
+}
+
+/// Campur grup Mix Harian round-robin berbobot (weight menentukan
+/// urutan/prioritas grup): dedup, batas artis + spacing seperti
+/// curate_songs, hidden dibuang, lagu yesterday_ids dikecualikan
+/// kecuali hasil < limit/2 lalu boleh masuk belakangan.
+#[uniffi::export]
+pub fn daily_mix_blend(
+    groups: Vec<MixGroup>,
+    yesterday_ids: Vec<String>,
+    hidden_ids: Vec<String>,
+    hidden_artists: Vec<String>,
+    limit: u32,
+) -> Vec<MixPick> {
+    algo::daily_mix_blend_impl(groups, &yesterday_ids, &hidden_ids, &hidden_artists, limit)
+}
+
+/// Rencana chunk terjemahan: dedup baris unik, chunk <= 480 char
+/// dan <= 24 baris unik, indices = semua indeks kemunculan baris
+/// chunk itu (dikelompokkan per baris unik, urutan baris di text).
+#[uniffi::export]
+pub fn plan_translation_chunks(lines: Vec<String>) -> Vec<TranslationChunk> {
+    algo::plan_translation_chunks_impl(&lines)
+}
+
+/// Terjemahkan satu chunk (baris digabung "\n") ke target_lang:
+/// MyMemory dulu, Google gtx cadangan, timeout ketat per penyedia.
+/// Jumlah baris hasil wajib sejajar; bila tidak, error supaya
+/// pemanggil fallback per baris. Blocking — thread IO.
+#[uniffi::export]
+pub fn translate_chunk(text: String, target_lang: String) -> CoreResult<String> {
+    translate::translate_chunk_impl(&text, &target_lang)
+}
+
+/// Romanisasi satu baris lirik (Hangul/Kana/Kiril/Arab). String
+/// kosong bila baris tidak mengandung aksara yang didukung.
+#[uniffi::export]
+pub fn romanize_line(text: String) -> String {
+    romanize::romanize_line_impl(&text)
+}
+
 /// Buang URL stream ter-cache untuk videoId (mis. sesudah player kena 403,
 /// supaya URL buruk tidak dipakai ulang).
 #[uniffi::export]
@@ -2043,6 +2509,94 @@ mod tests {
         let feat = vec![mk("x", "Sesi Potret", "eńau, Ari Lesmana", 252)];
         assert!(pick_match("Sesi Potret (feat. Ari Lesmana)", "eńau, Ari Lesmana", 252, &feat).is_some());
     }
+    #[test]
+    fn thumbnail_dikecilkan_bila_bisa() {
+        assert_eq!(
+            shrink_thumbnail("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj"),
+            "https://lh3.googleusercontent.com/abc=w226-h226-l90-rj"
+        );
+        assert_eq!(
+            shrink_thumbnail("https://lh3.googleusercontent.com/abc=w1200-h630-p"),
+            "https://lh3.googleusercontent.com/abc=w226-h119-p"
+        );
+        assert_eq!(
+            shrink_thumbnail("https://yt3.ggpht.com/abc=s176-c-k"),
+            "https://yt3.ggpht.com/abc=s176-c-k"
+        );
+        assert_eq!(
+            shrink_thumbnail("https://yt3.ggpht.com/abc=s544-c-k"),
+            "https://yt3.ggpht.com/abc=s226-c-k"
+        );
+        // Tanpa pola resize: apa adanya.
+        assert_eq!(
+            shrink_thumbnail("https://i.ytimg.com/vi/abc/hqdefault.jpg"),
+            "https://i.ytimg.com/vi/abc/hqdefault.jpg"
+        );
+        assert_eq!(shrink_thumbnail("https://img/big"), "https://img/big");
+    }
+
+    #[test]
+    fn search_dedup_versi_dan_reranking() {
+        let mk = |id: &str, title: &str, artist: &str, dur: u32| Song {
+            video_id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            album: None,
+            duration_seconds: dur,
+            thumbnail_url: None,
+        };
+        let hasil = rerank_search("teh hijau tulus", vec![
+            mk("cover", "Teh Hijau (Cover)", "Kanal Cover", 224),
+            mk("album", "Teh Hijau", "Tulus", 224),
+            mk("single", "Teh Hijau", "Tulus - Topic", 225),
+            mk("karaoke", "Teh Hijau Karaoke", "Karaoke Indo", 224),
+            mk("live", "Teh Hijau (Live)", "Tulus", 300),
+            mk("lain", "Monokrom", "Tulus", 210),
+        ]);
+        let ids: Vec<&str> = hasil.iter().map(|s| s.video_id.as_str()).collect();
+        // Asli di atas, versi album/single terdedup jadi satu,
+        // cover/karaoke kena penalti turun.
+        assert!(ids[0] == "album" || ids[0] == "single", "hasil: {ids:?}");
+        assert_eq!(ids.iter().filter(|id| **id == "album" || **id == "single").count(), 1);
+        assert!(ids.iter().position(|id| *id == "cover").unwrap() > 0);
+        assert!(ids.iter().position(|id| *id == "karaoke").unwrap() > 0);
+        // Query memang mencari cover: tidak ada penalti cover.
+        let hasil_cover = rerank_search("teh hijau cover", vec![
+            mk("cover", "Teh Hijau (Cover)", "Kanal Cover", 224),
+            mk("asli", "Teh Hijau", "Tulus", 224),
+        ]);
+        assert_eq!(hasil_cover[0].video_id, "cover");
+        // Hasil kosong tetap kosong.
+        assert!(rerank_search("apa pun", vec![]).is_empty());
+    }
+
+    #[test]
+    fn serde_record_baru_camel_case() {
+        let group = MixGroup {
+            songs: vec![],
+            reason_key: "liked".into(),
+            reason_artist: "Tulus".into(),
+            weight: 7.0,
+        };
+        let v = serde_json::to_value(&group).unwrap();
+        assert_eq!(v["reasonKey"], json!("liked"));
+        assert_eq!(v["reasonArtist"], json!("Tulus"));
+        let chunk: TranslationChunk =
+            serde_json::from_value(json!({"indices": [0, 3], "text": "satu"})).unwrap();
+        assert_eq!(chunk.indices, vec![0, 3]);
+        assert_eq!(
+            serde_json::to_value(ResolvePurpose::Download).unwrap(),
+            json!("download")
+        );
+        // Klien unduhan tidak pernah ANDROID_VR/IOS.
+        let download: Vec<&str> = resolve_clients(ResolvePurpose::Download, &[])
+            .iter().map(|p| p.name).collect();
+        assert_eq!(download, vec!["VISIONOS", "IOS_PRODUCER"]);
+        let play: Vec<&str> = resolve_clients(ResolvePurpose::Play, &["VISIONOS"])
+            .iter().map(|p| p.name).collect();
+        assert_eq!(play, vec!["IOS_PRODUCER", "ANDROID_VR", "IOS"]);
+    }
+
     #[test]
     fn serde_camel_case_untuk_desktop() {
         let song = Song {

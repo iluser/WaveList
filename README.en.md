@@ -6,6 +6,13 @@
 
 [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
 
+<p align="center">
+  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android"></a>
+  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Download_for_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows/Linux"></a>
+</p>
+
+**Which file?** Android: `arm64` for most phones, `armeabi-v7a` only for old 32-bit phones. Windows: the `.exe` file. Linux: `.deb` is lightest (Debian/Ubuntu), AppImage for other distros.
+
 A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
 A desktop companion for Linux and Windows lives in `desktop/` (see
 *Desktop (Linux & Windows)* below).

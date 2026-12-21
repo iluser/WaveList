@@ -1,10 +1,16 @@
 #!/usr/bin/env node
-// Cek kamus i18n desktop (src/i18n.ts): set kunci id/en/zh wajib sama,
-// placeholder {nama} tiap kunci wajib sama antar bahasa, dan setiap
-// kunci literal t("...") di src/main.ts wajib ada di kamus.
-// Kunci kamus yang tidak muncul sebagai literal di main.ts dilaporkan
-// sebagai peringatan (mungkin dipakai lewat variabel, mis. label nav).
-// Pakai: node scripts/check-i18n.mjs  (exit 1 bila ada yang tidak cocok)
+// Cek kamus i18n desktop (src/i18n.ts) + audit bahasa penuh (0.3.0):
+// 1) set kunci id/en/zh sama, placeholder {nama} sama antar bahasa;
+// 2) setiap kunci literal t("...") di main.ts ada di kamus;
+// 3) kunci lewat variabel (ERROR_KEYS, noteKey, label nav/daftar/
+//    kualitas, StoredError, catatan updater) ada di kamus;
+// 4) kemurnian kamus: nilai EN tanpa kata Indonesia, nilai ZH
+//    beraksara Han (kecuali daftar putih), nilai ID = kuncinya;
+// 5) audit hardcoded: string UI Indonesia di main.ts di luar
+//    t()/kunci kamus ditolak; atribut teks index.html wajib netral
+//    (label sebenarnya dipasang dari main.ts per bahasa aktif).
+// Nama lagu/artis/playlist pengguna tidak diterjemahkan dan tidak
+// diaudit. Pakai: node scripts/check-i18n.mjs (exit 1 bila gagal)
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +18,7 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const i18nSrc = readFileSync(join(root, "src/i18n.ts"), "utf8");
 const mainSrc = readFileSync(join(root, "src/main.ts"), "utf8");
+const indexHtml = readFileSync(join(root, "index.html"), "utf8");
 
 // Entri kamus ditulis satu per baris sebagai JSON: "kunci": "nilai",
 function parseDict(name) {
@@ -66,14 +73,99 @@ for (const key of usedKeys) {
 }
 console.log(`t("...") literal di main.ts: ${usedKeys.size} kunci unik`);
 
-// 4) Peringatan: kunci kamus yang tidak muncul sebagai literal di main.ts
-//    (bisa sah bila dirujuk lewat variabel; tetap dilaporkan supaya jujur).
-// Literal persis "..." di sumber (termasuk di dalam ternary/template).
+// 4) Kunci yang dirujuk lewat variabel wajib ada di kamus:
+// nilai ERROR_KEYS, penugasan noteKey, label NAV/LIST_LABEL/
+// QUALITY_*, StoredError {key: "..."}, catatan updater {key: "..."}.
+const varKeys = new Set();
+for (const m of mainSrc.matchAll(/\bnoteKey\s*=\s*("(?:[^"\\]|\\.)*")/g)) varKeys.add(JSON.parse(m[1]));
+for (const m of mainSrc.matchAll(/\{\s*key:\s*("(?:[^"\\]|\\.)*")/g)) varKeys.add(JSON.parse(m[1]));
+for (const m of mainSrc.matchAll(/\blabel:\s*("(?:[^"\\]|\\.)*")/g)) varKeys.add(JSON.parse(m[1]));
+const errorBlock = mainSrc.match(/const ERROR_KEYS[^=]*=\s*\{([\s\S]*?)\n\};/);
+if (!errorBlock) fail("ERROR_KEYS tidak ditemukan di main.ts");
+else {
+  for (const m of errorBlock[1].matchAll(/:\s*("(?:[^"\\]|\\.)*")/g)) varKeys.add(JSON.parse(m[1]));
+}
+for (const name of ["LIST_LABEL", "QUALITY_LABEL", "QUALITY_DESC"]) {
+  const block = mainSrc.match(new RegExp(`const ${name}[^=]*=\\s*\\{([\\s\\S]*?)\\n\\};`));
+  if (!block) { fail(`${name} tidak ditemukan di main.ts`); continue; }
+  for (const m of block[1].matchAll(/:\s*("(?:[^"\\]|\\.)*")/g)) varKeys.add(JSON.parse(m[1]));
+}
+for (const key of varKeys) {
+  if (!allKeys.has(key)) fail(`kunci variabel ${JSON.stringify(key)} tidak ada di kamus`);
+}
+console.log(`kunci lewat variabel: ${varKeys.size} kunci unik`);
+
+// 5) Kemurnian bahasa kamus. "Bos" adalah sapaan/nama, bukan kata
+// Indonesia yang bocor; sisanya kata fungsi/kata UI Indonesia
+// tidak boleh muncul di nilai EN.
+const ID_WORDS = /\b(yang|untuk|lagu|tidak|dari|dengan|putar|unduh|riwayat|pengaturan|kamu|gagal|coba|sudah|belum|atau|akan|bisa|juga|ini|itu|pada|dalam|tanpa|semua|lagi|dulu|nanti|sekarang|baru|lama|besar|kecil)\b/i;
+for (const [key, value] of dicts.en) {
+  if (ID_WORDS.test(value)) fail(`nilai EN masih Indonesia: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+  if (/[\u4e00-\u9fff]/.test(value)) fail(`nilai EN mengandung Han: ${JSON.stringify(key)}`);
+}
+// Nilai ZH wajib beraksara Han, kecuali format angka/nama.
+const ZH_ALLOW = new Set(["Jam {hour}.00"]);
+for (const [key, value] of dicts.zh) {
+  if (!ZH_ALLOW.has(key) && !/[\u4e00-\u9fff]/.test(value)) {
+    fail(`nilai ZH tanpa aksara Han: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+  }
+}
+// Nilai ID adalah kuncinya sendiri (konvensi kamus ini).
+for (const [key, value] of dicts.id) {
+  if (value !== key) fail(`nilai ID != kunci: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+}
+
+// 6) Audit hardcoded main.ts: string berkutip berisi kata UI
+// Indonesia yang BUKAN kunci kamus dan bukan konteks sah ditolak.
+// Konteks sah: kunci kamus (dirujuk variabel), query pencarian
+// cold start (kata kunci, bukan UI), nama tersimpan Lagu Disukai,
+// komentar (baris diawali //), serta string teknis tanpa spasi
+// yang tidak lolos pola kata di bawah.
+const HARDCODED_ALLOW = new Set([
+  "lagu populer Indonesia", // query pencarian cold start
+  "popular songs",
+  "热门歌曲",
+]);
+const uiWords = /\b(lagu|putar|unduh|riwayat|pengaturan|gagal|berhasil|sudah|belum|tidak|kamu|bos|playlist baru|terjemahan|lirik|antrean|beranda|statistik|cadangan|pembaruan|sembunyikan|tampilkan|romanisasi|menunggu|kembali|tutup|batal|simpan|hapus|tambah|cari|dengar|suara|kualitas)\b/i;
+let hardcoded = 0;
+for (const [lineno, line] of mainSrc.split("\n").entries()) {
+  const code = line.replace(/\/\/.*$/, "");
+  for (const m of code.matchAll(/("(?:[^"\\]|\\.)*")/g)) {
+    let value;
+    try { value = JSON.parse(m[1]); } catch { continue; }
+    if (!value.includes(" ") || !uiWords.test(value)) continue;
+    if (allKeys.has(value) || HARDCODED_ALLOW.has(value)) continue;
+    // Atribut HTML/CSS di dalam template (class=, data-, style=)
+    // dan path/URL bukan teks UI.
+    if (/^(https?:|\/|#|\.|data-|aria-)/.test(value)) continue;
+    if (/class=|style=|data-action=/.test(value)) continue;
+    hardcoded += 1;
+    fail(`hardcoded main.ts:${lineno + 1}: ${JSON.stringify(value)}`);
+  }
+}
+console.log(`audit hardcoded main.ts: ${hardcoded} temuan`);
+
+// 7) index.html: atribut teks (aria-label/title/alt) dan teks
+// terlihat wajib netral bahasa (nama produk saja); label asli
+// dipasang main.ts mengikuti bahasa aktif.
+for (const m of indexHtml.matchAll(/(?:aria-label|title|alt)="([^"]*)"/g)) {
+  if (m[1] && !["WaveList", "Desktop"].includes(m[1])) {
+    fail(`index.html atribut teks tidak netral: ${JSON.stringify(m[1])}`);
+  }
+}
+for (const m of indexHtml.matchAll(/>([^<]+)</g)) {
+  const text = m[1].trim();
+  if (text && !["WaveList", "Desktop"].includes(text)) {
+    fail(`index.html teks terlihat tidak netral: ${JSON.stringify(text)}`);
+  }
+}
+
+// 8) Peringatan: kunci kamus yang tidak dirujuk di mana pun.
 const unused = [...allKeys].filter(
-  (k) => !usedKeys.has(k) && !mainSrc.includes(JSON.stringify(k)),
+  (k) => !usedKeys.has(k) && !varKeys.has(k) && !mainSrc.includes(JSON.stringify(k)),
 );
 if (unused.length > 0) {
-  console.warn(`PERINGATAN: ${unused.length} kunci kamus tidak muncul sebagai literal di main.ts:`);
+  console.warn(`PERINGATAN: ${unused.length} kunci kamus tidak dirujuk di main.ts:`);
   for (const k of unused) console.warn(`  - ${JSON.stringify(k)}`);
 }
 
@@ -81,4 +173,4 @@ if (failed) {
   console.error("check-i18n: TIDAK COCOK");
   process.exit(1);
 }
-console.log("check-i18n: OK — kunci id/en/zh sama, placeholder sama, semua t() literal terdaftar.");
+console.log("check-i18n: OK — kunci id/en/zh sama, placeholder sama, t()/variabel terdaftar, kamus murni, tanpa hardcoded UI.");

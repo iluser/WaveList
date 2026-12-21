@@ -174,12 +174,12 @@ object DownloadEngine {
         if (added > 0) {
             persistQueue()
             emit(
-                if (added == 1) "Mengunduh 1 lagu…"
-                else "Mengunduh $added lagu (antre satu per satu)…"
+                if (added == 1) t("Mengunduh 1 lagu…")
+                else tf("Mengunduh %d lagu (antre satu per satu)…", added)
             )
             startService(context)
         } else if (songs.any { !it.isLocal }) {
-            emit("Semua lagu ini sudah terunduh")
+            emit(t("Semua lagu ini sudah terunduh"))
         }
         return added
     }
@@ -203,7 +203,7 @@ object DownloadEngine {
         items.removeAll { it.song.videoId == song.videoId }
         states.remove(song.videoId)
         persistQueue()
-        emit("Unduhan \"${song.title}\" dibatalkan")
+        emit(tf("Unduhan %s dibatalkan", song.title))
     }
 
     fun cancelAll() {
@@ -226,7 +226,7 @@ object DownloadEngine {
         lyricsSavedIds = lyricsSavedIds - song.videoId
         states.remove(song.videoId)
         persistRecords()
-        emit("Unduhan \"${song.title}\" dihapus")
+        emit(tf("Unduhan %s dihapus", song.title))
     }
 
     fun deleteAllDownloads(keepVideoId: String?) {
@@ -242,8 +242,8 @@ object DownloadEngine {
         persistRecords()
         emit(
             if (keepVideoId != null && toDelete.isNotEmpty())
-                "Unduhan dihapus (lagu yang sedang diputar dipertahankan)"
-            else "Semua unduhan dihapus"
+                t("Unduhan dihapus (lagu yang sedang diputar dipertahankan)")
+            else t("Semua unduhan dihapus")
         )
     }
 
@@ -325,12 +325,12 @@ object DownloadEngine {
                     items.removeAll { it.song.videoId == song.videoId }
                     states.remove(song.videoId)
                     persistQueue()
-                    emit("\"${song.title}\" terunduh (${fmtBytes(record.sizeBytes)})")
+                    emit(tf("%s terunduh (%s)", song.title, fmtBytes(record.sizeBytes)))
                 } catch (e: DownloadCancelledException) {
                     items.removeAll { it.song.videoId == song.videoId }
                     states.remove(song.videoId)
                     persistQueue()
-                    emit("Unduhan \"${song.title}\" dibatalkan — bagian yang sudah terunduh disimpan, ketuk unduh untuk melanjutkan")
+                    emit(tf("Unduhan %s dibatalkan — bagian yang sudah terunduh disimpan, ketuk unduh untuk melanjutkan", song.title))
                 } catch (e: Exception) {
                     // Gagal WAJIB tetap tampil + alasan + bisa coba lagi.
                     val reason = friendlyDownloadError(e)
@@ -341,7 +341,7 @@ object DownloadEngine {
                         store?.partialPercent(song),
                     )
                     persistQueue()
-                    emit("Unduhan \"${song.title}\" gagal: $reason")
+                    emit(tf("Unduhan %s gagal: %s", song.title, reason))
                 } finally {
                     if (cancelCurrentId == song.videoId) cancelCurrentId = null
                     currentSong = null
@@ -399,6 +399,7 @@ class DownloadService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        syncUiLanguage(this)
         DownloadEngine.init(this)
         ensureChannel()
     }
@@ -471,10 +472,10 @@ class DownloadService : Service() {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "Unduhan WaveList",
+                    t("Unduhan WaveList"),
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Progres unduhan lagu offline"
+                    description = t("Progres unduhan lagu offline")
                     setShowBadge(false)
                 }
             )
@@ -485,7 +486,9 @@ class DownloadService : Service() {
         val song = DownloadEngine.currentSong
         val progress = DownloadEngine.currentProgress
         val queued = DownloadEngine.items.count { it.failedMessage == null }
-        val title = if (song != null) "Mengunduh \"${song.title}\"" else "Unduhan WaveList"
+        syncUiLanguage(this)
+        val title = if (song != null) tf("Mengunduh %s", song.title)
+            else t("Unduhan WaveList")
         val text = buildString {
             val pct = progress?.percent
             if (pct != null) append("$pct%")
@@ -503,9 +506,9 @@ class DownloadService : Service() {
             }
             if (queued > 1) {
                 if (isNotEmpty()) append(" · ")
-                append("$queued lagu dalam antrean")
+                append(tf("%d lagu dalam antrean", queued))
             }
-            if (isEmpty()) append("Menyiapkan unduhan…")
+            if (isEmpty()) append(t("Menyiapkan unduhan…"))
         }
         val openIntent = PendingIntent.getActivity(
             this, 0,

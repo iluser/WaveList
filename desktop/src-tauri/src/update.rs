@@ -15,10 +15,20 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::util::http;
+use crate::util::{err_code, err_code_detail};
 
-const RELEASES_URL: &str =
-    "https://api.github.com/repos/iluser/WaveList/releases?per_page=20";
+const RELEASES_URL: &str = "https://api.github.com/repos/iluser/WaveList/releases?per_page=20";
+
+/// Client khusus GitHub/installer: timeout total 30 menit, bukan
+/// 60 dtk client stream (installer besar di jaringan lambat tidak
+/// boleh putus di tengah hanya karena total waktu).
+fn http_update() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30 * 60))
+        .build()
+        .unwrap_or_else(|_| reqwest::blocking::Client::new())
+}
 
 pub fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -54,17 +64,17 @@ fn asset_suffix() -> &'static str {
 }
 
 fn fetch_releases() -> Result<Vec<Value>, String> {
-    let resp = http()
+    let resp = http_update()
         .get(RELEASES_URL)
         .header("User-Agent", format!("WaveList-Desktop/{}", app_version()))
         .header("Accept", "application/vnd.github+json")
         .send()
-        .map_err(|e| format!("cek pembaruan: {e}"))?;
+        .map_err(|_| err_code("network"))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("GitHub balas HTTP {status} saat cek pembaruan"));
+        return Err(err_code_detail("github_http", &status.as_u16().to_string()));
     }
-    let value: Value = resp.json().map_err(|e| format!("respons GitHub: {e}"))?;
+    let value: Value = resp.json().map_err(|_| err_code("github_response"))?;
     Ok(value.as_array().cloned().unwrap_or_default())
 }
 
@@ -81,7 +91,9 @@ pub fn check_update() -> Result<Option<Value>, String> {
         let Some(tag) = release.get("tag_name").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some(version) = parse_desktop_tag(tag) else { continue };
+        let Some(version) = parse_desktop_tag(tag) else {
+            continue;
+        };
         if version <= current {
             continue;
         }
@@ -149,54 +161,73 @@ pub fn download_update(
     let host_ok = asset_url.starts_with("https://github.com/iluser/WaveList/")
         || asset_url.starts_with("https://objects.githubusercontent.com/");
     if !host_ok {
-        return Err("URL pembaruan bukan dari repo resmi WaveList".to_string());
+        return Err(err_code("update_url_not_allowed"));
     }
     let file_name = Path::new(asset_name)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
-        .ok_or_else(|| "nama asset tidak valid".to_string())?;
-    fs::create_dir_all(downloads_dir)
-        .map_err(|e| format!("buat folder Downloads: {e}"))?;
+        .filter(|n| {
+            // Pola asset rilis desktop resmi saja.
+            let lower = n.to_ascii_lowercase();
+            lower.starts_with("wavelist-desktop-")
+                && (lower.ends_with(".exe") || lower.ends_with(".appimage"))
+        })
+        .ok_or_else(|| err_code("update_asset_invalid"))?;
+    fs::create_dir_all(downloads_dir).map_err(|_| err_code("file_write"))?;
     let dest: PathBuf = downloads_dir.join(&file_name);
     let part: PathBuf = downloads_dir.join(format!("{file_name}.part"));
 
-    let (digest, expected_size) = lookup_asset(asset_url).unwrap_or((None, None));
+    // Digest WAJIB (0.3.0): lookup gagal / asset tanpa digest =
+    // unduhan ditolak, bukan lanjut tanpa verifikasi.
+    let (digest, expected_size) = match lookup_asset(asset_url) {
+        Some((Some(digest), size)) if digest.starts_with("sha256:") => (digest, size),
+        _ => return Err(err_code("update_digest_missing")),
+    };
 
-    let mut resp = http()
+    let mut resp = http_update()
         .get(asset_url)
         .header("User-Agent", format!("WaveList-Desktop/{}", app_version()))
         .send()
-        .map_err(|e| format!("unduh pembaruan: {e}"))?;
+        .map_err(|_| err_code("update_download"))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("unduh pembaruan: HTTP {status}"));
+        return Err(err_code_detail("update_http", &status.as_u16().to_string()));
     }
-    let mut file = File::create(&part).map_err(|e| format!("tulis installer: {e}"))?;
+    let mut file = File::create(&part).map_err(|_| err_code("file_write"))?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
     let mut buf = [0u8; 128 * 1024];
     loop {
-        let n = resp.read(&mut buf).map_err(|e| format!("unduh pembaruan: {e}"))?;
+        let n = resp
+            .read(&mut buf)
+            .map_err(|_| err_code("update_download"))?;
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).map_err(|e| format!("tulis installer: {e}"))?;
+        // Batas byte: tidak boleh melewati ukuran asset resmi
+        // (atau 500 MB bila ukuran tidak diketahui).
+        let cap = expected_size.unwrap_or(500 * 1024 * 1024);
+        if written + n as u64 > cap {
+            drop(file);
+            let _ = fs::remove_file(&part);
+            return Err(err_code("update_size_mismatch"));
+        }
+        file.write_all(&buf[..n])
+            .map_err(|_| err_code("file_write"))?;
         hasher.update(&buf[..n]);
         written += n as u64;
     }
-    file.sync_all().ok();
+    file.sync_all().map_err(|_| err_code("file_write"))?;
     drop(file);
 
     if let Some(size) = expected_size {
         if written != size {
             let _ = fs::remove_file(&part);
-            return Err(format!(
-                "ukuran installer tidak cocok ({written} dari {size} byte) — unduhan dibuang"
-            ));
+            return Err(err_code("update_size_mismatch"));
         }
     }
-    if let Some(digest) = digest {
+    {
         if let Some(want) = digest.strip_prefix("sha256:") {
             let got: String = hasher
                 .finalize()
@@ -205,14 +236,12 @@ pub fn download_update(
                 .collect();
             if !got.eq_ignore_ascii_case(want.trim()) {
                 let _ = fs::remove_file(&part);
-                return Err(
-                    "SHA-256 installer tidak cocok dengan digest GitHub — unduhan dibuang"
-                        .to_string(),
-                );
+                return Err(err_code("update_digest_mismatch"));
             }
         }
     }
-    fs::rename(&part, &dest).map_err(|e| format!("finalisasi installer: {e}"))?;
+    fs::rename(&part, &dest).map_err(|_| err_code("file_rename"))?;
+    crate::util::sync_parent_dir(&dest);
     // AppImage harus executable sebelum dibuka.
     #[cfg(unix)]
     {
@@ -224,9 +253,72 @@ pub fn download_update(
     Ok(dest.to_string_lossy().into_owned())
 }
 
-/// Buka file dengan aplikasi bawaan OS (installer NSIS / AppImage /
-/// file manager). Tidak menunggu prosesnya selesai.
+/// Ekstensi installer yang boleh dibuka lewat command (allowlist
+/// 0.3.0). Path arbitrer (dokumen, skrip, executable lain) ditolak:
+/// satu celah XSS di frontend tidak boleh jadi "jalankan apa saja".
+const OPENABLE_EXTENSIONS: [&str; 6] = ["exe", "msi", "appimage", "deb", "dmg", "pkg"];
+
+pub fn validate_openable_path(path: &str) -> Result<PathBuf, String> {
+    let candidate = Path::new(path);
+    let ext_ok = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| OPENABLE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err(err_code("path_not_allowed"));
+    }
+    // Kanonikalisasi: file wajib benar-benar ada, symlink/`..`
+    // teresolusi, dan hasil akhirnya tetap berekstensi installer.
+    let canon = fs::canonicalize(candidate).map_err(|_| err_code("path_not_allowed"))?;
+    let canon_ext_ok = canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| OPENABLE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false);
+    if !canon.is_file() || !canon_ext_ok {
+        return Err(err_code("path_not_allowed"));
+    }
+    Ok(canon)
+}
+
+/// URL yang boleh dibuka di browser sistem (allowlist 0.3.0):
+/// hanya halaman repo/rilis resmi WaveList.
+pub fn validate_openable_url(url: &str) -> Result<(), String> {
+    let ok = url == "https://github.com/iluser/WaveList"
+        || url.starts_with("https://github.com/iluser/WaveList/");
+    if ok {
+        Ok(())
+    } else {
+        Err(err_code("url_not_allowed"))
+    }
+}
+
+/// Buka URL allowlist di browser bawaan OS.
+pub fn open_url(url: &str) -> Result<(), String> {
+    validate_openable_url(url)?;
+    spawn_opener(url)
+}
+
+/// Buka installer tervalidasi dengan aplikasi bawaan OS. Tidak
+/// menunggu prosesnya selesai.
 pub fn open_path(path: &str) -> Result<(), String> {
+    let canon = validate_openable_path(path)?;
+    spawn_opener(&canon.to_string_lossy())
+}
+
+fn spawn_opener(target: &str) -> Result<(), String> {
+    // Windows membuka lewat cmd /C start: metakarakter cmd di path
+    // (mis. nama file installer hasil rename) ditolak supaya tidak
+    // bisa menyisipkan perintah kedua.
+    #[cfg(target_os = "windows")]
+    if target
+        .chars()
+        .any(|c| matches!(c, '&' | '^' | '%' | '|' | '<' | '>' | '"'))
+    {
+        return Err(err_code("path_not_allowed"));
+    }
+    let path = target;
     #[cfg(target_os = "windows")]
     let mut cmd = {
         let mut c = std::process::Command::new("cmd");
@@ -245,9 +337,7 @@ pub fn open_path(path: &str) -> Result<(), String> {
         c.arg(path);
         c
     };
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("buka {path}: {e}"))
+    cmd.spawn().map(|_| ()).map_err(|_| err_code("open_failed"))
 }
 
 #[cfg(test)]
@@ -261,5 +351,25 @@ mod tests {
         assert_eq!(parse_desktop_tag("v0.7.2"), None);
         assert_eq!(parse_desktop_tag("desktop-v0.2"), None);
         assert!(parse_desktop_tag("desktop-v0.2.0") > parse_desktop_tag("desktop-v0.1.9"));
+    }
+
+    #[test]
+    fn open_url_allowlist() {
+        assert!(validate_openable_url("https://github.com/iluser/WaveList/releases").is_ok());
+        assert!(validate_openable_url("https://github.com/iluser/WaveList").is_ok());
+        assert!(validate_openable_url("https://github.com/orang-lain/WaveList").is_err());
+        assert!(validate_openable_url("https://github.com.evil.example/iluser/WaveList/").is_err());
+        assert!(validate_openable_url("file:///etc/passwd").is_err());
+        assert!(validate_openable_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn open_path_allowlist() {
+        // Ekstensi di luar daftar ditolak sebelum menyentuh disk.
+        assert!(validate_openable_path("/etc/passwd").is_err());
+        assert!(validate_openable_path("/tmp/skrip.sh").is_err());
+        assert!(validate_openable_path("https://github.com/iluser/WaveList/releases").is_err());
+        // Installer yang tidak ada juga ditolak.
+        assert!(validate_openable_path("/tmp/tidak-ada-xyz.exe").is_err());
     }
 }

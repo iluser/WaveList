@@ -72,10 +72,12 @@ import java.util.Calendar
  * menganggap lagu didengar sampai habis).
  */
 
-enum class StatsPeriod(val label: String, val days: Long) {
+enum class StatsPeriod(private val labelKey: String, val days: Long) {
     WEEK("Minggu ini", 7),
     MONTH("Bulan ini", 30),
-    ALL("Semua", 0),
+    ALL("Semua", 0);
+
+    val label: String get() = t(labelKey)
 }
 
 data class SongStat(val entry: HistoryEntry, val plays: Int) {
@@ -128,7 +130,7 @@ fun computeStats(
     val byArtist = mutableMapOf<String, Pair<Int, Long>>()
     for (s in songStats) {
         val artist = s.entry.song.artist.substringBefore(",").trim()
-            .ifBlank { "Artis tidak diketahui" }
+            .ifBlank { t("Artis tidak diketahui") }
         val (plays, seconds) = byArtist[artist] ?: (0 to 0L)
         byArtist[artist] = (plays + s.plays) to
             (seconds + s.entry.song.durationSeconds.toLong() * s.plays)
@@ -178,9 +180,9 @@ fun computeStats(
 }
 
 fun fmtMinutes(minutes: Long): String = when {
-    minutes < 60 -> "$minutes menit"
-    minutes % 60 == 0L -> "${minutes / 60} jam"
-    else -> "${minutes / 60} jam ${minutes % 60} menit"
+    minutes < 60 -> tf("%d menit", minutes)
+    minutes % 60 == 0L -> tf("%d jam", minutes / 60)
+    else -> tf("%d jam %d menit", minutes / 60, minutes % 60)
 }
 
 /**
@@ -194,9 +196,9 @@ fun fmtMinutes(minutes: Long): String = when {
  */
 
 private fun recapPeriodLabel(period: StatsPeriod): String = when (period) {
-    StatsPeriod.WEEK -> "Minggu ini"
-    StatsPeriod.MONTH -> "Bulan ini"
-    StatsPeriod.ALL -> "Sepanjang waktu"
+    StatsPeriod.WEEK -> t("Minggu ini")
+    StatsPeriod.MONTH -> t("Bulan ini")
+    StatsPeriod.ALL -> t("Sepanjang waktu")
 }
 
 /** Potong teks dengan elipsis sampai muat [maxWidth] menurut [paint]. */
@@ -367,13 +369,13 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     drawRecapLogo(canvas, margin, 72f, 104f)
     canvas.drawText("WaveList", 204f, 138f, paint(white, 58f, bold = true))
     canvas.drawText(
-        "Recap dengar · ${recapPeriodLabel(period)}",
+        tf("Recap dengar · %s", recapPeriodLabel(period)),
         204f, 192f, paint(muted, 37f),
     )
 
     // Total menit: angka sangat besar (menyusut bila angkanya panjang).
     canvas.drawText(
-        "TOTAL DENGAR", margin, 302f,
+        t("TOTAL DENGAR"), margin, 302f,
         paint(cyan, 34f, bold = true, letterSpacing = 0.18f),
     )
     val minutesText = "%,d".format(Locale("id", "ID"), stats.totalMinutes)
@@ -385,13 +387,13 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     }
     canvas.drawText(minutesText, margin, 452f, paint(white, minutesSize, bold = true))
     canvas.drawText(
-        "menit dengar · ${stats.totalPlays} putaran tercatat",
+        tf("menit dengar · %d putaran tercatat", stats.totalPlays),
         margin, 512f, paint(muted, 42f),
     )
 
     // Lagu teratas + artwork (placeholder gradasi+inisial bila gagal).
     canvas.drawText(
-        "LAGU TERATAS", margin, 596f,
+        t("LAGU TERATAS"), margin, 596f,
         paint(cyan, 34f, bold = true, letterSpacing = 0.18f),
     )
     card(margin, 624f, width - margin, 864f)
@@ -433,7 +435,7 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     val textWidth = width - margin - 28f - textLeft
     val titlePaint = paint(white, 48f, bold = true)
     canvas.drawText(
-        ellipsize(top?.entry?.song?.title ?: "Belum ada lagu teratas", titlePaint, textWidth),
+        ellipsize(top?.entry?.song?.title ?: t("Belum ada lagu teratas"), titlePaint, textWidth),
         textLeft, 716f, titlePaint,
     )
     val artistPaint = paint(muted, 40f)
@@ -443,7 +445,7 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     )
     if (top != null) {
         canvas.drawText(
-            "${top.plays}× diputar", textLeft, 822f, paint(green, 36f, bold = true),
+            tf("%d× diputar", top.plays), textLeft, 822f, paint(green, 36f, bold = true),
         )
     }
 
@@ -454,7 +456,7 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     card(margin, 916f, leftCardRight, 1106f)
     card(rightCardLeft, 916f, width - margin, 1106f)
     canvas.drawText(
-        "ARTIS TERATAS", margin + 28f, 968f,
+        t("ARTIS TERATAS"), margin + 28f, 968f,
         paint(cyan, 30f, bold = true, letterSpacing = 0.14f),
     )
     val topArtist = stats.topArtists.firstOrNull()
@@ -464,11 +466,11 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
         margin + 28f, 1034f, artistNamePaint,
     )
     canvas.drawText(
-        topArtist?.let { "${it.plays}× diputar" } ?: "belum ada data",
+        topArtist?.let { tf("%d× diputar", it.plays) } ?: t("belum ada data"),
         margin + 28f, 1080f, paint(muted, 34f),
     )
     canvas.drawText(
-        "JAM FAVORIT", rightCardLeft + 28f, 968f,
+        t("JAM FAVORIT"), rightCardLeft + 28f, 968f,
         paint(cyan, 30f, bold = true, letterSpacing = 0.14f),
     )
     canvas.drawText(
@@ -478,8 +480,8 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     val hourSubPaint = paint(muted, 34f)
     canvas.drawText(
         ellipsize(
-            if (stats.favoriteHour != null) "paling sering dengar"
-            else "belum ada data",
+            if (stats.favoriteHour != null) t("paling sering dengar")
+            else t("belum ada data"),
             hourSubPaint, halfWidth - 56f,
         ),
         rightCardLeft + 28f, 1080f, hourSubPaint,
@@ -509,9 +511,9 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
 
     // Footer.
     canvas.drawText(
-        "WaveList · dengarkan musikmu", margin, 1296f, paint(white, 38f, bold = true),
+        t("WaveList · dengarkan musikmu"), margin, 1296f, paint(white, 38f, bold = true),
     )
-    val footNote = "dari riwayat di HP ini"
+    val footNote = t("dari riwayat di HP ini")
     val footNotePaint = paint(muted, 30f)
     canvas.drawText(
         footNote,
@@ -539,10 +541,10 @@ fun shareStatsCardFile(context: Context, file: File) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "Recap dengar WaveList")
+        putExtra(Intent.EXTRA_SUBJECT, t("Recap dengar WaveList"))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, "Bagikan recap"))
+    context.startActivity(Intent.createChooser(intent, t("Bagikan recap")))
 }
 
 /** Render kartu recap lalu bagikan (blocking — panggil dari IO). */
@@ -586,7 +588,7 @@ fun StatsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "Dari riwayat putar di HP ini saja",
+                            t("Dari riwayat putar di HP ini saja"),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -607,9 +609,7 @@ fun StatsScreen(
                                         } catch (e: Exception) {
                                             Toast.makeText(
                                                 context,
-                                                "Bagikan recap gagal: " +
-                                                    (e.message
-                                                        ?: e.javaClass.simpleName),
+                                                localizedError(e, "Bagikan recap gagal."),
                                                 Toast.LENGTH_LONG,
                                             ).show()
                                         } finally {
@@ -651,17 +651,13 @@ fun StatsScreen(
                 item {
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                         Text(
-                            if (history.isEmpty()) "Belum ada riwayat putar"
-                            else "Tidak ada putaran pada periode ini",
+                            if (history.isEmpty()) t("Belum ada riwayat putar") else t("Tidak ada putaran pada periode ini"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Statistik dihitung hanya dari lagu yang benar-benar " +
-                                "diputar di WaveList dan masih ada di riwayat " +
-                                "(maksimal 200 lagu terakhir). Putar beberapa lagu " +
-                                "dulu, nanti angkanya muncul di sini.",
+                            t("Statistik dihitung hanya dari lagu yang benar-benar diputar di WaveList dan masih ada di riwayat (maksimal 200 lagu terakhir). Putar beberapa lagu dulu, nanti angkanya muncul di sini."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = muted,
                         )
@@ -677,22 +673,21 @@ fun StatsScreen(
                             color = primary,
                         )
                         Text(
-                            "${stats.totalPlays} putaran · ${stats.topSongs.size} lagu teratas " +
-                                "di bawah ini · perkiraan dari durasi × jumlah putar",
+                            tf("%d putaran · %d lagu teratas di bawah ini · perkiraan dari durasi × jumlah putar", stats.totalPlays, stats.topSongs.size),
                             style = MaterialTheme.typography.bodyMedium,
                             color = muted,
                         )
                         stats.favoriteHour?.let { hour ->
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Jam favorit: %02d.00–%02d.00".format(hour, (hour + 1) % 24),
+                                tf("Jam favorit: %02d.00–%02d.00", hour, (hour + 1) % 24),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "Putaran per jam",
+                            t("Putaran per jam"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = primary,
@@ -731,17 +726,14 @@ fun StatsScreen(
                         if (stats.hasLegacyOnly) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                "Catatan: waktu tiap putaran baru dicatat sejak " +
-                                    "versi ini, jadi jam favorit di atas masih dari " +
-                                    "jam terakhir tiap lagu diputar. Makin sering " +
-                                    "dipakai, makin akurat.",
+                                t("Catatan: waktu tiap putaran baru dicatat sejak versi ini, jadi jam favorit di atas masih dari jam terakhir tiap lagu diputar. Makin sering dipakai, makin akurat."),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
                             )
                         }
                         Spacer(Modifier.height(18.dp))
                         Text(
-                            "Lagu teratas",
+                            t("Lagu teratas"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = primary,
@@ -773,7 +765,7 @@ fun StatsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${s.entry.song.artist} · ${s.plays}× diputar · ±${fmtMinutes(s.minutes)}",
+                                tf("%s · %d× diputar · ±%s", s.entry.song.artist, s.plays, fmtMinutes(s.minutes)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
                                 maxLines = 1,
@@ -784,7 +776,7 @@ fun StatsScreen(
                             onPlaySongs(
                                 stats.topSongs.map { it.entry.song },
                                 index,
-                                "Lagu teratas",
+                                t("Lagu teratas"),
                             )
                         }) {
                             GlyphIcon(Glyph.Play, Modifier.size(22.dp), tint = primary)
@@ -795,7 +787,7 @@ fun StatsScreen(
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            "Artis teratas",
+                            t("Artis teratas"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = primary,
@@ -825,7 +817,7 @@ fun StatsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                "${a.plays}× diputar · ±${fmtMinutes(a.minutes)}",
+                                tf("%d× diputar · ±%s", a.plays, fmtMinutes(a.minutes)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
                             )
@@ -834,10 +826,7 @@ fun StatsScreen(
                 }
                 item {
                     Text(
-                        "Statistik hanya sejak riwayat dicatat di HP ini dan " +
-                            "hanya dari 200 lagu terakhir di riwayat — bukan " +
-                            "seluruh sejarah dengar Bos di layanan lain. " +
-                            "Menghapus riwayat di Beranda juga mengosongkan statistik ini.",
+                        t("Statistik hanya sejak riwayat dicatat di HP ini dan hanya dari 200 lagu terakhir di riwayat — bukan seluruh sejarah dengar Bos di layanan lain. Menghapus riwayat di Beranda juga mengosongkan statistik ini."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                         modifier = Modifier.padding(16.dp),

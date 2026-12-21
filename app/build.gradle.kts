@@ -16,8 +16,8 @@ android {
         applicationId = "com.ilwanlabs.wavelist"
         minSdk = 24 // Android 7.0+: Redmi 6A (8.1/9/10) dan sejenisnya bisa pasang
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.8.2-lyrics"
+        versionCode = 23
+        versionName = "0.9.0"
     }
 
     // Signing rilis: keystore + kredensial di LUAR repo
@@ -85,4 +85,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.profileinstaller)
+    // Unit test JVM pertama (fungsi murni: ambang riwayat, sinyal skip,
+    // batas byte unduhan, kunci Mix/sembunyi). Jalankan: testDebugUnitTest.
+    testImplementation("junit:junit:4.13.2")
 }

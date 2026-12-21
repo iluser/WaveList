@@ -29,7 +29,12 @@ pub fn http() -> &'static reqwest::blocking::Client {
 /// "ultraSaver"/"ultra_saver"/huruf besar). Tidak dikenal = High,
 /// bukan error — pemutaran tidak boleh gagal gara-gara label.
 pub fn parse_quality(s: &str) -> AudioQuality {
-    match s.trim().to_ascii_lowercase().replace(['_', '-'], "").as_str() {
+    match s
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], "")
+        .as_str()
+    {
         "saver" => AudioQuality::Saver,
         "ultra" | "ultrasaver" => AudioQuality::UltraSaver,
         _ => AudioQuality::High,
@@ -50,7 +55,9 @@ pub fn quality_tag(q: AudioQuality) -> &'static str {
 pub fn valid_video_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -63,19 +70,37 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// lalu rename menimpa tujuan. Pembaca tidak pernah melihat file separuh.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("buat folder {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|_| err_code("file_write"))?;
     }
     let tmp = tmp_sibling(path);
     {
-        let mut f = fs::File::create(&tmp)
-            .map_err(|e| format!("tulis {}: {e}", tmp.display()))?;
-        f.write_all(bytes).map_err(|e| format!("tulis {}: {e}", tmp.display()))?;
-        f.sync_all().ok();
+        let mut f = fs::File::create(&tmp).map_err(|_| err_code("file_write"))?;
+        f.write_all(bytes).map_err(|_| err_code("file_write"))?;
+        // fsync wajib sebelum rename: rename tanpa flush bisa
+        // meninggalkan file kosong/separuh sesudah crash/listrik mati.
+        f.sync_all().map_err(|_| err_code("file_write"))?;
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    fs::rename(&tmp, path).map_err(|_| {
         let _ = fs::remove_file(&tmp);
-        format!("rename ke {}: {e}", path.display())
-    })
+        err_code("file_rename")
+    })?;
+    sync_parent_dir(path);
+    Ok(())
+}
+
+/// fsync direktori induk sesudah rename (Unix) supaya entri nama
+/// baru ikut awet; Windows tidak punya padanan sederhana, dilewati.
+pub fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    {
+        if let Some(parent) = path.parent() {
+            if let Ok(dir) = fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn tmp_sibling(path: &Path) -> PathBuf {
@@ -108,17 +133,106 @@ pub fn urlencode(s: &str) -> String {
     out
 }
 
-/// Token acak hex untuk path proxy lokal. Sumber entropi: waktu +
-/// pid + alamat stack dicampur SHA-256; cukup untuk mencegah proses
-/// lokal lain menebak URL stream (bukan rahasia kriptografis).
-pub fn random_token() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seed = format!("{}-{}-{:p}", nanos, std::process::id(), &nanos);
-    sha256_hex(seed.as_bytes())[..32].to_string()
+#[cfg(windows)]
+#[link(name = "bcrypt")]
+extern "system" {
+    fn BCryptGenRandom(alg: *mut std::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+}
+
+/// Byte acak dari CSPRNG sistem operasi (0.3.0): /dev/urandom di
+/// Unix, BCryptGenRandom di Windows. Gagal = Err jujur, TIDAK jatuh
+/// ke entropi lemah waktu/pid seperti versi lama.
+pub fn os_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        // BCryptGenRandom dengan handle algoritma null +
+        // BCRYPT_USE_SYSTEM_PREFERRED_RNG (0x2): RNG sistem.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                0x0000_0002,
+            )
+        };
+        if status != 0 {
+            return Err(err_code("internal"));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        let mut f = fs::File::open("/dev/urandom").map_err(|_| err_code("internal"))?;
+        f.read_exact(buf).map_err(|_| err_code("internal"))
+    }
+}
+
+/// Token acak hex 128-bit untuk path proxy lokal, dari CSPRNG OS.
+pub fn random_token() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    os_random_bytes(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+// ---------------------------------------------------------------------------
+// Kode error terstruktur (0.3.0, bahasa penuh): backend TIDAK lagi
+// mengirim kalimat Indonesia ke frontend. Semua error yang bisa
+// sampai ke UI berbentuk `WLERR:<kode>` atau `WLERR:<kode>:<detail>`
+// (detail hanya data netral bahasa: angka status, nama klien).
+// Frontend memetakan kode -> string bahasa aktif (lihat errMsg di
+// main.ts + kamus i18n). Komentar/log internal tetap Indonesia.
+// ---------------------------------------------------------------------------
+
+pub fn err_code(code: &str) -> String {
+    format!("WLERR:{code}")
+}
+
+pub fn err_code_detail(code: &str, detail: &str) -> String {
+    // Detail tidak boleh mengandung pemisah/baris baru.
+    let clean: String = detail
+        .chars()
+        .filter(|c| *c != ':' && *c != '|' && !c.is_control())
+        .take(80)
+        .collect();
+    if clean.is_empty() {
+        err_code(code)
+    } else {
+        format!("WLERR:{code}:{clean}")
+    }
+}
+
+/// Petakan error inti bersama ke kode; teks mentah core (Indonesia)
+/// tidak diteruskan ke UI. Untuk HTTP, status 3 digit pertama yang
+/// muncul di pesan dipertahankan sebagai detail netral.
+pub fn core_err_code(e: &wavelist_core::CoreError) -> String {
+    use wavelist_core::CoreError;
+    match e {
+        CoreError::Network(_) => err_code("network"),
+        CoreError::Http(msg) => match extract_http_status(msg) {
+            Some(status) => err_code_detail("http_status", &status.to_string()),
+            None => err_code("http_status"),
+        },
+        CoreError::Parse(_) => err_code("parse_response"),
+        CoreError::Blocked(_) => err_code("blocked"),
+        CoreError::NoStream(_) => err_code("no_stream"),
+    }
+}
+
+fn extract_http_status(msg: &str) -> Option<u16> {
+    let bytes = msg.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+            && bytes[i + 2].is_ascii_digit()
+        {
+            let n: u16 = msg[i..i + 3].parse().ok()?;
+            if (400..=599).contains(&n) {
+                return Some(n);
+            }
+        }
+    }
+    None
 }
 
 /// Semaphore hitung sederhana untuk membatasi konkurensi (unduhan
@@ -133,7 +247,11 @@ pub struct SemaphoreGuard<'a>(&'a Semaphore);
 
 impl Semaphore {
     pub fn new(max: usize) -> Self {
-        Semaphore { state: std::sync::Mutex::new(0), freed: std::sync::Condvar::new(), max }
+        Semaphore {
+            state: std::sync::Mutex::new(0),
+            freed: std::sync::Condvar::new(),
+            max,
+        }
     }
     pub fn acquire(&self) -> SemaphoreGuard<'_> {
         let mut used = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -164,6 +282,27 @@ mod tests {
         assert_eq!(parse_quality("ultra"), AudioQuality::UltraSaver);
         assert_eq!(parse_quality("ultraSaver"), AudioQuality::UltraSaver);
         assert_eq!(parse_quality("ngawur"), AudioQuality::High);
+    }
+
+    #[test]
+    fn token_csprng_shape_and_uniqueness() {
+        let a = random_token().expect("token a");
+        let b = random_token().expect("token b");
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn error_codes_are_structured() {
+        assert_eq!(err_code("network"), "WLERR:network");
+        assert_eq!(
+            err_code_detail("http_status", "403"),
+            "WLERR:http_status:403"
+        );
+        assert_eq!(err_code_detail("x", "a:b\nc"), "WLERR:x:abc");
+        assert_eq!(extract_http_status("HTTP 429 terlalu banyak"), Some(429));
+        assert_eq!(extract_http_status("tanpa status"), None);
     }
 
     #[test]

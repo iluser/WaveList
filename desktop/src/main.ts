@@ -55,7 +55,22 @@ interface Settings {
 
 interface DailyMixEntry {
   song: Song;
-  reason: string;
+  // Kunci alasan stabil dari core ("liked"|"frequent"|"heard"|
+  // "cold_start"), BUKAN label tampil: diterjemahkan saat render
+  // mengikuti bahasa UI aktif. Cache lama berlabel teks dibuang.
+  reasonKey: string;
+  reasonArtist: string;
+}
+
+interface MixMemoryEntry {
+  date: string; // yyyy-MM-dd lokal
+  ids: string[];
+}
+
+interface SkipStat {
+  count: number;
+  lastAt: number;
+  artist: string;
 }
 
 interface DailyMixCache {
@@ -69,6 +84,13 @@ interface AppState {
   history: HistoryEntry[];
   settings: Settings;
   dailyMix: DailyMixCache | null;
+  // Sembunyikan lagu/artis dari Mix + radio (persisten).
+  hiddenSongs: string[];
+  hiddenArtists: string[];
+  // Impression Mix 2 hari terakhir (memori kemarin).
+  mixMemory: MixMemoryEntry[];
+  // Skip cepat per videoId (sinyal negatif untuk bobot Mix).
+  skipStats: Record<string, SkipStat>;
 }
 
 interface LyricLine {
@@ -188,6 +210,7 @@ const ICONS: Record<string, string> = {
   share: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="m8.3 10.8 6.9-4M8.3 13.2l6.9 4"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" transform="translate(2 2)"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.8"/><path d="m4 17 5-5 3.5 3.5L16 12l4 4"/>',
+  eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.9A9.8 9.8 0 0 1 12 5.5c5 0 8.5 4.5 9.5 6.5a17.6 17.6 0 0 1-3 3.7M6.6 6.9A16.9 16.9 0 0 0 2.5 12c1 2 4.5 6.5 9.5 6.5 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
 };
 
 function icon(name: string, size = 20): string {
@@ -230,14 +253,85 @@ function fmtBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+// Kode error backend (WLERR:<kode>[:<detail>], lihat util.rs)
+// dipetakan ke kunci i18n di sini supaya pesan error selalu dalam
+// bahasa UI aktif — backend tidak lagi mengirim kalimat Indonesia.
+const ERROR_KEYS: Record<string, string> = {
+  network: "Jaringan bermasalah. Periksa koneksi lalu coba lagi.",
+  http_status: "Server membalas HTTP {detail}.",
+  parse_response: "Respons server tidak terbaca.",
+  blocked: "YouTube menolak permintaan anonim saat ini. Coba lagi nanti.",
+  no_stream: "Stream lagu ini tidak tersedia.",
+  stream_forbidden: "Stream ditolak server (403) sesudah semua klien dicoba.",
+  stream_http: "Server stream membalas HTTP {detail}.",
+  stream_empty: "Stream kosong dari server.",
+  stream_probe: "Ukuran stream tidak terbaca dari server.",
+  range_ignored: "Server mengabaikan permintaan sebagian file; unduhan dihentikan supaya file tidak rusak.",
+  format_changed: "Format audio berubah di tengah unduhan.",
+  download_too_large: "Ukuran unduhan tidak masuk akal; dihentikan demi keamanan disk.",
+  download_incomplete: "Unduhan tidak lengkap; file sebagian disimpan untuk dilanjutkan.",
+  invalid_video_id: "ID lagu tidak valid.",
+  background_task: "Tugas latar gagal dijalankan.",
+  file_open: "File tidak bisa dibuka.",
+  file_read: "File tidak bisa dibaca.",
+  file_write: "File tidak bisa ditulis (disk penuh / izin?).",
+  file_rename: "File tidak bisa difinalisasi.",
+  invalid_json: "File ini bukan JSON yang valid.",
+  invalid_backup: "File ini bukan cadangan WaveList yang didukung.",
+  backup_path_not_allowed: "Lokasi cadangan tidak diizinkan. Pilih file .json di luar folder data aplikasi.",
+  path_not_allowed: "Path ini tidak diizinkan untuk dibuka.",
+  url_not_allowed: "URL ini tidak diizinkan untuk dibuka.",
+  update_url_not_allowed: "URL pembaruan bukan dari repo resmi WaveList.",
+  update_asset_invalid: "Nama installer pembaruan tidak valid.",
+  update_size_mismatch: "Ukuran installer tidak cocok; unduhan dibuang.",
+  update_digest_mismatch: "SHA-256 installer tidak cocok dengan digest GitHub; unduhan dibuang.",
+  update_digest_missing: "Digest installer tidak tersedia dari GitHub; unduhan ditolak demi keamanan.",
+  update_http: "Unduh installer gagal: HTTP {detail}.",
+  update_download: "Unduh installer gagal di tengah jalan.",
+  github_http: "GitHub membalas HTTP {detail} saat cek pembaruan.",
+  github_response: "Respons GitHub tidak terbaca.",
+  translation_failed: "Terjemahan gagal dimuat. Lirik asli tetap tampil — coba lagi nanti.",
+  translation_quota: "Kuota terjemahan gratis habis. Lirik asli tetap tampil — coba lagi nanti.",
+  open_failed: "Tidak bisa membuka file/URL dengan aplikasi bawaan OS.",
+  proxy_bind: "Proxy stream lokal gagal dimulai.",
+  internal: "Terjadi kesalahan internal.",
+};
+
 function errMsg(e: unknown): string {
-  if (typeof e === "string") return e;
-  if (e instanceof Error) return e.message;
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
+  const raw = typeof e === "string" ? e : e instanceof Error ? e.message : "";
+  if (raw.startsWith("WLERR:")) {
+    const [, code, ...rest] = raw.split(":");
+    const key = ERROR_KEYS[code];
+    if (key) return t(key, { detail: rest.join(":") || "?" });
+    return t("Terjadi kesalahan tak terduga.");
   }
+  if (e instanceof DOMException) {
+    if (e.name === "AbortError") return t("Pemutaran dibatalkan.");
+    if (e.name === "NotAllowedError") return t("Pemutaran ditolak browser/OS.");
+    if (e.name === "NotSupportedError") return t("Format audio tidak didukung.");
+    return t("Terjadi kesalahan tak terduga.");
+  }
+  // Error yang kita lempar sendiri sudah berupa teks bahasa aktif
+  // (new Error(t(...))) — tampilkan apa adanya. Teks asing lain
+  // (pesan library berbahasa Inggris) tidak diteruskan mentah
+  // supaya UI non-Inggris tidak bocor bahasa lain.
+  if (raw && /[\u4e00-\u9fff]/.test(raw) === (uiLang() === "zh")) return raw;
+  if (raw && uiLang() !== "zh" && !/^(TypeError|ReferenceError|SyntaxError|Failed to fetch|NetworkError|Load failed)/.test(raw)) {
+    return raw;
+  }
+  return t("Terjadi kesalahan tak terduga.");
+}
+
+// Error tersimpan untuk dirender ulang (pencarian/Mix/lirik/impor):
+// simpan mentahnya, terjemahkan saat render, supaya ganti bahasa
+// tidak meninggalkan pesan bahasa lama di layar.
+type StoredError = { raw: string } | { key: string; params?: Record<string, string | number> };
+function storedErrText(err: StoredError | null): string {
+  if (!err) return "";
+  return "raw" in err ? errMsg(err.raw) : t(err.key, err.params);
+}
+function rawErr(e: unknown): StoredError {
+  return { raw: typeof e === "string" ? e : e instanceof Error ? e.message : String(e) };
 }
 
 function uid(prefix: string): string {
@@ -360,7 +454,23 @@ const api = {
   downloadUpdate: (assetUrl: string, assetName: string) =>
     inv<unknown>("download_update", { assetUrl, assetName }),
   openPath: (path: string) => inv<unknown>("open_path", { path }),
+  openUrl: (url: string) => inv<unknown>("open_url", { url }),
   appVersion: () => inv<string>("app_version"),
+  setTrayLabels: (labels: { playPause: string; next: string; previous: string; show: string; quit: string }) =>
+    inv<unknown>("set_tray_labels", labels).catch(() => undefined),
+  // Algoritma inti bersama (core Rust, sama dengan Android).
+  curateSongs: async (
+    candidates: Song[], excludeIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
+  ) => normSongs(await inv("curate_songs", { candidates, excludeIds, hiddenIds, hiddenArtists, limit })),
+  shuffleBag: async (songs: Song[], currentId: string, seed: number) =>
+    normSongs(await inv("shuffle_bag", { songs, currentId, seed })),
+  mixSeedWeights: (items: { liked: boolean; playCount: number; daysSinceLastPlayed: number }[]) =>
+    inv<number[]>("mix_seed_weights", { items }),
+  dailyMixBlend: (
+    groups: { songs: Song[]; reasonKey: string; reasonArtist: string; weight: number }[],
+    yesterdayIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
+  ) => inv<unknown>("daily_mix_blend", { groups, yesterdayIds, hiddenIds, hiddenArtists, limit }),
+  romanizeLines: (lines: string[]) => inv<string[]>("romanize_lines", { lines }),
 };
 
 // check_update: bentuk persisnya milik backend; baca defensif dari field umum.
@@ -397,6 +507,10 @@ function defaultState(): AppState {
     history: [],
     settings: { quality: "high", downloadQuality: null, sleepFadeSeconds: 5 },
     dailyMix: null,
+    hiddenSongs: [],
+    hiddenArtists: [],
+    mixMemory: [],
+    skipStats: {},
   };
 }
 
@@ -411,14 +525,14 @@ const lists: Record<string, Song[]> = {};
 // Mix Harian Beranda (0.2.0, cermin Android 0.8.0): stabil sepanjang
 // hari, cache persisten di state.dailyMix.
 let mixLoading = false;
-let mixError = "";
+let mixError: StoredError | null = null;
 let mixAttemptedFor = ""; // kunci tanggal yang sudah dicoba dibuat sesi ini
 
 // Pencarian
 let searchQuery = "";
 let searchResults: Song[] = [];
 let searchLoading = false;
-let searchError = "";
+let searchError: StoredError | null = null;
 let searchSeq = 0;
 
 // Unduhan
@@ -439,14 +553,16 @@ interface ImportRow {
   track: ImportTrack;
   status: ImportStatus;
   song: Song | null;
-  note: string;
+  // Kunci i18n catatan status (bukan teks jadi) supaya ganti
+  // bahasa tidak meninggalkan catatan bahasa lama.
+  noteKey: string;
 }
 let importPhase: "idle" | "fetching" | "matching" | "done" = "idle";
 let importRows: ImportRow[] = [];
 let importName = "";
 let importSource = "";
 let importTruncated = false;
-let importError = "";
+let importError: StoredError | null = null;
 let importCancelled = false;
 
 function normState(raw: unknown): AppState {
@@ -511,7 +627,16 @@ function normState(raw: unknown): AppState {
       const song = normSong(e.song);
       if (!song || seen.has(song.videoId)) continue;
       seen.add(song.videoId);
-      entries.push({ song, reason: typeof e.reason === "string" ? e.reason : "" });
+      // Cache lama hanya punya label `reason` teks bahasa saat itu:
+      // jangan dipakai lagi (label basi saat ganti bahasa) — entri
+      // tanpa reasonKey membuat seluruh cache dianggap tidak ada
+      // dan Mix dibuat ulang dengan kunci alasan.
+      if (typeof e.reasonKey !== "string" || !e.reasonKey) continue;
+      entries.push({
+        song,
+        reasonKey: e.reasonKey,
+        reasonArtist: typeof e.reasonArtist === "string" ? e.reasonArtist : "",
+      });
       if (entries.length >= 28) break;
     }
     if (entries.length > 0) {
@@ -522,15 +647,45 @@ function normState(raw: unknown): AppState {
       };
     }
   }
+  const strList = (v: unknown): string[] =>
+    Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && !!x))] : [];
+  const mixMemory: MixMemoryEntry[] = [];
+  if (Array.isArray(o.mixMemory)) {
+    for (const item of o.mixMemory) {
+      if (!item || typeof item !== "object") continue;
+      const m = item as Record<string, unknown>;
+      if (typeof m.date === "string") mixMemory.push({ date: m.date, ids: strList(m.ids) });
+    }
+  }
+  const skipStats: Record<string, SkipStat> = {};
+  if (o.skipStats && typeof o.skipStats === "object") {
+    for (const [id, v] of Object.entries(o.skipStats as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const st = v as Record<string, unknown>;
+      if (typeof st.count === "number" && st.count > 0) {
+        skipStats[id] = {
+          count: Math.floor(st.count),
+          lastAt: typeof st.lastAt === "number" ? st.lastAt : 0,
+          artist: typeof st.artist === "string" ? st.artist : "",
+        };
+      }
+    }
+  }
   return {
     playlists,
     history,
     settings: {
       quality: normQuality(s.quality) ?? "high",
+      // null = ikuti kualitas stream; dipertahankan apa adanya
+      // (bug lama: persist mengubahnya jadi kualitas tetap).
       downloadQuality: normQuality(s.downloadQuality),
       sleepFadeSeconds: [5, 10, 20].includes(fade) ? fade : 5,
     },
     dailyMix,
+    hiddenSongs: strList(o.hiddenSongs),
+    hiddenArtists: strList(o.hiddenArtists),
+    mixMemory: mixMemory.slice(0, 3),
+    skipStats,
   };
 }
 
@@ -538,16 +693,11 @@ let saveTimer: number | undefined;
 function persist(immediate = false): void {
   window.clearTimeout(saveTimer);
   const run = () => {
-    // Kontrak state backend: downloadQuality string. Semantik "ikuti stream"
-    // (null di memori & cadangan Android) diterjemahkan jadi kualitas stream.
-    const payload: AppState = {
-      ...state,
-      settings: {
-        ...state.settings,
-        downloadQuality: state.settings.downloadQuality ?? state.settings.quality,
-      },
-    };
-    api.saveState(payload).catch((e) => toast(t("Gagal menyimpan data: {error}", { error: errMsg(e) }), "error"));
+    // State disimpan apa adanya, termasuk downloadQuality null
+    // ("ikuti kualitas stream"). Bug lama menerjemahkannya jadi
+    // kualitas stream saat simpan, sehingga sesudah restart
+    // pilihan "ikuti" berubah jadi kualitas tetap.
+    api.saveState(state).catch((e) => toast(t("Gagal menyimpan data: {error}", { error: errMsg(e) }), "error"));
   };
   if (immediate) run();
   else saveTimer = window.setTimeout(run, 500);
@@ -669,6 +819,49 @@ function addToPlaylistModal(song: Song): void {
 }
 let pendingModalSong: Song | null = null;
 
+// Sembunyikan lagu/artis dari Mix + radio (umpan balik Mix).
+function hideModal(song: Song): void {
+  pendingModalSong = song;
+  openModal(`
+    <h3>${t("Sembunyikan dari Mix & radio")}</h3>
+    <p class="muted small modal-song">${esc(song.title)} — ${esc(song.artist)}</p>
+    <div class="modal-list">
+      <button class="modal-row" data-action="hide-song">
+        <span class="modal-row-icon">${icon("eyeOff", 18)}</span>
+        <span class="modal-row-main"><span>${esc(t("Sembunyikan lagu ini"))}</span>
+        <span class="muted small">${esc(t("Tidak muncul lagi di Mix Harian dan radio terkait."))}</span></span>
+      </button>
+      <button class="modal-row" data-action="hide-artist">
+        <span class="modal-row-icon">${icon("eyeOff", 18)}</span>
+        <span class="modal-row-main"><span>${esc(t("Sembunyikan artis {artist}", { artist: song.artist.split(",")[0].trim() }))}</span>
+        <span class="muted small">${esc(t("Semua lagu artis ini tidak muncul di Mix dan radio."))}</span></span>
+      </button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" data-action="modal-close">${t("Batal")}</button>
+    </div>`);
+}
+
+function applyHide(song: Song, artist: boolean): void {
+  if (artist) {
+    const key = mixArtistKey(song.artist, song.videoId);
+    if (!state.hiddenArtists.includes(key)) state.hiddenArtists.push(key);
+    toast(t("Artis {artist} disembunyikan dari Mix & radio. Batalkan di Pengaturan.", { artist: song.artist.split(",")[0].trim() }), "success");
+  } else {
+    if (!state.hiddenSongs.includes(song.videoId)) state.hiddenSongs.push(song.videoId);
+    toast(t("“{title}” disembunyikan dari Mix & radio. Batalkan di Pengaturan.", { title: song.title }), "success");
+  }
+  // Keluarkan dari Mix yang sedang tampil + antrean radio ekor
+  // (lagu yang sedang bunyi tidak diganggu).
+  if (state.dailyMix) {
+    state.dailyMix.entries = state.dailyMix.entries.filter((e) => !isHiddenSong(e.song));
+  }
+  const cur = currentSong()?.videoId;
+  queue = queue.filter((q, i) => i <= queueIndex || q.videoId === cur || !isHiddenSong(q));
+  persist(true);
+  renderAll();
+}
+
 // ---------------------------------------------------------------------------
 // Player & antrean
 // ---------------------------------------------------------------------------
@@ -679,14 +872,25 @@ audio.preload = "auto";
 let queue: Song[] = [];
 let queueIndex = -1;
 let queueLabel = "";
+let queueLabelIsKey = false; // label daftar (kunci i18n) vs nama playlist pengguna
 let radioTail = false;
+let radioSeedId = ""; // seed konteks awal radio (bukan ekor antrean)
+let radioFailures = 0;
+let radioRetryTimer: number | undefined;
+let radioToastShown = false;
 let shuffle = false;
+let shuffleBag: string[] = []; // sisa kantong shuffle (videoId), dari core
 let repeat: RepeatMode = "off";
 let isPlaying = false;
 let isLoadingTrack = false;
 let playHistoryStack: number[] = []; // indeks sebelumnya, untuk tombol prev saat shuffle
 let loadToken = 0; // membatalkan resolusi URL lagu yang sudah diganti
 let historyRecordedFor = -1; // loadToken yang riwayatnya sudah dicatat
+// Ambang riwayat (0.3.0): dicatat sesudah didengar >= 30 dtk atau
+// >= 50% durasi; meninggalkan lagu < 10 dtk = skip cepat.
+let listenedSeconds = 0;
+let lastTimePos = 0;
+let trackStartedPlaying = false;
 let retriedFor = -1; // loadToken yang sudah dicoba ulang sekali
 let consecutiveFailures = 0;
 let failedToken = -1; // loadToken yang kegagalannya sudah ditangani
@@ -706,19 +910,48 @@ function currentSong(): Song | null {
   return queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
 }
 
-function playContext(songs: Song[], startIndex: number, label: string, radio: boolean): void {
+function playContext(
+  songs: Song[], startIndex: number, label: string, radio: boolean, labelIsKey = false,
+): void {
   if (songs.length === 0) return;
+  finalizeSkip();
   queue = [...songs];
   queueLabel = label;
+  queueLabelIsKey = labelIsKey;
   radioTail = radio;
+  const start = Math.min(Math.max(startIndex, 0), songs.length - 1);
+  radioSeedId = songs[start]?.videoId ?? "";
+  radioFailures = 0;
+  radioToastShown = false;
+  window.clearTimeout(radioRetryTimer);
+  shuffleBag = [];
   playHistoryStack = [];
   consecutiveFailures = 0;
-  void playAt(Math.min(Math.max(startIndex, 0), songs.length - 1));
+  void playAt(start);
+  if (shuffle) void refillShuffleBag();
+}
+
+// Kantong shuffle dari core: tiap lagu sekali sebelum diisi ulang,
+// lagu yang sedang bunyi tidak ikut. Gagal (backend lama) = kantong
+// kosong dan nextTrack jatuh ke urutan biasa, bukan acak naif.
+async function refillShuffleBag(): Promise<void> {
+  if (queue.length <= 1) { shuffleBag = []; return; }
+  try {
+    const bag = await api.shuffleBag(queue, currentSong()?.videoId ?? "", Date.now() % 2_147_483_647);
+    const inQueue = new Set(queue.map((q) => q.videoId));
+    shuffleBag = bag.map((b) => b.videoId).filter((id) => inQueue.has(id));
+  } catch {
+    shuffleBag = [];
+  }
 }
 
 async function playAt(index: number): Promise<void> {
   if (index < 0 || index >= queue.length) return;
+  if (index !== queueIndex) finalizeSkip();
   queueIndex = index;
+  listenedSeconds = 0;
+  lastTimePos = 0;
+  trackStartedPlaying = false;
   const song = queue[index];
   const token = ++loadToken;
   isLoadingTrack = true;
@@ -793,17 +1026,44 @@ function hasNext(): boolean {
 async function nextTrack(auto = false): Promise<void> {
   if (queue.length === 0) return;
   if (auto && repeat === "one") {
-    const song = currentSong();
-    if (song) recordHistory(song);
+    // Putaran baru lagu yang sama: penghitung dengar mulai lagi,
+    // riwayat dicatat lagi sesudah ambang tercapai lagi.
+    listenedSeconds = 0;
+    lastTimePos = 0;
+    trackStartedPlaying = false;
+    historyRecordedFor = -1;
     audio.currentTime = 0;
     await audio.play().catch(() => undefined);
     return;
   }
   playHistoryStack.push(queueIndex);
   if (shuffle && queue.length > 1) {
-    let next = queueIndex;
-    while (next === queueIndex) next = Math.floor(Math.random() * queue.length);
-    await playAt(next);
+    // Shuffle bag core: ambil dari kantong sampai habis, baru isi
+    // ulang (repeat semua / radio) — lagu baru diputar tidak
+    // langsung muncul lagi seperti acak naif lama.
+    while (shuffleBag.length > 0) {
+      const id = shuffleBag.shift() as string;
+      const idx = queue.findIndex((q) => q.videoId === id);
+      if (idx >= 0 && idx !== queueIndex) {
+        await playAt(idx);
+        void maybeRefillRadio();
+        return;
+      }
+    }
+    if (repeat === "all" || radioTail) {
+      await refillShuffleBag();
+      const id = shuffleBag.shift();
+      const idx = id ? queue.findIndex((q) => q.videoId === id) : -1;
+      if (idx >= 0) {
+        await playAt(idx);
+        void maybeRefillRadio();
+        return;
+      }
+    }
+    if (!auto) toast(t("Kantong acak habis — semua lagu sudah diputar sekali."), "info");
+    playHistoryStack.pop();
+    isPlaying = false;
+    updatePlayerBar();
     return;
   }
   if (queueIndex >= queue.length - 1 && radioTail && repeat !== "all") {
@@ -844,7 +1104,7 @@ function togglePlay(): void {
   if (!currentSong()) {
     // Belum ada antrean: putar lagu terakhir dari riwayat bila ada.
     const last = state.history[0]?.song;
-    if (last) playContext([last], 0, "Terakhir diputar", true); // label = kunci i18n, diterjemahkan saat render antrean
+    if (last) playContext([last], 0, "Terakhir diputar", true, true);
     else toast(t("Pilih lagu dulu untuk diputar."), "info");
     return;
   }
@@ -856,6 +1116,7 @@ function togglePlay(): void {
 }
 
 function stopPlayback(): void {
+  finalizeSkip();
   loadToken += 1;
   audio.pause();
   audio.removeAttribute("src");
@@ -863,7 +1124,11 @@ function stopPlayback(): void {
   queue = [];
   queueIndex = -1;
   queueLabel = "";
+  queueLabelIsKey = false;
   radioTail = false;
+  radioSeedId = "";
+  shuffleBag = [];
+  window.clearTimeout(radioRetryTimer);
   playHistoryStack = [];
   isPlaying = false;
   isLoadingTrack = false;
@@ -875,28 +1140,106 @@ function stopPlayback(): void {
   toast(t("Pemutaran dihentikan, antrean dikosongkan."), "info");
 }
 
-// Ekor radio: lagu terkait lagu yang sedang bunyi, diisi ulang saat sisa ≤ 3.
+// Ekor radio (0.3.0): seed ditambatkan ke konteks awal (bukan
+// ekor antrean yang bikin genre melantur), hasil related dikurasi
+// core (dedup versi, batas/spacing artis, durasi, hidden), dan
+// kegagalan TIDAK mati senyap: dicoba lagi dengan jeda, seed
+// digeser ke lagu antrean lain bila related-nya habis dikenal,
+// dan pengguna diberi tahu sekali bila radio benar-benar berhenti.
 async function maybeRefillRadio(): Promise<void> {
   if (!radioTail || refilling) return;
   const remaining = queue.length - 1 - queueIndex;
+  if (remaining > 3 && radioFailures === 0) return;
   if (remaining > 3) return;
-  const seed = currentSong();
-  if (!seed) return;
   refilling = true;
   try {
-    const related = await api.relatedSongs(seed.videoId);
-    const known = new Set(queue.map((s) => s.videoId));
-    const fresh = related.filter((s) => !known.has(s.videoId));
-    if (fresh.length > 0) {
-      queue = [...queue, ...fresh.slice(0, 20)];
-      renderQueue();
+    const known = new Set(queue.map((q) => q.videoId));
+    // Kandidat seed: konteks awal dulu, lalu lagu-lagu antrean
+    // terakhir — supaya satu seed yang related-nya habis tidak
+    // mengunci radio selamanya (bug mati senyap lama).
+    const seedCandidates = [
+      radioSeedId,
+      currentSong()?.videoId ?? "",
+      ...queue.slice(-5).map((q) => q.videoId).reverse(),
+    ].filter((id, i, arr) => id && arr.indexOf(id) === i);
+    let added = 0;
+    let lastError: unknown = null;
+    for (const seedId of seedCandidates) {
+      try {
+        const related = await api.relatedSongs(seedId);
+        const curated = await api.curateSongs(
+          related, [...known], state.hiddenSongs, state.hiddenArtists, 20,
+        );
+        const fresh = curated.filter((song) => !known.has(song.videoId));
+        if (fresh.length > 0) {
+          queue = [...queue, ...fresh];
+          added = fresh.length;
+          break;
+        }
+      } catch (e) {
+        lastError = e;
+      }
     }
-  } catch {
-    // Radio gagal diam saja — antrean konteks tetap jalan; error jujur hanya
-    // untuk aksi yang diminta pengguna langsung.
+    if (added > 0) {
+      radioFailures = 0;
+      radioToastShown = false;
+      renderQueue();
+      if (shuffle) {
+        // Tempel lagu radio baru ke kantong (diacak core), jangan
+        // reset kantong: lagu yang sudah diputar tidak muncul lagi.
+        const fresh = queue.slice(queue.length - added);
+        void api.shuffleBag(fresh, "", Date.now() % 2_147_483_647)
+          .then((bag) => { shuffleBag.push(...bag.map((b) => b.videoId)); })
+          .catch(() => undefined);
+      }
+      return;
+    }
+    // Gagal / semua sudah dikenal: jadwalkan coba lagi (jeda
+    // membesar), jangan tandai seed terkunci.
+    radioFailures += 1;
+    if (radioFailures <= 3) {
+      window.clearTimeout(radioRetryTimer);
+      radioRetryTimer = window.setTimeout(() => void maybeRefillRadio(), radioFailures * 15_000);
+    } else if (!radioToastShown) {
+      radioToastShown = true;
+      toast(
+        lastError
+          ? t("Radio terkait berhenti: {error}", { error: errMsg(lastError) })
+          : t("Radio terkait berhenti — tidak ada lagu terkait baru yang ditemukan."),
+        "error",
+      );
+    }
   } finally {
     refilling = false;
   }
+}
+
+// Catat riwayat hanya sesudah ambang dengar tercapai.
+function maybeRecordHistory(): void {
+  const song = currentSong();
+  if (!song || historyRecordedFor === loadToken) return;
+  const dur = Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : song.durationSeconds;
+  if (listenedSeconds >= 30 || (dur > 0 && listenedSeconds >= dur / 2)) {
+    historyRecordedFor = loadToken;
+    recordHistory(song);
+  }
+}
+
+// Meninggalkan lagu yang baru bunyi < 10 dtk tanpa tercatat =
+// skip cepat: sinyal negatif persisten untuk bobot Mix.
+function finalizeSkip(): void {
+  const song = currentSong();
+  if (!song || !trackStartedPlaying) return;
+  if (historyRecordedFor === loadToken || listenedSeconds >= 10) return;
+  const prev = state.skipStats[song.videoId];
+  state.skipStats[song.videoId] = {
+    count: (prev?.count ?? 0) + 1,
+    lastAt: Date.now(),
+    artist: song.artist,
+  };
+  persist();
 }
 
 function recordHistory(song: Song): void {
@@ -921,12 +1264,8 @@ function setupAudioEvents(): void {
     isPlaying = true;
     isLoadingTrack = false;
     consecutiveFailures = 0;
-    // Riwayat dicatat saat lagu benar-benar bunyi, sekali per pemuatan.
-    const song = currentSong();
-    if (song && historyRecordedFor !== loadToken) {
-      historyRecordedFor = loadToken;
-      recordHistory(song);
-    }
+    trackStartedPlaying = true;
+    lastTimePos = audio.currentTime || 0;
     updatePlayerBar();
     refreshPlayingRows();
     void maybeRefillRadio();
@@ -945,6 +1284,10 @@ function setupAudioEvents(): void {
     updatePlayerBar();
   });
   audio.addEventListener("ended", () => {
+    // Lagu selesai alami: ambang hampir pasti tercapai; pastikan
+    // tercatat walau timeupdate terakhir terlewat.
+    listenedSeconds = Math.max(listenedSeconds, audio.duration || listenedSeconds);
+    maybeRecordHistory();
     if (sleepAtSongEnd) { finishSleep(); return; }
     void nextTrack(true);
   });
@@ -970,6 +1313,15 @@ function setupAudioEvents(): void {
     })();
   });
   audio.addEventListener("timeupdate", () => {
+    // Akumulasi waktu dengar nyata (delta kecil saat bunyi;
+    // lompatan seek tidak dihitung).
+    const pos = audio.currentTime || 0;
+    const delta = pos - lastTimePos;
+    if (!audio.paused && delta > 0 && delta <= 2) {
+      listenedSeconds += delta;
+      maybeRecordHistory();
+    }
+    lastTimePos = pos;
     // Mode hemat: saat jendela tersembunyi/minimize, lewati update UI
     // (progress bar + sorotan lirik) — pemutaran & event ended tetap
     // jalan, jadi radio/antrean lanjut normal di latar.
@@ -1234,7 +1586,7 @@ function renderNav(): void {
 
 function thumb(song: Song, cls: string): string {
   return song.thumbnailUrl
-    ? `<img class="${cls}" src="${esc(song.thumbnailUrl)}" alt="" width="120" height="120" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='/logo.svg'" />`
+    ? `<img class="${cls}" src="${esc(song.thumbnailUrl)}" alt="" width="120" height="120" loading="lazy" decoding="async" data-thumb-fallback="1" />`
     : `<div class="${cls} thumb-fallback">${icon("music", 22)}</div>`;
 }
 
@@ -1261,7 +1613,7 @@ function songRow(song: Song, opts: RowOpts): string {
     <div class="row-main" data-action="play-song" data-list="${opts.list}" data-i="${opts.index}">
       <div class="row-title">${esc(song.title)}${opts.extraBadge ? ` <span class="badge">${esc(opts.extraBadge)}</span>` : ""}</div>
       <div class="row-sub muted">${esc(song.artist)}${song.album ? ` · ${esc(song.album)}` : ""}</div>
-      ${dl ? `<div class="row-progress"><div class="progress-track"><div class="progress-fill" data-dl-fill="${esc(song.videoId)}" style="width:${Math.min(100, Math.max(0, dl.percent))}%"></div></div><span class="small muted" data-dl-label="${esc(song.videoId)}">${esc(t("Mengunduh {n}%", { n: Math.round(dl.percent) }))}</span></div>` : ""}
+      ${dl ? `<div class="row-progress"><div class="progress-track"><div class="progress-fill" data-dl-fill="${esc(song.videoId)}" style="width:${Math.min(100, Math.max(0, dl.percent))}%"></div></div><span class="small muted" data-dl-label="${esc(song.videoId)}">${esc(downloadStatusLabel(dl))}</span></div>` : ""}
     </div>
     <div class="row-dur muted">${fmtDur(song.durationSeconds)}</div>
     <div class="row-actions">
@@ -1273,17 +1625,19 @@ function songRow(song: Song, opts: RowOpts): string {
           : `<button class="icon-btn ${alreadyDownloaded ? "done" : ""}" data-action="download-song" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t(alreadyDownloaded ? "Sudah terunduh" : "Unduh untuk offline"))}" ${alreadyDownloaded || dl ? "disabled" : ""}>${icon(alreadyDownloaded ? "check" : "download", 18)}</button>`
       }
       ${opts.deleteDownload ? `<button class="icon-btn" data-action="delete-download" data-video="${esc(song.videoId)}" title="${esc(t("Hapus unduhan"))}">${icon("trash", 18)}</button>` : ""}
+      <button class="icon-btn" data-action="hide-open" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 18)}</button>
     </div>
   </div>`;
 }
 
-function songCard(song: Song, list: string, index: number, sub: string, reason = ""): string {
+function songCard(song: Song, list: string, index: number, sub: string, reason = "", hideable = false): string {
   const isCurrent = currentSong()?.videoId === song.videoId;
   return `<div class="song-card ${isCurrent ? "current" : ""}" data-row-for="${esc(song.videoId)}">
     <button class="card-art" data-action="play-song" data-list="${list}" data-i="${index}" title="${esc(t("Putar {title}", { title: song.title }))}">
       ${thumb(song, "card-thumb")}
       <span class="card-play">${icon(isCurrent && isPlaying ? "pause" : "play", 22)}</span>
     </button>
+    ${hideable ? `<button class="icon-btn small card-hide" data-action="hide-open" data-list="${list}" data-i="${index}" title="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 15)}</button>` : ""}
     <div class="card-title" title="${esc(song.title)}">${esc(song.title)}</div>
     <div class="card-sub muted" title="${esc(song.artist)}">${esc(sub)}</div>
     ${reason ? `<div class="card-reason" title="${esc(reason)}">${esc(reason)}</div>` : ""}
@@ -1497,7 +1851,7 @@ function renderQueue(): void {
     <div class="drawer-head">
       <div>
         <h3>${t("Antrean")}</h3>
-        <div class="muted small">${esc(queueLabel ? t(queueLabel) : "—")}${radioTail ? ` · ${esc(t("radio terkait aktif"))}` : ""} · ${esc(t("{n} lagu", { n: queue.length }))}</div>
+        <div class="muted small">${esc(queueLabel ? (queueLabelIsKey ? t(queueLabel) : queueLabel) : "—")}${radioTail ? ` · ${esc(t("radio terkait aktif"))}` : ""} · ${esc(t("{n} lagu", { n: queue.length }))}</div>
       </div>
       <div class="drawer-head-actions">
         <button class="btn btn-ghost small" data-action="queue-clear" ${queue.length === 0 ? "disabled" : ""}>${t("Kosongkan")}</button>
@@ -1522,13 +1876,16 @@ function greeting(): string {
   return t("Selamat malam, Bos");
 }
 
-// --- Mix Harian: cermin persis DailyMix.kt Android 0.8.0 ---
-// Konstanta/formula sama; probe scripts/probe-daily-mix.py memirror
-// logika yang sama. Ubah di sini, ubah juga di Android + probe.
+// --- Mix Harian (0.3.0): algoritma di core Rust bersama ---
+// Bobot seed (decay half-life 30 hari, hanya komponen play yang
+// meluruh) dari mix_seed_weights, blend+kurasi+memori kemarin+
+// hidden dari daily_mix_blend. Di sini hanya orkestrasi: pilih
+// seed, ambil related paralel, cold start, cache berkunci alasan.
 
 const MIX_SEED_COUNT = 5;
 const MIX_MAX_SONGS = 28;
 const MIX_POOL_SIZE = 30;
+const MIX_MIN_SONGS = 8;
 
 interface MixSeedCandidate {
   song: Song;
@@ -1548,32 +1905,57 @@ function mixArtistKey(artist: string, videoId: string): string {
   return key || `id:${videoId}`;
 }
 
-function mixSeedCandidates(history: HistoryEntry[], likedSongs: Song[]): MixSeedCandidate[] {
-  const likedIds = new Set(likedSongs.map((s) => s.videoId));
-  const byId = new Map<string, MixSeedCandidate>();
-  history.forEach((entry, rank) => {
-    const song = entry.song;
-    if (!song.videoId) return;
-    const recentBonus = Math.max(0, 3.5 - rank * 0.35);
-    const weight =
-      1.0 + (likedIds.has(song.videoId) ? 6.0 : 0) +
-      Math.min(entry.playCount, 20) * 0.8 + recentBonus;
-    byId.set(song.videoId, {
-      song, weight, liked: likedIds.has(song.videoId),
-      playCount: entry.playCount, lastPlayedAt: entry.lastPlayedAt,
-    });
-  });
-  for (const song of likedSongs) {
-    if (!song.videoId || byId.has(song.videoId)) continue;
-    byId.set(song.videoId, { song, weight: 7.0, liked: true, playCount: 0, lastPlayedAt: 0 });
-  }
-  return [...byId.values()].sort(
-    (a, b) => b.weight - a.weight || b.lastPlayedAt - a.lastPlayedAt ||
-      a.song.videoId.localeCompare(b.song.videoId),
+function isHiddenSong(song: Song): boolean {
+  return (
+    state.hiddenSongs.includes(song.videoId) ||
+    state.hiddenArtists.includes(mixArtistKey(song.artist, song.videoId))
   );
 }
 
-// LCG 64-bit + FNV-1a tanggal, sama persis Android (BigInt supaya eksak).
+// Kandidat seed dari riwayat + disukai; bobot dari core (decay),
+// lalu penalti skip cepat lokal (sinyal yang tidak dikenal core):
+// tiap skip (maks 3 dihitung) memotong bobot jadi separuh.
+async function mixSeedCandidates(): Promise<MixSeedCandidate[]> {
+  const likedSongs = likedPlaylist().songs;
+  const likedIds = new Set(likedSongs.map((s) => s.videoId));
+  const byId = new Map<string, Omit<MixSeedCandidate, "weight">>();
+  for (const entry of state.history) {
+    if (!entry.song.videoId || isHiddenSong(entry.song)) continue;
+    byId.set(entry.song.videoId, {
+      song: entry.song,
+      liked: likedIds.has(entry.song.videoId),
+      playCount: entry.playCount,
+      lastPlayedAt: entry.lastPlayedAt,
+    });
+  }
+  for (const song of likedSongs) {
+    if (!song.videoId || byId.has(song.videoId) || isHiddenSong(song)) continue;
+    byId.set(song.videoId, { song, liked: true, playCount: 0, lastPlayedAt: 0 });
+  }
+  const base = [...byId.values()];
+  if (base.length === 0) return [];
+  const now = Date.now();
+  const weights = await api.mixSeedWeights(
+    base.map((c) => ({
+      liked: c.liked,
+      playCount: c.playCount,
+      // Belum pernah diputar: umur besar, komponen play nol anyway.
+      daysSinceLastPlayed: c.lastPlayedAt > 0 ? Math.max(0, (now - c.lastPlayedAt) / 86_400_000) : 3650,
+    })),
+  );
+  return base
+    .map((c, i) => {
+      const skips = Math.min(state.skipStats[c.song.videoId]?.count ?? 0, 3);
+      return { ...c, weight: (weights[i] ?? 1) * Math.pow(0.5, skips) };
+    })
+    .sort(
+      (a, b) => b.weight - a.weight || b.lastPlayedAt - a.lastPlayedAt ||
+        a.song.videoId.localeCompare(b.song.videoId),
+    );
+}
+
+// LCG 64-bit + FNV-1a tanggal untuk pilihan seed harian yang
+// stabil sepanjang hari (orkestrasi, bukan algoritma blend).
 function mixRng(seed: bigint): () => number {
   let st = seed === 0n ? 0x2545f4914f6cdd1dn : BigInt.asUintN(64, seed);
   return () => {
@@ -1583,7 +1965,7 @@ function mixRng(seed: bigint): () => number {
 }
 
 function mixDateSeed(dateKey: string): bigint {
-  let hash = 14695981039346656037n; // FNV-1a 64 offset basis
+  let hash = 14695981039346656037n;
   for (const ch of dateKey) {
     hash ^= BigInt(ch.codePointAt(0) ?? 0);
     hash = BigInt.asUintN(64, hash * 1099511628211n);
@@ -1616,68 +1998,105 @@ function pickMixSeeds(candidates: MixSeedCandidate[], rngSeed: bigint): MixSeedC
   return picked;
 }
 
-function mixReason(seed: MixSeedCandidate): string {
-  const who = seed.song.artist.split(",")[0].trim() || seed.song.title.trim() || t("lagu favorit Bos");
-  if (seed.liked) return t("karena Bos suka {who}", { who });
-  if (seed.playCount >= 3) return t("karena Bos sering putar {who}", { who });
-  return t("karena Bos dengar {who}", { who });
+// Label alasan dari reasonKey core, dalam bahasa UI AKTIF.
+function mixReasonLabel(entry: DailyMixEntry): string {
+  const who = entry.reasonArtist.split(",")[0].trim();
+  switch (entry.reasonKey) {
+    case "liked":
+      return t("karena Bos suka {who}", { who: who || t("lagu favorit Bos") });
+    case "frequent":
+      return t("karena Bos sering putar {who}", { who: who || t("lagu favorit Bos") });
+    case "cold_start":
+      return t("lagu populer untuk mulai dengar");
+    default: // "heard" dan kunci tak dikenal
+      return t("karena Bos dengar {who}", { who: who || t("lagu favorit Bos") });
+  }
 }
 
-function blendDailyMix(
-  seeds: MixSeedCandidate[], relatedBySeed: Song[][], knownIds: Set<string>,
-): DailyMixEntry[] {
-  const seedIds = new Set(seeds.map((s) => s.song.videoId));
+function normMixPicks(raw: unknown): DailyMixEntry[] {
+  if (!Array.isArray(raw)) return [];
   const out: DailyMixEntry[] = [];
   const seen = new Set<string>();
-  const pass = (allowKnown: boolean) => {
-    const maxLen = Math.max(0, ...relatedBySeed.map((l) => l.length));
-    for (let i = 0; i < maxLen; i++) {
-      for (let sIdx = 0; sIdx < seeds.length; sIdx++) {
-        if (out.length >= MIX_MAX_SONGS) return;
-        const song = relatedBySeed[sIdx]?.[i];
-        if (!song || !song.videoId) continue;
-        if (seedIds.has(song.videoId) || seen.has(song.videoId)) continue;
-        if (!allowKnown && knownIds.has(song.videoId)) continue;
-        seen.add(song.videoId);
-        out.push({ song, reason: mixReason(seeds[sIdx]) });
-      }
-    }
-  };
-  pass(false);
-  if (out.length < MIX_MAX_SONGS / 2) pass(true);
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const song = normSong(o.song);
+    if (!song || seen.has(song.videoId)) continue;
+    seen.add(song.videoId);
+    out.push({
+      song,
+      reasonKey: typeof o.reasonKey === "string" && o.reasonKey ? o.reasonKey : "heard",
+      reasonArtist: typeof o.reasonArtist === "string" ? o.reasonArtist : song.artist,
+    });
+  }
   return out;
+}
+
+// Cold start: pengguna baru / Mix terlalu tipis diisi lagu populer
+// (query mengikuti bahasa UI), tetap lewat blend core + hidden.
+async function coldStartGroup(): Promise<{ songs: Song[]; reasonKey: string; reasonArtist: string; weight: number } | null> {
+  const query = uiLang() === "en" ? "popular songs" : uiLang() === "zh" ? "热门歌曲" : "lagu populer Indonesia";
+  try {
+    const songs = await api.searchSongs(query);
+    if (songs.length === 0) return null;
+    return { songs, reasonKey: "cold_start", reasonArtist: "", weight: 1 };
+  } catch {
+    return null;
+  }
 }
 
 async function generateDailyMix(force: boolean): Promise<void> {
   const today = mixDateKey();
   if (!force && state.dailyMix?.date === today) return;
   if (!force && mixAttemptedFor === today) return;
-  const candidates = mixSeedCandidates(state.history, likedPlaylist().songs);
-  if (candidates.length === 0) return;
   mixAttemptedFor = today;
   mixLoading = true;
-  mixError = "";
+  mixError = null;
   if (view === "home") renderContent();
   try {
+    const candidates = await mixSeedCandidates();
     const seedBase = force ? BigInt(Date.now()) : mixDateSeed(today);
     const seeds = pickMixSeeds(candidates, seedBase);
     const relatedBySeed = await Promise.all(
       seeds.map((seed) => api.relatedSongs(seed.song.videoId).catch(() => [] as Song[])),
     );
-    if (relatedBySeed.every((l) => l.length === 0)) {
+    const groups = seeds
+      .map((seed, i) => ({
+        songs: relatedBySeed[i].filter((s) => s.videoId !== seed.song.videoId),
+        reasonKey: seed.liked ? "liked" : seed.playCount >= 3 ? "frequent" : "heard",
+        reasonArtist: seed.song.artist,
+        weight: seed.weight,
+      }))
+      .filter((g) => g.songs.length > 0);
+    // Memori kemarin: impression 2 hari terakhir + cache Mix lama.
+    const yesterdayIds = [
+      ...new Set([
+        ...state.mixMemory.filter((m) => m.date !== today).flatMap((m) => m.ids),
+        ...(state.dailyMix && state.dailyMix.date !== today
+          ? state.dailyMix.entries.map((e) => e.song.videoId)
+          : []),
+      ]),
+    ];
+    const blend = (gs: typeof groups) =>
+      api.dailyMixBlend(gs, yesterdayIds, state.hiddenSongs, state.hiddenArtists, MIX_MAX_SONGS)
+        .then(normMixPicks);
+    let entries = groups.length > 0 ? await blend(groups) : [];
+    if (entries.length < MIX_MIN_SONGS) {
+      const cold = await coldStartGroup();
+      if (cold) entries = await blend([...groups, cold]);
+    }
+    if (entries.length === 0) {
       throw new Error(t("lagu terkait tidak tersedia (offline?)"));
     }
-    const known = new Set<string>([
-      ...state.history.map((e) => e.song.videoId),
-      ...state.playlists.flatMap((pl) => pl.songs.map((s) => s.videoId)),
-    ]);
-    const entries = blendDailyMix(seeds, relatedBySeed, known);
-    if (entries.length === 0) throw new Error(t("mix kosong"));
     state.dailyMix = { date: today, generatedAt: Date.now(), entries };
+    state.mixMemory = [
+      { date: today, ids: entries.map((e) => e.song.videoId) },
+      ...state.mixMemory.filter((m) => m.date !== today),
+    ].slice(0, 3);
     persist(true);
   } catch (e) {
     // Offline/gagal: cache terakhir tetap tampil, tidak dikosongkan.
-    mixError = errMsg(e);
+    mixError = rawErr(e);
   } finally {
     mixLoading = false;
     if (view === "home") renderContent();
@@ -1703,7 +2122,8 @@ function homeView(): string {
       <p class="muted">${t("Mau dengar apa hari ini?")}</p>
     </header>`;
 
-  if (state.history.length === 0 && likedPlaylist().songs.length === 0) {
+  const isColdStart = state.history.length === 0 && likedPlaylist().songs.length === 0;
+  if (isColdStart) {
     html += `<section class="hero-card">
       <img src="/logo.svg" alt="" class="hero-logo" />
       <div>
@@ -1712,7 +2132,8 @@ function homeView(): string {
         <button class="btn btn-primary" data-action="nav" data-view="search">${icon("search", 16)} ${t("Cari lagu")}</button>
       </div>
     </section>`;
-  } else {
+  }
+  {
     if (recent.length > 0) html += `<section>
       <div class="section-head"><h2>${t("Terakhir diputar")}</h2></div>
       <div class="card-row">${recent.map((e, i) => songCard(e.song, "home-recent", i, e.song.artist)).join("")}</div>
@@ -1734,10 +2155,10 @@ function homeView(): string {
         mixLoading && !mix
           ? `<div class="skeleton-row">${"<div class=\"skeleton-card\"><div class=\"skeleton-art shimmer\"></div><div class=\"skeleton-line shimmer\"></div><div class=\"skeleton-line short shimmer\"></div></div>".repeat(6)}</div>`
           : mix && mix.entries.length > 0
-            ? `${mixError ? `<p class="muted small">${esc(t("Mix baru gagal diambil ({error}) — menampilkan mix terakhir.", { error: mixError }))}</p>` : ""}
-               <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, e.reason)).join("")}</div>`
+            ? `${mixError ? `<p class="muted small">${esc(t("Mix baru gagal diambil ({error}) — menampilkan mix terakhir.", { error: storedErrText(mixError) }))}</p>` : ""}
+               <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, mixReasonLabel(e), true)).join("")}</div>`
             : mixError
-              ? `<p class="error-line">${icon("alert", 16)} ${esc(t("Mix Harian gagal dibuat: {error}", { error: mixError }))} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
+              ? `<p class="error-line">${icon("alert", 16)} ${esc(t("Mix Harian gagal dibuat: {error}", { error: storedErrText(mixError) }))} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
               : `<p class="muted">${t("Mix Harian sedang disiapkan…")}</p>`
       }
     </section>`
@@ -1790,7 +2211,7 @@ function searchView(): string {
 
 function searchResultsHtml(): string {
   if (searchError) {
-    return `<p class="error-line">${icon("alert", 16)} ${esc(t("Pencarian gagal: {error}", { error: searchError }))}</p>`;
+    return `<p class="error-line">${icon("alert", 16)} ${esc(t("Pencarian gagal: {error}", { error: storedErrText(searchError) }))}</p>`;
   }
   if (searchLoading && searchResults.length === 0) {
     return `<div class="skeleton-list" aria-label="${esc(t("Mencari {query}", { query: searchQuery }))}">${'<div class="skeleton-row-item"><div class="skeleton-thumb shimmer"></div><div class="skeleton-lines"><div class="skeleton-line shimmer"></div><div class="skeleton-line short shimmer"></div></div></div>'.repeat(6)}</div>`;
@@ -1812,7 +2233,7 @@ function onSearchInput(value: string): void {
   if (!value.trim()) {
     searchResults = [];
     searchLoading = false;
-    searchError = "";
+    searchError = null;
     refreshSearchResults();
     return;
   }
@@ -1824,11 +2245,11 @@ function onSearchInput(value: string): void {
         const results = await api.searchSongs(value.trim());
         if (seq !== searchSeq) return;
         searchResults = results;
-        searchError = "";
+        searchError = null;
       } catch (e) {
         if (seq !== searchSeq) return;
         searchResults = [];
-        searchError = errMsg(e);
+        searchError = rawErr(e);
       } finally {
         if (seq === searchSeq) {
           searchLoading = false;
@@ -1954,9 +2375,9 @@ function downloadsView(): string {
       (p) => `<div class="song-row">
         <div class="row-thumb thumb-fallback">${icon("download", 20)}</div>
         <div class="row-main">
-          <div class="row-title">${esc(p.videoId)}</div>
+          <div class="row-title">${esc(findSongAnywhere(p.videoId)?.title ?? p.videoId)}</div>
           <div class="row-progress"><div class="progress-track"><div class="progress-fill" data-dl-fill="${esc(p.videoId)}" style="width:${Math.min(100, Math.max(0, p.percent))}%"></div></div>
-          <span class="small muted" data-dl-label="${esc(p.videoId)}">${esc(t("Mengunduh {n}%", { n: Math.round(p.percent) }))}${p.total > 0 ? ` · ${fmtBytes(p.downloaded)} / ${fmtBytes(p.total)}` : ""}</span></div>
+          <span class="small muted" data-dl-label="${esc(p.videoId)}">${esc(downloadStatusLabel(p))}</span></div>
         </div>
       </div>`,
     )
@@ -2032,6 +2453,9 @@ function statsView(): string {
         <button class="btn btn-soft" data-action="recap-copy">${icon("copy", 16)} ${t("Salin recap")}</button>
       </div>
     </header>
+    ${Object.values(state.skipStats).reduce((n, x) => n + x.count, 0) > 0
+      ? `<p class="muted small">${esc(t("{n} lagu dilewati cepat (kurang dari 10 detik) — Mix belajar dari itu.", { n: Object.values(state.skipStats).reduce((n, x) => n + x.count, 0) }))}</p>`
+      : ""}
     <div class="summary-grid">
       <div class="summary-card static"><span class="summary-icon">${icon("clock", 24)}</span>
         <span class="summary-main"><span class="summary-title">${esc(t("{n} menit", { n: totalMinutes.toLocaleString(localeTag()) }))}</span>
@@ -2120,7 +2544,7 @@ function recapData(): RecapData {
   for (const e of state.history) for (const ts of e.plays) hours[new Date(ts).getHours()] += 1;
   const fav = Math.max(...hours);
   return {
-    periodLabel: "Sepanjang waktu",
+    periodLabel: t("Sepanjang waktu"),
     totalMinutes,
     totalPlays,
     topSong: top ? { song: top.song, plays: top.playCount } : null,
@@ -2187,9 +2611,9 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
   ctx.font = font(58, true); ctx.fillStyle = white;
   ctx.fillText("WaveList", 204, 138);
   ctx.font = font(37); ctx.fillStyle = muted;
-  ctx.fillText(`Recap dengar · ${data.periodLabel}`, 204, 192);
+  ctx.fillText(`${t("Recap dengar")} · ${data.periodLabel}`, 204, 192);
 
-  label("TOTAL DENGAR", M, 302);
+  label(t("TOTAL DENGAR"), M, 302);
   const minutesText = data.totalMinutes.toLocaleString(localeTag());
   let minutesSize = 190;
   ctx.font = font(minutesSize, true);
@@ -2198,9 +2622,9 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
   }
   ctx.fillStyle = white; ctx.fillText(minutesText, M, 452);
   ctx.font = font(42); ctx.fillStyle = muted;
-  ctx.fillText(`menit dengar · ${data.totalPlays} putaran tercatat`, M, 512);
+  ctx.fillText(t("menit dengar · {n} putaran tercatat", { n: data.totalPlays }), M, 512);
 
-  label("LAGU TERATAS", M, 596);
+  label(t("LAGU TERATAS"), M, 596);
   card(M, 624, CW, 240);
   const artX = M + 28, artY = 654, artS = 180;
   const artwork = data.topSong?.song.thumbnailUrl
@@ -2220,26 +2644,26 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
   }
   const textX = artX + artS + 32, textW = W - M - 28 - textX;
   ctx.font = font(48, true); ctx.fillStyle = white;
-  ctx.fillText(ellipsize(data.topSong?.song.title ?? "Belum ada lagu teratas", textW), textX, 716);
+  ctx.fillText(ellipsize(data.topSong?.song.title ?? t("Belum ada lagu teratas"), textW), textX, 716);
   ctx.font = font(40); ctx.fillStyle = muted;
   ctx.fillText(ellipsize(data.topSong?.song.artist ?? "", textW), textX, 770);
   if (data.topSong) {
     ctx.font = font(36, true); ctx.fillStyle = green;
-    ctx.fillText(`${data.topSong.plays}× diputar`, textX, 822);
+    ctx.fillText(t("{n}× diputar", { n: data.topSong.plays }), textX, 822);
   }
 
   const halfW = (CW - 24) / 2, rightX = M + halfW + 24;
   card(M, 916, halfW, 190); card(rightX, 916, halfW, 190);
-  label("ARTIS TERATAS", M + 28, 968, 30);
+  label(t("ARTIS TERATAS"), M + 28, 968, 30);
   ctx.font = font(52, true); ctx.fillStyle = white;
   ctx.fillText(ellipsize(data.topArtist?.artist ?? "—", halfW - 56), M + 28, 1034);
   ctx.font = font(34); ctx.fillStyle = muted;
-  ctx.fillText(data.topArtist ? `${data.topArtist.plays}× diputar` : "belum ada data", M + 28, 1080);
-  label("JAM FAVORIT", rightX + 28, 968, 30);
+  ctx.fillText(data.topArtist ? t("{n}× diputar", { n: data.topArtist.plays }) : t("belum ada data"), M + 28, 1080);
+  label(t("JAM FAVORIT"), rightX + 28, 968, 30);
   ctx.font = font(52, true); ctx.fillStyle = white;
   ctx.fillText(data.favoriteHour !== null ? `${String(data.favoriteHour).padStart(2, "0")}.00` : "—", rightX + 28, 1034);
   ctx.font = font(34); ctx.fillStyle = muted;
-  ctx.fillText(ellipsize(data.favoriteHour !== null ? "paling sering dengar" : "belum ada data", halfW - 56), rightX + 28, 1080);
+  ctx.fillText(ellipsize(data.favoriteHour !== null ? t("paling sering dengar") : t("belum ada data"), halfW - 56), rightX + 28, 1080);
 
   const heights = [26,44,62,38,74,52,30,66,88,48,34,70,56,92,42,28,64,80,50,36,72,58,40,84,46,30,68,54,90,44,32,62,76,48,36,58];
   const colors = [cyan, teal, mint, green];
@@ -2250,9 +2674,9 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
   });
   ctx.globalAlpha = 1;
   ctx.font = font(34, true); ctx.fillStyle = white;
-  ctx.fillText("WaveList · dengarkan musikmu", M, 1296);
+  ctx.fillText(`WaveList · ${t("dengarkan musikmu")}`, M, 1296);
   ctx.font = font(26); ctx.fillStyle = muted;
-  const note = "dari riwayat di perangkat ini";
+  const note = t("dari riwayat di perangkat ini");
   ctx.fillText(note, W - M - ctx.measureText(note).width, 1296);
   return canvas;
 }
@@ -2315,9 +2739,9 @@ function importStatusLabel(row: ImportRow): { text: string; cls: string } {
     case "matched":
       return { text: row.song ? t("Cocok: {title} — {artist}", { title: row.song.title, artist: row.song.artist }) : t("Cocok"), cls: "success" };
     case "duplicate":
-      return { text: row.note || t("Duplikat, dilewati"), cls: "muted" };
+      return { text: row.noteKey ? t(row.noteKey) : t("Duplikat, dilewati"), cls: "muted" };
     case "failed":
-      return { text: row.note || t("Tidak ketemu yang cukup cocok"), cls: "error" };
+      return { text: row.noteKey ? t(row.noteKey) : t("Tidak ketemu yang cukup cocok"), cls: "error" };
   }
 }
 
@@ -2412,6 +2836,31 @@ function settingsView(): string {
     </section>
 
     <section class="settings-card">
+      <h2>${t("Tersembunyi dari Mix & radio")}</h2>
+      <p class="muted">${t("Lagu dan artis yang kamu sembunyikan tidak muncul di Mix Harian dan radio terkait. Playlist, riwayat, dan pencarian tidak terpengaruh.")}</p>
+      ${
+        state.hiddenSongs.length === 0 && state.hiddenArtists.length === 0
+          ? `<p class="muted small">${t("Belum ada yang disembunyikan. Pakai tombol mata tercoret pada lagu di Mix atau daftar lagu.")}</p>`
+          : `<div class="import-rows">
+              ${state.hiddenSongs.map((id) => {
+                const song = findSongAnywhere(id);
+                return `<div class="import-row"><span class="queue-meta">
+                  <span class="queue-title">${esc(song?.title ?? id)}</span>
+                  <span class="queue-sub muted">${esc(song?.artist ?? "")}</span></span>
+                  <button class="btn btn-ghost small" data-action="unhide-song" data-video="${esc(id)}">${t("Tampilkan lagi")}</button></div>`;
+              }).join("")}
+              ${state.hiddenArtists.map((key) => `<div class="import-row"><span class="queue-meta">
+                  <span class="queue-title">${esc(key)}</span>
+                  <span class="queue-sub muted">${t("artis")}</span></span>
+                  <button class="btn btn-ghost small" data-action="unhide-artist" data-artist="${esc(key)}">${t("Tampilkan lagi")}</button></div>`).join("")}
+            </div>
+            <div class="head-actions">
+              <button class="btn btn-soft" data-action="clear-hidden">${t("Tampilkan semuanya lagi")}</button>
+            </div>`
+      }
+    </section>
+
+    <section class="settings-card">
       <h2>${t("Cadangan")}</h2>
       <p class="muted">${esc(t("Satu file JSON berisi playlist (termasuk {name}), riwayat putar, dan pengaturan — format sama dengan WaveList Android, bisa saling impor. Unduhan tidak ikut; file audio bisa diunduh lagi dari playlist-nya.", { name: t(LIKED_NAME) }))}</p>
       <div class="head-actions">
@@ -2434,7 +2883,7 @@ function settingsView(): string {
                </button>`
         }
       </div>
-      ${importError ? `<p class="error-line">${icon("alert", 16)} ${esc(importError)}</p>` : ""}
+      ${importError ? `<p class="error-line">${icon("alert", 16)} ${esc(storedErrText(importError))}</p>` : ""}
       ${
         importRows.length > 0
           ? `<div class="import-progress">
@@ -2484,11 +2933,11 @@ function settingsView(): string {
 async function startPlaylistImport(link: string): Promise<void> {
   const trimmed = link.trim();
   if (!trimmed) {
-    importError = t("Tempel link playlist-nya dulu, Bos.");
+    importError = { key: "Tempel link playlist-nya dulu, Bos." };
     renderContent();
     return;
   }
-  importError = "";
+  importError = null;
   importCancelled = false;
   importRows = [];
   importPhase = "fetching";
@@ -2498,7 +2947,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     fetched = await api.fetchPlaylist(trimmed);
   } catch (e) {
     importPhase = "idle";
-    importError = t("Gagal mengambil playlist: {error}", { error: errMsg(e) });
+    importError = { key: "Gagal mengambil playlist: {error}", params: { error: errMsg(e) } };
     renderContent();
     return;
   }
@@ -2515,7 +2964,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     },
     status: "pending" as ImportStatus,
     song: null,
-    note: "",
+    noteKey: "",
   }));
   importPhase = "matching";
   renderContent();
@@ -2540,7 +2989,7 @@ async function startPlaylistImport(link: string): Promise<void> {
       if (seen.has(directId)) {
         row.status = "duplicate";
         row.song = song;
-        row.note = t("Lagu yang sama sudah ada di playlist ini");
+        row.noteKey = "Lagu yang sama sudah ada di playlist ini";
       } else {
         seen.add(directId);
         row.status = "matched";
@@ -2559,11 +3008,11 @@ async function startPlaylistImport(link: string): Promise<void> {
     }
     if (!found) {
       row.status = "failed";
-      row.note = t("Tidak ketemu yang cukup cocok");
+      row.noteKey = "Tidak ketemu yang cukup cocok";
     } else if (seen.has(found.videoId)) {
       row.status = "duplicate";
       row.song = found;
-      row.note = t("Hasil cocoknya lagu yang sama dengan lagu lain");
+      row.noteKey = "Hasil cocoknya lagu yang sama dengan lagu lain";
     } else {
       seen.add(found.videoId);
       row.status = "matched";
@@ -2574,7 +3023,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     for (const row of importRows) {
       if (row.status === "searching" || row.status === "pending") {
         row.status = "failed";
-        row.note = t("Dibatalkan sebelum sempat dicocokkan");
+        row.noteKey = "Dibatalkan sebelum sempat dicocokkan";
       }
     }
   }
@@ -2616,7 +3065,7 @@ function saveImportedPlaylist(name: string): void {
   persist(true);
   importPhase = "idle";
   importRows = [];
-  importError = "";
+  importError = null;
   view = "playlists";
   renderAll();
 }
@@ -2641,6 +3090,10 @@ function buildBackup(): unknown {
       playCount: e.playCount,
       plays: e.plays,
     })),
+    hiddenSongs: state.hiddenSongs,
+    hiddenArtists: state.hiddenArtists,
+    mixMemory: state.mixMemory,
+    skipStats: state.skipStats,
     settings: {
       quality: backupQuality(state.settings.quality),
       downloadQuality: state.settings.downloadQuality
@@ -2769,6 +3222,33 @@ function mergeBackup(raw: unknown): { playlistsAdded: number; songsAdded: number
   state.history.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
   state.history = state.history.slice(0, MAX_HISTORY);
 
+  // Field opsional desktop (cadangan Android lama tidak punya):
+  // gabung tanpa menimpa yang sudah ada.
+  if (Array.isArray(root.hiddenSongs)) {
+    for (const id of root.hiddenSongs) {
+      if (typeof id === "string" && !state.hiddenSongs.includes(id)) state.hiddenSongs.push(id);
+    }
+  }
+  if (Array.isArray(root.hiddenArtists)) {
+    for (const a of root.hiddenArtists) {
+      if (typeof a === "string" && !state.hiddenArtists.includes(a)) state.hiddenArtists.push(a);
+    }
+  }
+  if (root.skipStats && typeof root.skipStats === "object") {
+    for (const [id, v] of Object.entries(root.skipStats as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const st = v as Record<string, unknown>;
+      if (typeof st.count !== "number") continue;
+      const prev = state.skipStats[id];
+      if (!prev || st.count > prev.count) {
+        state.skipStats[id] = {
+          count: Math.floor(st.count),
+          lastAt: typeof st.lastAt === "number" ? st.lastAt : 0,
+          artist: typeof st.artist === "string" ? st.artist : "",
+        };
+      }
+    }
+  }
   const s = (root.settings ?? {}) as Record<string, unknown>;
   const quality = normQuality(s.quality);
   if (quality) state.settings.quality = quality;
@@ -2880,11 +3360,16 @@ let lyricsOpen = false;
 let lyricsFor: string | null = null;
 let lyricsData: LyricsResult | null = null;
 let lyricsLoading = false;
-let lyricsError = "";
+let lyricsError: StoredError | null = null;
 let lyricsTranslated: string[] | null = null;
 let lyricsTranslatedTarget = ""; // bahasa tujuan lyricsTranslated saat ini
 let showTranslation = false;
 let translating = false;
+// Romanisasi (0.3.0, core): baris kosong dari core = aksara tidak
+// didukung, baris itu tidak menampilkan romanisasi.
+let lyricsRomanized: string[] | null = null;
+let showRomanization = false;
+let romanizing = false;
 let activeLyricIndex = -1;
 let lyricsUserScrollUntil = 0;
 let lyricsFetchSeq = 0; // abaikan hasil fetch lirik yang sudah diganti retry
@@ -2947,12 +3432,14 @@ async function openLyrics(): Promise<void> {
     lyricsFor = song.videoId;
     lyricsOffsetMs = loadLyricsOffset(song.videoId);
     lyricsData = null;
+    lyricsRomanized = null;
+    showRomanization = false;
     lyricsTranslated = null;
     lyricsTranslatedTarget = "";
     showTranslation = false;
     activeLyricIndex = -1;
     lyricsLoading = true;
-    lyricsError = "";
+    lyricsError = null;
     const seq = ++lyricsFetchSeq;
     renderLyricsOverlay();
     try {
@@ -2964,7 +3451,7 @@ async function openLyrics(): Promise<void> {
         source: result.source ?? "",
       };
     } catch (e) {
-      if (lyricsFor === song.videoId && seq === lyricsFetchSeq) lyricsError = errMsg(e);
+      if (lyricsFor === song.videoId && seq === lyricsFetchSeq) lyricsError = rawErr(e);
     } finally {
       if (seq === lyricsFetchSeq) {
         lyricsLoading = false;
@@ -3017,7 +3504,7 @@ function renderLyricsOverlay(): void {
   const body = lyricsLoading
     ? `<div class="lyrics-status"><span class="spinner big"></span><p>${t("Mengambil lirik…")}</p></div>`
     : lyricsError
-      ? `<div class="lyrics-status">${icon("alert", 36)}<p>${esc(t("Lirik gagal diambil: {error}", { error: lyricsError }))}</p>
+      ? `<div class="lyrics-status">${icon("alert", 36)}<p>${esc(t("Lirik gagal diambil: {error}", { error: storedErrText(lyricsError) }))}</p>
          <button class="btn btn-soft" data-action="lyrics-retry">${t("Coba lagi")}</button></div>`
       : lines.length === 0
         ? `<div class="lyrics-status">${icon("lyrics", 36)}<p>${t("Lirik untuk lagu ini tidak ditemukan.")}</p></div>`
@@ -3025,8 +3512,10 @@ function renderLyricsOverlay(): void {
              ${lines
                .map((line, i) => {
                  const translated = showTranslation ? lyricsTranslated?.[i] : undefined;
+                 const romanized = showRomanization ? lyricsRomanized?.[i] : undefined;
                  return `<button class="lyric-line ${i === activeLyricIndex ? "active" : ""}" data-action="lyric-seek" data-i="${i}" data-start="${line.startMs}">
                    <span class="lyric-text">${esc(line.text || "♪")}</span>
+                   ${romanized ? `<span class="lyric-romanization">${esc(romanized)}</span>` : ""}
                    ${translated ? `<span class="lyric-translation">${esc(translated)}</span>` : ""}
                  </button>`;
                })
@@ -3053,6 +3542,9 @@ function renderLyricsOverlay(): void {
           <button class="btn btn-soft small" data-action="lyrics-retry" ${lyricsLoading ? "disabled" : ""}>${icon("refresh", 15)} ${esc(t("Cari lirik lagi"))}</button>
           <button class="btn btn-soft small ${showTranslation ? "on" : ""}" data-action="lyrics-translate" ${lines.length === 0 || translating ? "disabled" : ""}>
             ${translating ? '<span class="spinner"></span>' : icon("globe", 15)} ${esc(t("Terjemahan"))}
+          </button>
+          <button class="btn btn-soft small ${showRomanization ? "on" : ""}" data-action="lyrics-romanize" ${lines.length === 0 || romanizing ? "disabled" : ""} title="${esc(t("Tampilkan romanisasi (Latin) untuk lirik Hangul/Kana/Kiril/Arab"))}">
+            ${romanizing ? '<span class="spinner"></span>' : icon("lyrics", 15)} ${esc(t("Romanisasi"))}
           </button>
           <button class="icon-btn" data-action="close-lyrics" title="${esc(t("Tutup lirik (Esc)"))}">${icon("chevronDown", 24)}</button>
         </div>
@@ -3090,6 +3582,37 @@ function updateLyricsActive(forceScroll = false): void {
   // Tombol play di kaki overlay ikut status.
   const footPlay = $(".lyrics-foot .play-btn");
   if (footPlay) footPlay.innerHTML = icon(isPlaying ? "pause" : "play", 28);
+}
+
+async function toggleRomanization(): Promise<void> {
+  if (!lyricsData || lyricsData.lines.length === 0 || romanizing) return;
+  if (showRomanization) {
+    showRomanization = false;
+    renderLyricsOverlay();
+    return;
+  }
+  if (lyricsRomanized) {
+    showRomanization = true;
+    renderLyricsOverlay();
+    return;
+  }
+  romanizing = true;
+  renderLyricsOverlay();
+  try {
+    const out = await api.romanizeLines(lyricsData.lines.map((l) => l.text));
+    lyricsRomanized = lyricsData.lines.map((_, i) => (typeof out[i] === "string" ? out[i] : ""));
+    if (lyricsRomanized.every((r) => !r.trim())) {
+      showRomanization = false;
+      toast(t("Romanisasi tidak tersedia untuk lirik ini."), "info");
+    } else {
+      showRomanization = true;
+    }
+  } catch (e) {
+    toast(t("Romanisasi gagal: {error}", { error: errMsg(e) }), "error");
+  } finally {
+    romanizing = false;
+    renderLyricsOverlay();
+  }
 }
 
 async function toggleTranslation(): Promise<void> {
@@ -3157,7 +3680,7 @@ async function startDownload(song: Song): Promise<void> {
     percent: 0,
     downloaded: 0,
     total: 0,
-    status: "downloading",
+    status: "queued",
     error: null,
   });
   renderNav();
@@ -3184,6 +3707,11 @@ async function startDownload(song: Song): Promise<void> {
   }
 }
 
+function downloadStatusLabel(p: DownloadProgress): string {
+  if (p.status === "queued") return t("Menunggu antrean unduhan…");
+  return `${t("Mengunduh {n}%", { n: Math.round(p.percent) })}${p.total > 0 ? ` · ${fmtBytes(p.downloaded)} / ${fmtBytes(p.total)}` : ""}`;
+}
+
 function onDownloadProgress(p: DownloadProgress): void {
   const status = (p.status ?? "").toLowerCase();
   if (status === "done" || status === "complete" || status === "completed" || status === "finished") {
@@ -3198,7 +3726,7 @@ function onDownloadProgress(p: DownloadProgress): void {
     activeDownloads.delete(p.videoId);
     renderNav();
     renderContent();
-    toast(t("Unduhan gagal: {error}", { error: p.error || t("error tidak diketahui") }), "error");
+    toast(t("Unduhan gagal: {error}", { error: p.error ? errMsg(p.error) : t("error tidak diketahui") }), "error");
     return;
   }
   activeDownloads.set(p.videoId, p);
@@ -3208,7 +3736,7 @@ function onDownloadProgress(p: DownloadProgress): void {
   const label = $(`[data-dl-label="${CSS.escape(p.videoId)}"]`);
   if (fill) fill.style.width = `${Math.min(100, Math.max(0, p.percent))}%`;
   if (label) {
-    label.textContent = `${t("Mengunduh {n}%", { n: Math.round(p.percent) })}${p.total > 0 ? ` · ${fmtBytes(p.downloaded)} / ${fmtBytes(p.total)}` : ""}`;
+    label.textContent = downloadStatusLabel(p);
   }
   if (!fill && view === "downloads") renderContent();
 }
@@ -3303,11 +3831,25 @@ function renderContent(): void {
 // Ganti bahasa UI: render ulang semua permukaan tanpa restart.
 // Player bar dibangun ulang (judul tombol statis), overlay lirik
 // ikut bila terbuka; target terjemahan "follow" bisa ikut berubah.
-function applyLanguageChange(): void {
+function applyStaticLabels(): void {
   document.documentElement.lang = uiLang() === "zh" ? "zh-CN" : uiLang();
   $("#main-nav")?.setAttribute("aria-label", t("Navigasi utama"));
   $("#queue-drawer")?.setAttribute("aria-label", t("Antrean putar"));
   $("#lyrics-overlay")?.setAttribute("aria-label", t("Lirik"));
+  $("#brand-logo")?.setAttribute("alt", t("Logo WaveList"));
+  if (isTauri) {
+    void api.setTrayLabels({
+      playPause: t("Putar/Jeda"),
+      next: t("Berikutnya"),
+      previous: t("Sebelumnya"),
+      show: t("Buka WaveList"),
+      quit: t("Keluar"),
+    });
+  }
+}
+
+function applyLanguageChange(): void {
+  applyStaticLabels();
   lastPlayerSongId = null;
   renderPlayerBar();
   renderAll();
@@ -3402,12 +3944,17 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       }
       // Label antrean: nama playlist apa adanya, label daftar sebagai
       // kunci i18n (diterjemahkan saat render antrean).
-      const label =
-        listName === "playlist" && openPlaylistId
-          ? (state.playlists.find((p) => p.id === openPlaylistId)?.name ?? "Playlist")
-          : (LIST_LABEL[listName] ?? "Antrean");
+      const fromPlaylist = listName === "playlist" && openPlaylistId;
+      const playlist = fromPlaylist
+        ? state.playlists.find((p) => p.id === openPlaylistId)
+        : undefined;
+      const label = playlist
+        ? playlistDisplayName(playlist)
+        : (LIST_LABEL[listName] ?? "Antrean");
       // Unduhan: tanpa ekor radio (niatnya offline). Lainnya: konteks + radio.
-      playContext(list, i, label, listName !== "downloads");
+      // Nama playlist pengguna tidak diterjemahkan; label daftar
+      // adalah kunci i18n.
+      playContext(list, i, label, listName !== "downloads", !playlist);
       break;
     }
     case "toggle-play":
@@ -3424,6 +3971,8 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       break;
     case "shuffle":
       shuffle = !shuffle;
+      if (shuffle) void refillShuffleBag();
+      else shuffleBag = [];
       updatePlayerBar();
       toast(t(shuffle ? "Acak nyala." : "Acak mati."), "info");
       break;
@@ -3450,6 +3999,38 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       if (song) toggleLike(song);
       break;
     }
+    case "hide-open": {
+      const song = songFromList(el);
+      if (song) hideModal(song);
+      break;
+    }
+    case "hide-song":
+      closeModal();
+      if (pendingModalSong) applyHide(pendingModalSong, false);
+      break;
+    case "hide-artist":
+      closeModal();
+      if (pendingModalSong) applyHide(pendingModalSong, true);
+      break;
+    case "unhide-song":
+      state.hiddenSongs = state.hiddenSongs.filter((id) => id !== el.dataset.video);
+      persist(true);
+      renderContent();
+      toast(t("Lagu ditampilkan lagi di Mix & radio."), "success");
+      break;
+    case "unhide-artist":
+      state.hiddenArtists = state.hiddenArtists.filter((a) => a !== el.dataset.artist);
+      persist(true);
+      renderContent();
+      toast(t("Artis ditampilkan lagi di Mix & radio."), "success");
+      break;
+    case "clear-hidden":
+      state.hiddenSongs = [];
+      state.hiddenArtists = [];
+      persist(true);
+      renderContent();
+      toast(t("Semua lagu dan artis ditampilkan lagi."), "success");
+      break;
     case "add-to-playlist-open": {
       const song = songFromList(el);
       if (song) addToPlaylistModal(song);
@@ -3550,7 +4131,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       const playlist = state.playlists.find((p) => p.id === openPlaylistId);
       if (playlist && playlist.songs.length > 0) {
         shuffle = false;
-        playContext(playlist.songs, 0, playlist.name, true);
+        playContext(playlist.songs, 0, playlistDisplayName(playlist), true);
       }
       break;
     }
@@ -3558,8 +4139,15 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       const playlist = state.playlists.find((p) => p.id === openPlaylistId);
       if (playlist && playlist.songs.length > 0) {
         shuffle = true;
-        const start = Math.floor(Math.random() * playlist.songs.length);
-        playContext(playlist.songs, start, playlist.name, true);
+        // Urutan awal dari shuffle bag core, bukan acak naif.
+        let start = 0;
+        try {
+          const bag = await api.shuffleBag(playlist.songs, "", Date.now() % 2_147_483_647);
+          const firstId = bag[0]?.videoId;
+          const idx = playlist.songs.findIndex((song) => song.videoId === firstId);
+          if (idx >= 0) start = idx;
+        } catch { /* backend lama: mulai dari lagu pertama */ }
+        playContext(playlist.songs, start, playlistDisplayName(playlist), true);
         updatePlayerBar();
       }
       break;
@@ -3595,7 +4183,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "downloads-play-all":
       if (downloads.length > 0) {
         shuffle = false;
-        playContext(downloads.map((d) => d.song), 0, "Unduhan", false);
+        playContext(downloads.map((d) => d.song), 0, "Unduhan", false, true);
       }
       break;
     case "downloads-refresh":
@@ -3624,6 +4212,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       playHistoryStack = playHistoryStack
         .filter((h) => h !== i)
         .map((h) => (h > i ? h - 1 : h));
+      shuffleBag = shuffleBag.filter((id) => queue.some((q) => q.videoId === id));
       renderQueue();
       break;
     }
@@ -3642,6 +4231,9 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       break;
     case "lyrics-translate":
       await toggleTranslation();
+      break;
+    case "lyrics-romanize":
+      await toggleRomanization();
       break;
     case "lyrics-offset-dec":
       setLyricsOffset(lyricsOffsetMs - 500);
@@ -3667,7 +4259,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "search-clear":
       searchQuery = "";
       searchResults = [];
-      searchError = "";
+      searchError = null;
       renderContent();
       $<HTMLInputElement>("#search-input")?.focus();
       break;
@@ -3700,7 +4292,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       break;
     case "share-open-release":
       try {
-        await api.openPath(RELEASES_URL);
+        await api.openUrl(RELEASES_URL);
       } catch (e) {
         toast(t("Buka halaman rilis gagal: {error}", { error: errMsg(e) }), "error");
       }
@@ -3746,7 +4338,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "import-reset":
       importPhase = "idle";
       importRows = [];
-      importError = "";
+      importError = null;
       renderContent();
       break;
     case "modal-close":
@@ -3772,6 +4364,14 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
 }
 
 function setupGlobalEvents(): void {
+  // Fallback thumbnail rusak tanpa handler inline (CSP ketat).
+  document.addEventListener("error", (e) => {
+    const img = e.target as HTMLImageElement;
+    if (img?.tagName === "IMG" && img.dataset.thumbFallback) {
+      delete img.dataset.thumbFallback;
+      img.src = "/logo.svg";
+    }
+  }, true);
   document.addEventListener("click", (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-action]");
     if (!target) return;
@@ -3871,10 +4471,7 @@ async function setupBackendEvents(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function init(): Promise<void> {
-  document.documentElement.lang = uiLang() === "zh" ? "zh-CN" : uiLang();
-  $("#main-nav")?.setAttribute("aria-label", t("Navigasi utama"));
-  $("#queue-drawer")?.setAttribute("aria-label", t("Antrean putar"));
-  $("#lyrics-overlay")?.setAttribute("aria-label", t("Lirik"));
+  applyStaticLabels();
   renderPlayerBar();
   setupAudioEvents();
   setupMediaSession();
