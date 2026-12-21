@@ -215,6 +215,13 @@ pub fn core_err_code(e: &wavelist_core::CoreError) -> String {
         },
         CoreError::Parse(_) => err_code("parse_response"),
         CoreError::Blocked(_) => err_code("blocked"),
+        CoreError::Import(code) => match code.as_str() {
+            "curated_ytm" => err_code("playlist_curated"),
+            "radio_mix" => err_code("playlist_radio_mix"),
+            "invalid_link" => err_code("playlist_invalid_link"),
+            "spotify_not_found" => err_code("playlist_spotify_not_found"),
+            _ => err_code("playlist_not_readable"),
+        },
         CoreError::NoStream(_) => err_code("no_stream"),
     }
 }

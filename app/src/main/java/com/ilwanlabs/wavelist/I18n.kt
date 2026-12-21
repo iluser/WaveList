@@ -170,6 +170,11 @@ object I18n {
         "Gagal memutar: jaringan putus/terlalu lambat. Lagu terunduh tetap bisa diputar offline dari tab Unduhan." to "Playback failed: network dropped/too slow. Downloaded songs can still play offline from the Downloads tab.",
         "Gagal memutar: server menolak (HTTP %d). Ketuk lagu untuk mencoba lagi." to "Playback failed: server refused (HTTP %d). Tap the song to try again.",
         "Gagal mengambil playlist." to "Failed to fetch the playlist.",
+        "Playlist kurasi YouTube Music tidak bisa diimpor tanpa login Google — YouTube tidak membuka isinya untuk akses anonim, jadi menunggu tidak akan membantu. Impor playlist publik biasa, atau simpan lagu-lagunya ke playlist buatanmu di YouTube Music lalu impor link playlist itu." to "YouTube Music curated playlists can't be imported without a Google login — YouTube doesn't expose their contents to anonymous access, so waiting won't help. Import a regular public playlist, or save its songs to a playlist of your own in YouTube Music and import that playlist's link.",
+        "Itu link Mix/radio otomatis YouTube, bukan playlist tetap. Buka playlist aslinya lalu bagikan link playlist-nya." to "That's a YouTube auto Mix/radio link, not a fixed playlist. Open the actual playlist and share its playlist link.",
+        "Link tidak dikenali. Tempel link playlist publik Spotify (open.spotify.com/playlist/…) atau YouTube/YouTube Music (…/playlist?list=…)." to "Link not recognized. Paste a public Spotify playlist link (open.spotify.com/playlist/…) or a YouTube/YouTube Music one (…/playlist?list=…).",
+        "Tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah." to "No songs could be read — the playlist may be private, empty, or the link is wrong.",
+        "Playlist Spotify tidak ketemu — pastikan link playlist publik yang benar." to "Spotify playlist not found — make sure it's a correct public playlist link.",
         "Gagal mengganti kualitas." to "Failed to change quality.",
         "Gagal%s: %s" to "Failed%s: %s",
         "Ganti nama playlist" to "Rename playlist",
@@ -629,6 +634,11 @@ object I18n {
         "Gagal memutar: jaringan putus/terlalu lambat. Lagu terunduh tetap bisa diputar offline dari tab Unduhan." to "播放失败：网络中断/太慢。已下载歌曲仍可在“下载”标签中离线播放。",
         "Gagal memutar: server menolak (HTTP %d). Ketuk lagu untuk mencoba lagi." to "播放失败：服务器拒绝（HTTP %d）。点按歌曲重试。",
         "Gagal mengambil playlist." to "获取歌单失败。",
+        "Playlist kurasi YouTube Music tidak bisa diimpor tanpa login Google — YouTube tidak membuka isinya untuk akses anonim, jadi menunggu tidak akan membantu. Impor playlist publik biasa, atau simpan lagu-lagunya ke playlist buatanmu di YouTube Music lalu impor link playlist itu." to "YouTube Music 精选歌单无法在不登录 Google 的情况下导入——YouTube 不向匿名访问开放其内容，等待也没有用。请导入普通公开歌单，或先把歌曲保存到你在 YouTube Music 自建的歌单，再导入该歌单链接。",
+        "Itu link Mix/radio otomatis YouTube, bukan playlist tetap. Buka playlist aslinya lalu bagikan link playlist-nya." to "这是 YouTube 自动 Mix/电台链接，不是固定歌单。请打开原歌单并分享其歌单链接。",
+        "Link tidak dikenali. Tempel link playlist publik Spotify (open.spotify.com/playlist/…) atau YouTube/YouTube Music (…/playlist?list=…)." to "无法识别该链接。请粘贴 Spotify 公开歌单链接（open.spotify.com/playlist/…）或 YouTube/YouTube Music 链接（…/playlist?list=…）。",
+        "Tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah." to "未能读取到任何歌曲——歌单可能为私密、为空，或链接有误。",
+        "Playlist Spotify tidak ketemu — pastikan link playlist publik yang benar." to "未找到该 Spotify 歌单——请确认是正确的公开歌单链接。",
         "Gagal mengganti kualitas." to "更改音质失败。",
         "Gagal%s: %s" to "失败%s：%s",
         "Ganti nama playlist" to "重命名歌单",
@@ -959,6 +969,17 @@ fun tf(template: String, vararg args: Any?): String =
  */
 fun localizedError(e: Throwable?, fallback: String): String {
     val msg = e?.message ?: ""
+    // Kode impor playlist dari core (impor_playlist:<kode>) dipetakan
+    // ke kalimat spesifik per bahasa — bukan pesan generik.
+    Regex("impor_playlist:([a-z_]+)").find(msg)?.groupValues?.get(1)?.let { code ->
+        return when (code) {
+            "curated_ytm" -> t("Playlist kurasi YouTube Music tidak bisa diimpor tanpa login Google — YouTube tidak membuka isinya untuk akses anonim, jadi menunggu tidak akan membantu. Impor playlist publik biasa, atau simpan lagu-lagunya ke playlist buatanmu di YouTube Music lalu impor link playlist itu.")
+            "radio_mix" -> t("Itu link Mix/radio otomatis YouTube, bukan playlist tetap. Buka playlist aslinya lalu bagikan link playlist-nya.")
+            "invalid_link" -> t("Link tidak dikenali. Tempel link playlist publik Spotify (open.spotify.com/playlist/…) atau YouTube/YouTube Music (…/playlist?list=…).")
+            "spotify_not_found" -> t("Playlist Spotify tidak ketemu — pastikan link playlist publik yang benar.")
+            else -> t("Tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah.")
+        }
+    }
     val http = Regex("HTTP (\\d{3})").find(msg)?.groupValues?.get(1)
     return when {
         msg.contains("kuota", ignoreCase = true) ||

@@ -32,9 +32,14 @@
       "icons/icon.ico"
     ],
     "longDescription": "WaveList Desktop: cari dan putar lagu YouTube Music tanpa login, lirik sinkron, unduhan offline, impor playlist Spotify/YouTube.",
-    "shortDescription": "Pemutar musik YouTube Music anonim"
+    "shortDescription": "Pemutar musik YouTube Music anonim",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   },
   "identifier": "com.ilwanlabs.wavelist.desktop",
   "productName": "WaveList",
-  "version": "0.3.0"
+  "version": "0.3.1"
 }

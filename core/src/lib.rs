@@ -194,6 +194,12 @@ pub enum CoreError {
     Blocked(String),
     #[error("stream tidak tersedia: {0}")]
     NoStream(String),
+    /// Gagal impor playlist dengan kode stabil (curated_ytm,
+    /// radio_mix, invalid_link, not_readable, spotify_not_found).
+    /// UI memetakan kode -> kalimat per bahasa; pesan mentah ini
+    /// tidak ditampilkan apa adanya.
+    #[error("impor_playlist:{0}")]
+    Import(String),
 }
 
 type CoreResult<T> = Result<T, CoreError>;
@@ -1757,9 +1763,7 @@ fn fetch_spotify_playlist(id: &str) -> CoreResult<ImportedPlaylist> {
         .map_err(|e| CoreError::Network(e.to_string()))?;
     let status = resp.status();
     if status.as_u16() == 404 {
-        return Err(CoreError::Blocked(
-            "playlist Spotify tidak ketemu — pastikan link playlist publik yang benar".to_string(),
-        ));
+        return Err(CoreError::Import("spotify_not_found".to_string()));
     }
     if !status.is_success() {
         return Err(CoreError::Http(format!("Spotify embed status {status}")));
@@ -1805,12 +1809,17 @@ fn find_continuation_token(value: &Value) -> Option<String> {
 }
 
 fn fetch_youtube_playlist(list_id: &str) -> CoreResult<ImportedPlaylist> {
-    if list_id.starts_with("RD") {
-        return Err(CoreError::Blocked(
-            "itu link Mix/radio otomatis YouTube, bukan playlist biasa — \
-             buka playlist aslinya lalu bagikan link playlist-nya"
-                .to_string(),
-        ));
+    // RDCLAK5uy_... = playlist kurasi YouTube Music. Terbukti
+    // 21 Des 2026 dari wkmserver: browse VL+RDCLAK anonim kembali
+    // kosong (hanya microformat), ANDROID_MUSIC 404, next tanpa lagu
+    // + signInEndpoint — isinya tidak dibuka tanpa login Google.
+    // Tetap dicoba browse di bawah: bila YouTube suatu hari
+    // membukanya anonim, impor langsung berhasil; bila kosong,
+    // error-nya spesifik curated_ytm, bukan "coba lagi nanti".
+    let curated_ytm = list_id.starts_with("RDCLAK");
+    if list_id.starts_with("RD") && !curated_ytm {
+        // RDAMVM/RD... lain = Mix/radio otomatis, bukan playlist tetap.
+        return Err(CoreError::Import("radio_mix".to_string()));
     }
     ensure_visitor()?;
     // Album/EP YouTube Music: list OLAK5uy_... browseId-nya VL + list.
@@ -1838,9 +1847,8 @@ fn fetch_youtube_playlist(list_id: &str) -> CoreResult<ImportedPlaylist> {
         }
     }
     if songs.is_empty() {
-        return Err(CoreError::Parse(
-            "tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah"
-                .to_string(),
+        return Err(CoreError::Import(
+            if curated_ytm { "curated_ytm" } else { "not_readable" }.to_string(),
         ));
     }
     let tracks = songs
@@ -1865,12 +1873,7 @@ fn fetch_playlist_impl(link: &str) -> CoreResult<ImportedPlaylist> {
     match parse_playlist_link(link) {
         Some(PlaylistLink::Spotify(id)) => fetch_spotify_playlist(&id),
         Some(PlaylistLink::YouTube(id)) => fetch_youtube_playlist(&id),
-        None => Err(CoreError::Parse(
-            "link tidak dikenali — tempel link playlist publik Spotify \
-             (open.spotify.com/playlist/…) atau YouTube/YouTube Music \
-             (…/playlist?list=…)"
-                .to_string(),
-        )),
+        None => Err(CoreError::Import("invalid_link".to_string())),
     }
 }
 
@@ -2461,6 +2464,15 @@ mod tests {
                    "PL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE");
         assert_eq!(yt("https://www.youtube.com/watch?v=abc123&list=PLYh7MdIxq4pDXC1hOH2q4qn1gUfmvbT9q"),
                    "PLYh7MdIxq4pDXC1hOH2q4qn1gUfmvbT9q");
+        // Tempelan dari chat sering membawa titik/koma/kurung di akhir
+        // (screenshot Bos 21 Des 2026: URL berakhir titik) — id harus
+        // tetap bersih, parameter ekstra dibuang.
+        assert_eq!(yt("https://music.youtube.com/playlist?list=RDCLAK5uy_m5qG4ExqLirXAM7qVrS."),
+                   "RDCLAK5uy_m5qG4ExqLirXAM7qVrS");
+        assert_eq!(yt("cek ini https://music.youtube.com/playlist?list=PL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE&si=xyz, bagus"),
+                   "PL4fGSI1pDJn4lW6MJA2q37CfnraqAizqE");
+        assert_eq!(spotify("https://open.spotify.com/playlist/6YQTSB9FfIYYX21cYmyEjJ."),
+                   "6YQTSB9FfIYYX21cYmyEjJ");
         assert!(parse_playlist_link("https://open.spotify.com/track/abc").is_none());
         assert!(parse_playlist_link("halo dunia").is_none());
     }
