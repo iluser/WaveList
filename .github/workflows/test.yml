@@ -46,7 +46,7 @@ jobs:
       - name: Check i18n (keys + hardcoded audit)
         working-directory: desktop
         run: node scripts/check-i18n.mjs
-- name: Generate app icons from logo
+  - name: Generate app icons from logo
         working-directory: desktop
         run: npx "@tauri-apps/cli@^2" icon public/logo.svg
       - name: cargo test (desktop)
