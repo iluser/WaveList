@@ -149,11 +149,15 @@ fn lookup_asset(asset_url: &str) -> Option<(Option<String>, Option<u64>)> {
 }
 
 /// Unduh installer ke `downloads_dir`, verifikasi ukuran + SHA-256
-/// bila digest GitHub tersedia. Mengembalikan path file final.
+/// terhadap digest GitHub (wajib; tanpa digest unduhan ditolak).
+/// `on_progress(downloaded, total)` dipanggil selama unduhan untuk
+/// progres persen di UI; total 0 bila ukuran resmi tidak diketahui.
+/// Mengembalikan path file final.
 pub fn download_update(
     downloads_dir: &Path,
     asset_url: &str,
     asset_name: &str,
+    on_progress: &mut dyn FnMut(u64, u64),
 ) -> Result<String, String> {
     // Hanya unduh dari GitHub resmi; URL dari check_update selalu
     // github.com/.../releases/download/... yang redirect ke CDN
@@ -217,6 +221,7 @@ pub fn download_update(
             .map_err(|_| err_code("file_write"))?;
         hasher.update(&buf[..n]);
         written += n as u64;
+        on_progress(written, expected_size.unwrap_or(0));
     }
     file.sync_all().map_err(|_| err_code("file_write"))?;
     drop(file);

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash WaveList (Tahap C): gradasi brand yang sama dengan ikon
+     + mark di tengah, jadi buka aplikasi tidak kedip putih sebelum
+     Compose menggambar bingkai pertama. Splash selalu brand gelap
+     di semua tema (pilihan tema di dalam aplikasi tidak terbaca
+     sistem sebelum proses hidup); UI sesudahnya mengikuti tema. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_launcher_background" />
+    <item
+        android:width="144dp"
+        android:height="144dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_launcher_foreground" />
+</layer-list>

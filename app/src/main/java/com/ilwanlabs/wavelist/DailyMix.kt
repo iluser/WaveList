@@ -45,16 +45,18 @@ data class DailyMixEntry(
 fun mixReasonLabel(entry: DailyMixEntry): String {
     val who = entry.reasonArtist.trim()
     return when (entry.reasonKey) {
-        "liked" -> if (who.isBlank()) t("karena Bos suka lagu ini")
-            else tf("karena Bos suka %s", who)
-        "frequent" -> if (who.isBlank()) t("karena Bos sering memutar lagu ini")
-            else tf("karena Bos sering putar %s", who)
-        "listened" -> if (who.isBlank()) t("karena Bos mendengar lagu ini")
-            else tf("karena Bos dengar %s", who)
-        "popular_id" -> t(
-            "lagu populer Indonesia — sukai yang Bos suka biar Mix makin personal"
+        "liked" -> if (who.isBlank()) t("karena kamu suka lagu ini")
+            else tf("karena kamu suka %s", who)
+        "frequent" -> if (who.isBlank()) t("karena kamu sering memutar lagu ini")
+            else tf("karena kamu sering memutar %s", who)
+        "listened" -> if (who.isBlank()) t("karena kamu mendengar lagu ini")
+            else tf("karena kamu dengar %s", who)
+        // Kunci lama "popular_id" dari cache Mix sebelum cold-start
+        // per bahasa; labelnya kini generik mengikuti bahasa UI.
+        "popular_id", "popular" -> t(
+            "lagu populer — sukai lagu yang kamu suka agar Mix makin personal untukmu"
         )
-        else -> t("dipilih untuk Bos")
+        else -> t("dipilih untukmu")
     }
 }
 
@@ -320,8 +322,8 @@ suspend fun generateDailyMix(
 
 /**
  * Cold start (pengguna baru / belum ada seed): Mix tidak boleh kosong.
- * [popular] hasil pencarian lagu populer Indonesia dari pemanggil,
- * dikurasi core; alasannya mengajak Bos menyukai lagu supaya Mix
+ * [popular] hasil pencarian lagu populer (per bahasa UI) dari pemanggil,
+ * dikurasi core; alasannya mengajak pengguna menyukai lagu supaya Mix
  * berikutnya personal.
  */
 fun coldStartMix(
@@ -341,7 +343,7 @@ fun coldStartMix(
     if (curated.isEmpty()) return null
     return DailyMix(
         date = dateKey,
-        entries = curated.map { DailyMixEntry(it, "popular_id", "") },
+        entries = curated.map { DailyMixEntry(it, "popular", "") },
         seeds = emptyList(),
         generatedAt = nowMs,
     )
@@ -387,7 +389,7 @@ class DailyMixStore(context: Context) {
         recordImpression(mix.date, mix.entries.map { it.song.videoId })
     }
 
-    /** Hapus mix tersimpan (mis. Bos menghapus riwayat putar). */
+    /** Hapus mix tersimpan (mis. pengguna menghapus riwayat putar). */
     @Synchronized
     fun clear() {
         try {

@@ -2,11 +2,18 @@
 """Cek konsistensi bahasa Android WaveList.
 
 1. Semua kunci t("...")/tf("...", ...) di app/ harus ada di kamus EN
-   dan ZH (I18n.kt); kamus EN dan ZH harus sama persis kuncinya.
+   dan ZH (I18n.kt) — termasuk t() di dalam I18n.kt sendiri
+   (localizedError) dan labelKey enum dinamis (DYNAMIC_KEYS) yang
+   diterjemahkan lewat t(labelKey). Kamus EN dan ZH harus sama persis
+   kuncinya.
 2. Audit string hardcoded berbahasa Indonesia di luar kamus: literal
    yang mengandung kata penanda Indonesia tapi tidak dibungkus t()/tf().
    Nama lagu/artis/playlist user, kunci JSON, URL, dan komentar tidak
    dihitung. Jalankan dengan --strict untuk gagal bila audit tidak nol.
+3. Audit kata/jargon terlarang di string UI (kunci kamus = teks ID):
+   sapaan "Bos", kode HTTP, nama klien internal, checksum/sertifikat,
+   "rate limit", "link" (pakai "tautan"), istilah Inggris yang sudah
+   ada padanan bakunya (Sleep timer/Crossfade/recap/player/refresh).
 
 Pemakaian: python3 scripts/check-i18n.py [--strict]
 """
@@ -21,11 +28,14 @@ I18N = SRC / "I18n.kt"
 STRING = r'"((?:[^"\\]|\\.)*)"'
 
 
-def dict_keys(text, name):
+def dict_pairs(text, name):
     m = re.search(name + r" = mapOf\((.*?)\)\n", text, re.S)
     if not m:
-        return set()
-    return {unescape(k) for k in re.findall(STRING + r"\s+to\s", m.group(1))}
+        return {}
+    return {
+        unescape(k): unescape(v)
+        for k, v in re.findall(STRING + r"\s+to\s+" + STRING, m.group(1))
+    }
 
 
 def unescape(s):
@@ -59,6 +69,8 @@ ID_WORDS = {
     "populer", "indonesia", "personal", "campuran", "harian", "mix",
     "menerjemahkan", "tetap", "menyala", "muat", "ulang", "sinkron",
     "judul", "durasi", "terbaru", "album", "jeda", "keluar", "masuk",
+    "geser", "kekuatan", "tautan", "pemutar", "ringkasan", "dengarmu",
+    "peralihan", "antarlagu", "privasi", "lisensi", "sumber",
 }
 
 # Literal yang sah bukan teks UI: kunci JSON/preferensi, format, mime, dll.
@@ -79,9 +91,9 @@ ALLOWLIST = {
     # labelKey enum: diterjemahkan lewat t(labelKey) di getter label.
     ("AppSettings.kt", "Tinggi"), ("AppSettings.kt", "Hemat"),
     ("AppSettings.kt", "Sangat hemat"),
-    ("AppSettings.kt", "Kualitas terbaik (~160 kbps). Perilaku bawaan WaveList."),
-    ("AppSettings.kt", "Sekitar 70 kbps — kuota kira-kira separuh, suara tetap jernih."),
-    ("AppSettings.kt", "Sekitar 48 kbps — untuk jaringan/kuota paling ketat."),
+    ("AppSettings.kt", "Suara terbaik, pemakaian data paling besar. Pilihan bawaan WaveList."),
+    ("AppSettings.kt", "Pemakaian data kira-kira separuh, suara tetap jernih."),
+    ("AppSettings.kt", "Pemakaian data paling kecil — untuk jaringan atau kuota paling ketat."),
     ("LocalLibrary.kt", "Judul"), ("LocalLibrary.kt", "Artis"),
     ("LocalLibrary.kt", "Album"), ("LocalLibrary.kt", "Terbaru"),
     ("LocalLibrary.kt", "Durasi"),
@@ -89,6 +101,27 @@ ALLOWLIST = {
     ("StatsScreen.kt", "Semua"),
     ("MainActivity.kt", "Indonesia · English · 中文"),  # nama bahasa
 }
+
+# labelKey enum yang diterjemahkan dinamis lewat t(labelKey): wajib ada
+# di kamus EN+ZH, kalau tidak pengguna EN/ZH menerima Bahasa Indonesia
+# (bocor bahasa yang dulu tidak tertangkap karena hanya di-allowlist).
+DYNAMIC_KEYS = {
+    "Tinggi", "Hemat", "Sangat hemat",
+    "Suara terbaik, pemakaian data paling besar. Pilihan bawaan WaveList.",
+    "Pemakaian data kira-kira separuh, suara tetap jernih.",
+    "Pemakaian data paling kecil — untuk jaringan atau kuota paling ketat.",
+    "Judul", "Artis", "Album", "Terbaru", "Durasi",
+    "Minggu ini", "Bulan ini", "Semua",
+}
+
+# Kata/jargon yang tidak boleh tampil di string UI mana pun (kunci ID).
+FORBIDDEN_UI = [
+    "Bos", "HTTP", "VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "SHA-256",
+    "checksum", "Checksum", "sertifikat", "rate limit", "klien",
+    " link", "Link ", "Sleep timer", "sleep timer", "Crossfade",
+    "crossfade", "gapless", "recap", "Recap", " player", "refresh",
+    "stream", "JSON", " byte", "split",
+]
 
 
 def strip_comments(text):
@@ -143,13 +176,12 @@ def strip_comments(text):
 def main():
     strict = "--strict" in sys.argv
     i18n_text = I18N.read_text()
-    en, zh = dict_keys(i18n_text, "EN"), dict_keys(i18n_text, "ZH")
+    en_map, zh_map = dict_pairs(i18n_text, "EN"), dict_pairs(i18n_text, "ZH")
+    en, zh = set(en_map), set(zh_map)
 
-    used = {}
+    used = {k: "(labelKey dinamis)" for k in DYNAMIC_KEYS}
     audit = []
     for path in sorted(SRC.glob("*.kt")):
-        if path == I18N:
-            continue
         text = strip_comments(path.read_text())
         wrapped_spans = []
         for m in re.finditer(r"\btf?\(\s*" + STRING, text):
@@ -161,6 +193,10 @@ def main():
             key = unescape(m.group(1))
             used.setdefault(key, path.name)
             wrapped_spans.append((m.start(1) - 1, m.end(1) + 1))
+        if path == I18N:
+            # Kamus itu sendiri bukan hardcoded; tapi t()/tf() di
+            # localizedError (di bawah kamus) tetap wajib terdaftar.
+            continue
         for m in re.finditer(STRING, text):
             if any(a <= m.start() < b for a, b in wrapped_spans):
                 continue
@@ -192,7 +228,20 @@ def main():
     for name, line, lit in audit:
         print(f"  {name}:{line}: {lit!r}")
 
-    fail = bool(missing_en or missing_zh or en != zh)
+    forbidden = []
+    for key in sorted(en | zh):
+        for word in FORBIDDEN_UI:
+            if word in key:
+                forbidden.append((word, key))
+    for lang, d in (("EN", en_map), ("ZH", zh_map)):
+        for key, val in d.items():
+            if "Bos" in val:
+                forbidden.append((f"Bos di nilai {lang}", key))
+    print(f"forbidden UI audit: {len(forbidden)} temuan")
+    for word, key in forbidden:
+        print(f"  {word!r} dalam {key!r}")
+
+    fail = bool(missing_en or missing_zh or en != zh or forbidden)
     if strict and audit:
         fail = True
     sys.exit(1 if fail else 0)

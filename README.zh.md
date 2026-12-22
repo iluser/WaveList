@@ -11,42 +11,102 @@
   <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows%2FLinux_%E7%89%88-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows/Linux 版"></a>
 </p>
 
-**选哪个文件？** Android：大多数手机选 `arm64`，`armeabi-v7a` 仅适用于旧款 32 位手机。Windows：选 `.exe` 文件。Linux：`.deb` 最轻量（Debian/Ubuntu），其他发行版选 AppImage。
+**选哪个文件？** Android：大多数手机选以 `-arm64.apk` 结尾的文件（约 6 MB），
+`-armeabi-v7a.apk` 仅适用于旧款 32 位手机。Windows：选 `.exe` 文件。Linux：
+Debian/Ubuntu 选 `.deb`，其他发行版选 AppImage。桌面安装包也很小，只有几 MB。
 
-一款快速、轻量的 Android 音乐播放器，采用精简的 Kotlin 界面与 Rust 核心。
-Linux 与 Windows 的桌面伴侣应用位于 `desktop/`（见下文
-*桌面版 Linux 与 Windows*）。
+**听音乐，不折腾——免费、无广告、无需账号。** WaveList 是适用于 Android、
+Windows 和 Linux 的轻量音乐播放器：搜索歌曲、立即播放、创建歌单、下载歌曲
+以便无网络聆听、跟随随歌曲滚动的歌词，还能导入 Spotify 或 YouTube 的公开
+歌单。你的歌单和历史记录保存在你自己的设备上。它体积小，在旧手机上也流畅
+（Android 7.0 及以上）。
 
-WaveList 可以搜索并流式播放音乐，在你聆听时不断生成无尽的相关歌曲队列，
-导入 Spotify 与 YouTube/YouTube Music 的公开歌单，播放手机上已有的音乐
-文件，并把歌单保存在设备本地——无需账号。界面遵循熟悉的流媒体应用模式
-（搜索、歌单、我喜欢的歌曲、队列、随机、循环、离线下载、同步歌词、
-带收听历史的主页、桌面小组件、均衡器、睡眠定时器、Android Auto 以及省流
-模式），而网络与解析工作则交给原生 Rust 库，让界面保持流畅响应。
+WaveList 是独立的非官方应用，与 YouTube、YouTube Music、Spotify 或 Google
+无关。最新版本始终在 [Releases 页面](https://github.com/iluser/WaveList/releases)
+（本次发布：Android 0.10.0、桌面版 0.4.0）。
 
-标志——三道声波条汇入播放三角形，衬以深靛蓝到青色的渐变——只在
-`assets/logo.svg` 中定义一次，并复用作 Android 自适应图标（带单色层以
-支持主题图标）以及应用内图形。
+## 安装方法
 
-> **状态：** 早期开发阶段——Android `v0.8.1` 为最新发布；桌面版 `v0.2.1` 正在准备中。
-> 支持 Android 7.0+（API 24+），提供 `arm64-v8a` 与 `armeabi-v7a` 分包
-> APK——Redmi 6A（Android 8.1/9/10，arm64）等旧手机和 32 位设备
-> （armeabi-v7a 版本）都能安装。低内存设备会自动使用更小的图片缓存。
-> 提供调试版与签名发布版（R8）；见下文*发布构建*。
+### Android
 
-## 目录
+1. 点击上方的**下载 Android 版**按钮，下载以 `-arm64.apk` 结尾的文件
+   （旧款 32 位手机选 `-armeabi-v7a.apk`）。
+2. 打开下载好的文件，点击**安装**。如果手机询问是否允许从浏览器或文件
+   管理器安装，请为该应用允许。
+3. 如果出现 **Play Protect** 警告，点击**仍然安装**（Install anyway）。
+   对于从 Play 商店之外安装的应用，这个警告很正常——Google 尚未审核
+   WaveList。关键是：只安装来自本官方页面的文件。如果文件来自其他地方，
+   请不要继续。
 
-- [功能](#功能)
-- [架构](#架构)
-- [项目结构](#项目结构)
-- [核心 API](#核心-api)
-- [播放原理](#播放原理)
-- [桌面版 Linux 与 Windows](#桌面版-linux-与-windows)
-- [快速开始](#快速开始)
-- [开发](#开发)
-- [设计决策与经验教训](#设计决策与经验教训)
-- [路线图](#路线图)
-- [免责声明](#免责声明)
+### Windows
+
+1. 点击上方的**下载 Windows/Linux 版**按钮，下载 Windows 的 `.exe` 文件。
+2. 打开该文件。如果出现蓝色的 **SmartScreen** 界面（"Windows protected
+   your PC"），点击 **More info** → **Run anyway**。这个警告是因为
+   WaveList 安装包尚未使用付费数字签名，并非检测到病毒。即便如此，也请
+   只从本官方页面下载。
+
+### Linux
+
+- **Debian/Ubuntu：** 下载 `.deb` 文件，用软件包安装器打开，或运行
+  `sudo apt install ./WaveList-Desktop-*.deb`。
+- **其他发行版：** 下载 `.AppImage` 文件，设为可执行
+  （`chmod +x WaveList-Desktop-*.AppImage`），然后打开它。
+
+## 常见问题
+
+**WaveList 安全吗？**
+请只从上方官方 Releases 页面下载。WaveList 免费、无广告、无需账号，也不
+收集分析或追踪数据；Android 应用内更新在安装前会先验证。Play Protect /
+SmartScreen 警告是因为 WaveList 从官方应用商店之外安装，且安装包尚未使用
+付费数字签名。没有任何应用能诚实地保证 100% 安全，所以请保持谨慎，不要
+安装来自其他来源的 WaveList 文件。
+
+**为什么不在 Play 商店上架？**
+WaveList 是第三方音乐服务的非官方客户端，Play 商店政策不允许这类应用。
+因此 WaveList 直接通过 Releases 页面分发。
+
+**能在 iPhone 上用吗？**
+还不能。WaveList 支持 Android、Windows 和 Linux。
+
+**APK 装不上，为什么？**
+几乎总是选错了文件：大多数手机用 `-arm64.apk`；`-armeabi-v7a.apk` 仅适用于
+旧款 32 位手机。也请确认手机是 Android 7.0 或更新版本。如果下载中途中断，
+删除文件重新下载；如有提示，允许从浏览器/文件管理器安装。
+
+**歌曲放不出来，怎么办？**
+检查网络连接，然后试试其他歌曲——有时某首歌被音乐服务限制。如果所有歌曲
+都失败，把 WaveList 更新到最新版本。已下载的歌曲无网络也能播放。
+
+**换手机，歌单会丢吗？**
+不会。在旧手机打开设置 → 导出备份，再在新手机（或 WaveList 桌面版）导入
+该备份文件。歌单、喜欢的歌曲和历史记录都会迁移；下载文件不会，但可以从
+歌单重新下载。
+
+**我的数据会去哪里？**
+歌单、历史记录、下载和设置保存在你的设备上。为了正常工作，应用会把搜索词
+和歌曲请求发送到 YouTube Music，把歌曲名和艺人名发送到 LRCLIB 以查找歌词，
+在你点击“翻译”时把歌词行发送到翻译服务，并向 GitHub 检查更新。
+
+**如何更新？**
+Android：有新版本时 WaveList 会提示，并可在应用内下载；也可以从 Releases
+下载最新 APK 覆盖安装——数据不会丢失。桌面版：在设置 → 更新中检查，或下载
+最新安装包覆盖安装。最新版本始终在 Releases 页面。
+
+**发现问题？**
+在 [Issues](https://github.com/iluser/WaveList/issues) 报告——请写明你的设备、
+WaveList 版本，以及复现问题的步骤。
+
+## 面向开发者
+
+所有技术内容——详细功能、架构、项目结构、构建方法和设计决策——都在下方。
+
+[功能](#功能) · [架构](#架构) · [项目结构](#项目结构) ·
+[核心 API](#核心-api) · [播放原理](#播放原理) ·
+[桌面版 Linux 与 Windows](#桌面版-linux-与-windows) ·
+[从源码构建（Android）](#从源码构建android) · [开发](#开发) ·
+[设计决策](#设计决策与经验教训) · [路线图](#路线图) ·
+[免责声明](#免责声明) · [许可证](#许可证)
 
 ## 功能
 
@@ -457,7 +517,8 @@ googlevideo 对话。
 
 - **Linux .deb：** `sudo apt install ./WaveList-Desktop-<version>-linux-x64.deb`
 
-桌面更新目前手动：下载较新的 `desktop-v*` 发布并覆盖安装。Android 应用
+桌面更新可在应用内设置 → 更新中检查，也可手动：下载较新的 `desktop-v*`
+发布并覆盖安装。Android 应用
 内更新器不受桌面发布影响——它读取发布列表，挑选带匹配 APK 的最高
 Android `vX.Y.Z` 发布，完全忽略 `desktop-v*` 标签。
 
@@ -488,7 +549,7 @@ npx "@tauri-apps/cli@^2" build
 附加到该标签的 GitHub Release；该 workflow 也可手动运行
 （`workflow_dispatch`），以运行工件形式获取测试安装包。
 
-## 快速开始
+## 从源码构建（Android）
 
 ### 前置要求
 
@@ -681,8 +742,8 @@ karaoke/翻唱/live/remix/sped-up 扣分，除非源标题要求）并带置信�
 - [x] 本地音乐库（MediaStore 文件与在线歌曲混合）
 - [x] 桌面应用（Tauri v2，Linux + Windows），`desktop-v*` 发布由
       GitHub Actions 构建；Android 更新器忽略桌面标签
-- [ ] 签名桌面构建（Windows 代码签名）与桌面自动更新——目前构建未签名，
-      更新手动
+- [ ] 签名桌面构建（Windows 代码签名）——目前构建未签名；应用内检查
+      更新已存在
 - [ ] Chromecast / DLNA——在 `0.7.2-local-cast` 中评估过，故意**不**
   半成品发布。发现：Default Media Receiver 无需开发者控制台注册
   （自定义/样式化接收器需要，一次性 5 美元），且 Google 将 Opus/WebM 列入
@@ -708,4 +769,5 @@ YouTube 服务条款——风险自负，仅供个人使用。
 
 ## 许可证
 
-私人项目。目前不授予再分发许可。
+© IlwanLabs。WaveList 免费供个人使用。未经 IlwanLabs 书面许可，不得
+再分发（转发应用或其代码）。

@@ -33,6 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,7 +102,7 @@ fun PlaylistImportScreen(
     fun startImport() {
         val trimmed = link.trim()
         if (trimmed.isEmpty()) {
-            error = t("Tempel link playlist-nya dulu, Bos.")
+            error = t("Tempel tautan playlist-nya dulu, ya.")
             return
         }
         error = null
@@ -204,10 +206,15 @@ fun PlaylistImportScreen(
                     .padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = {
-                    job?.cancel()
-                    onClose()
-                }) {
+                IconButton(
+                    onClick = {
+                        job?.cancel()
+                        onClose()
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Kembali")
+                    },
+                ) {
                     GlyphIcon(Glyph.Back, Modifier.size(26.dp))
                 }
                 Column {
@@ -227,7 +234,7 @@ fun PlaylistImportScreen(
             if (phase == ImportPhase.INPUT || phase == ImportPhase.FETCHING) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        t("Tempel link playlist publik, contoh:\n• open.spotify.com/playlist/…\n• music.youtube.com/playlist?list=…\n• youtube.com/playlist?list=…\n\nLagu YouTube langsung masuk apa adanya. Lagu Spotify dicocokkan satu per satu ke YouTube Music (judul + artis + durasi); yang tidak ketemu dilaporkan, tidak asal diganti lagu lain. Maksimal 200 lagu; halaman publik Spotify hanya memuat 100 lagu pertama."),
+                        t("Tempel tautan playlist publik, contoh:\n• open.spotify.com/playlist/…\n• music.youtube.com/playlist?list=…\n• youtube.com/playlist?list=…\n\nLagu YouTube langsung masuk apa adanya. Lagu Spotify dicocokkan satu per satu ke YouTube Music (judul + artis + durasi); yang tidak ketemu dilaporkan, tidak asal diganti lagu lain. Maksimal 200 lagu; halaman publik Spotify hanya memuat 100 lagu pertama."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = muted,
                     )
@@ -236,7 +243,7 @@ fun PlaylistImportScreen(
                         value = link,
                         onValueChange = { link = it },
                         modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text(t("Tempel link playlist di sini…")) },
+                        placeholder = { Text(t("Tempel tautan playlist di sini…")) },
                         minLines = 2,
                         maxLines = 4,
                         shape = RoundedCornerShape(16.dp),
@@ -396,7 +403,7 @@ fun PlaylistImportScreen(
                                 phase = ImportPhase.INPUT
                                 rows.clear()
                                 playlist = null
-                            }) { Text(t("Impor link lain")) }
+                            }) { Text(t("Impor tautan lain")) }
                             Spacer(Modifier.weight(1f))
                             Button(
                                 onClick = {

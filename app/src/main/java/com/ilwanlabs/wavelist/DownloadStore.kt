@@ -271,14 +271,14 @@ private fun safeBase(videoId: String): String =
 class DownloadHttpException(val code: Int, message: String) : Exception(message)
 class DownloadCancelledException : Exception("download cancelled")
 
-/** Alasan gagal yang bisa dipahami Bos, bukan stack trace. */
+/** Alasan gagal yang bisa dipahami pengguna, bukan stack trace. */
 fun friendlyDownloadError(e: Exception): String = when (e) {
     is DownloadCancelledException -> t("Dibatalkan")
     is DownloadHttpException -> when (e.code) {
-        403 -> t("Server menolak (HTTP 403) — coba lagi, jalur cadangan akan dipakai")
-        404 -> t("Lagu tidak ditemukan di server (HTTP 404)")
-        429 -> t("Server membatasi unduhan (HTTP 429) — tunggu sebentar lalu coba lagi")
-        else -> tf("Server menjawab HTTP %d — coba lagi", e.code)
+        403 -> t("Lagu belum bisa diunduh saat ini — coba lagi sebentar lagi")
+        404 -> t("Lagu tidak ditemukan — mungkin sudah tidak tersedia")
+        429 -> t("Terlalu banyak permintaan saat ini — tunggu sebentar, lalu coba lagi")
+        else -> t("Unduhan belum berhasil — coba lagi sebentar lagi")
     }
     is UnknownHostException -> t("Tidak ada koneksi internet")
     is SocketTimeoutException -> t("Koneksi terlalu lambat/putus di tengah jalan")
@@ -304,7 +304,7 @@ fun friendlyDownloadError(e: Exception): String = when (e) {
  * - Retry otomatis dengan backoff untuk error jaringan/HTTP sementara;
  *   HTTP 403 -> buang cache URL, retry dengan klien cadangan.
  * - Progres di-throttle (maks ~2x/detik) lengkap dengan kecepatan + ETA,
- *   jadi UI tidak recompose tiap chunk dan Bos tahu unduhan jalan.
+ *   jadi UI tidak recompose tiap chunk dan pengguna tahu unduhan jalan.
  * - Sidecar .part.json mencatat itag+total supaya resume tidak
  *   menyambung format/bitrate yang berbeda.
  */
@@ -362,7 +362,7 @@ suspend fun downloadSong(
                 if (!sequentialOnly) {
                     sequentialOnly = true
                     onProgress(noteProgress(
-                        t("Server menolak jalur paralel — mencoba jalur berurutan…")))
+                        t("Unduhan ditolak sementara — mencoba cara lain…")))
                     continue
                 }
                 if (lastClient != null) triedClients.add(lastClient!!)
@@ -372,7 +372,7 @@ suspend fun downloadSong(
                 if (triedClients.size < 2) {
                     runCatching { refreshSession() }
                     onProgress(noteProgress(
-                        tf("Server menolak (HTTP %d) — sesi baru, klien cadangan…", http)))
+                        t("Unduhan ditolak sementara — mencoba cara lain lagi…")))
                     continue
                 }
                 if (!finalRound) {
@@ -380,7 +380,7 @@ suspend fun downloadSong(
                     triedClients.clear()
                     runCatching { refreshSession() }
                     onProgress(noteProgress(
-                        t("Mencoba sekali lagi dengan sesi baru…")))
+                        t("Mencoba sekali lagi…")))
                     delay(3_000)
                     continue
                 }
@@ -440,7 +440,7 @@ private const val DOWNLOAD_CHUNK_BYTES = 512L * 1024
  * wkmserver 16 Des 2026 (Beautiful As You itag 251, 3,54 MB):
  * satu koneksi penuh 101,9 dtk (35 KB/s), chunk 512 KB berurutan
  * 3,5 dtk (1,00 MB/s), paralel 4 segmen 0,66 dtk (5,35 MB/s).
- * Jadi "unduhan lambat" Bos sebagian besar throttle server per
+ * Jadi "unduhan lambat" pengguna sebagian besar throttle server per
  * request, bukan cuma jaringan — dan itu bisa diperbaiki aplikasi.
  *
  * Resume-aman: file .part dialokasikan sebesar total, tiap segmen

@@ -15,17 +15,17 @@ enum class StreamQuality(
 ) {
     HIGH(
         "Tinggi",
-        "Kualitas terbaik (~160 kbps). Perilaku bawaan WaveList.",
+        "Suara terbaik, pemakaian data paling besar. Pilihan bawaan WaveList.",
         AudioQuality.HIGH,
     ),
     SAVER(
         "Hemat",
-        "Sekitar 70 kbps — kuota kira-kira separuh, suara tetap jernih.",
+        "Pemakaian data kira-kira separuh, suara tetap jernih.",
         AudioQuality.SAVER,
     ),
     ULTRA_SAVER(
         "Sangat hemat",
-        "Sekitar 48 kbps — untuk jaringan/kuota paling ketat.",
+        "Pemakaian data paling kecil — untuk jaringan atau kuota paling ketat.",
         AudioQuality.ULTRA_SAVER,
     );
 
@@ -35,9 +35,17 @@ enum class StreamQuality(
 }
 
 /**
+ * Pilihan tema tampilan (Tahap C). Bawaan GELAP: itu tampilan
+ * WaveList selama ini, jadi pengguna lama tidak kaget berubah
+ * sesudah pembaruan; Terang dan Ikuti sistem dipilih sendiri di
+ * Pengaturan.
+ */
+enum class ThemeMode { DARK, LIGHT, SYSTEM }
+
+/**
  * Samakan bahasa UI dari pengaturan tersimpan. Dipanggil widget,
  * notifikasi, dan service yang bisa hidup sebelum UI dibuka, supaya
- * teksnya mengikuti bahasa pilihan Bos, bukan bawaan proses.
+ * teksnya mengikuti bahasa pilihan pengguna, bukan bawaan proses.
  */
 fun syncUiLanguage(context: Context) {
     I18n.pref = SettingsStore(context).uiLanguage
@@ -151,6 +159,33 @@ class SettingsStore(context: Context) {
         }.apply()
     }
 
+    /** Layar sambutan sudah pernah ditampilkan/ditutup pengguna. */
+    var onboardingSeen: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_SEEN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ONBOARDING_SEEN, value).apply()
+        }
+
+    /**
+     * Penjelasan izin notifikasi sudah pernah ditampilkan (sesudah
+     * lagu pertama diputar). Sekali saja; jalur minta ulang yang
+     * disengaja ada di Pengaturan.
+     */
+    var notificationPromptShown: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATION_PROMPT_SHOWN, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_NOTIFICATION_PROMPT_SHOWN, value).apply()
+        }
+
+    /** Tema tampilan persisten; bawaan gelap (lihat [ThemeMode]). */
+    var themeMode: ThemeMode
+        get() = runCatching {
+            ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, null) ?: "")
+        }.getOrDefault(ThemeMode.DARK)
+        set(value) {
+            prefs.edit().putString(KEY_THEME_MODE, value.name).apply()
+        }
+
     var uiLanguage: String
         get() = prefs.getString("ui_language", "system") ?: "system"
         set(v) { prefs.edit().putString("ui_language", v).apply() }
@@ -194,6 +229,9 @@ class SettingsStore(context: Context) {
         const val KEY_SLEEP_FADE_SECONDS = "sleep_fade_seconds"
         const val KEY_LYRICS_TRANSLATE = "lyrics_translate"
         const val KEY_LYRICS_ROMANIZE = "lyrics_romanize"
+        const val KEY_ONBOARDING_SEEN = "onboarding_seen"
+        const val KEY_NOTIFICATION_PROMPT_SHOWN = "notification_prompt_shown"
+        const val KEY_THEME_MODE = "theme_mode"
     }
 }
 

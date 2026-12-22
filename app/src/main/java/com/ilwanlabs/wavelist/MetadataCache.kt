@@ -113,6 +113,16 @@ class MetadataCache(context: Context) {
         persist()
     }
 
+    /** Kosongkan cache di memori + disk (Pengaturan: hapus cache/data). */
+    @Synchronized
+    fun clear() {
+        searchEntries = linkedMapOf()
+        relatedEntries = linkedMapOf()
+        loaded = true
+        runCatching { file.delete() }
+        runCatching { File(file.parentFile, "metadata-cache.json.tmp").delete() }
+    }
+
     fun search(query: String): List<Song>? =
         get(searchEntries, query.trim().lowercase(), SEARCH_TTL_MS)
 

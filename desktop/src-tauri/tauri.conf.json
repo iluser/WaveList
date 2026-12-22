@@ -12,6 +12,7 @@
         "minHeight": 600,
         "minWidth": 900,
         "title": "WaveList",
+        "visible": false,
         "width": 1200
       }
     ]
@@ -24,6 +25,10 @@
   "bundle": {
     "active": true,
     "category": "Music",
+    "publisher": "IlwanLabs",
+    "copyright": "© 2026 IlwanLabs",
+    "license": "Free for personal use",
+    "homepage": "https://github.com/iluser/WaveList",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -31,8 +36,8 @@
       "icons/icon.png",
       "icons/icon.ico"
     ],
-    "longDescription": "WaveList Desktop: cari dan putar lagu YouTube Music tanpa login, lirik sinkron, unduhan offline, impor playlist Spotify/YouTube.",
-    "shortDescription": "Pemutar musik YouTube Music anonim",
+    "longDescription": "WaveList Desktop untuk Windows dan Linux: cari dan putar lagu, lirik tersinkron, unduhan untuk didengar tanpa internet, impor playlist Spotify/YouTube. Gratis, tanpa iklan, tanpa akun; data tersimpan di perangkat ini.",
+    "shortDescription": "Pemutar musik ringan, gratis tanpa iklan dan tanpa akun",
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico"
@@ -41,5 +46,5 @@
   },
   "identifier": "com.ilwanlabs.wavelist.desktop",
   "productName": "WaveList",
-  "version": "0.3.1"
+  "version": "0.4.0"
 }

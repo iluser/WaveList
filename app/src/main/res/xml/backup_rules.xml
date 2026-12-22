@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aturan backup lama (Android 11 ke bawah, fullBackupContent).
+  Format lama tidak membedakan cloud backup dan transfer perangkat,
+  jadi semuanya dikecualikan: tidak ada data WaveList yang ikut
+  cadangan otomatis. Pindah HP di Android lama memakai file
+  cadangan manual di Pengaturan. Android 12+ memakai
+  data_extraction_rules.xml.
+-->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>

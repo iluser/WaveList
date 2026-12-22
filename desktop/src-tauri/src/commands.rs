@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
@@ -30,6 +31,12 @@ pub struct AppState {
     /// Item menu tray, diisi lib.rs sesudah tray dibangun; labelnya
     /// diganti frontend mengikuti bahasa UI (set_tray_labels).
     pub tray_items: Mutex<Option<TrayItems>>,
+    /// Tutup jendela -> sembunyi ke tray (bawaan aktif). Nilai awal
+    /// dari state.json di lib.rs; frontend menyinkronkan perubahan
+    /// Pengaturan lewat set_close_to_tray + persist settings.
+    pub close_to_tray: AtomicBool,
+    /// Geometri jendela terakhir (lib.rs; throttle simpan disk).
+    pub window_geometry: Mutex<crate::WindowGeometryState>,
 }
 
 /// Pegangan item menu tray untuk ganti label per bahasa.
@@ -280,6 +287,11 @@ pub async fn check_update() -> Result<Option<Value>, String> {
     blocking(update::check_update).await
 }
 
+/// Unduh installer; progres lewat event "update-download-progress"
+/// {downloaded, total, percent} (persen bilangan bulat, di-emit
+/// hanya saat berubah supaya tidak membanjiri frontend).
+/// Verifikasi ukuran + SHA-256 digest tetap wajib di update.rs —
+/// progres tidak mengubah gerbang keamanan itu.
 #[tauri::command]
 pub async fn download_update(
     app: AppHandle,
@@ -290,7 +302,31 @@ pub async fn download_update(
         .path()
         .download_dir()
         .unwrap_or_else(|_| std::env::temp_dir());
-    blocking(move || update::download_update(&downloads_dir, &asset_url, &asset_name)).await
+    blocking(move || {
+        let emit_app = app.clone();
+        let mut last_percent: i64 = -1;
+        update::download_update(
+            &downloads_dir,
+            &asset_url,
+            &asset_name,
+            &mut |downloaded, total| {
+                let percent = if total > 0 {
+                    ((downloaded as f64 / total as f64) * 100.0).floor() as i64
+                } else {
+                    0
+                }
+                .clamp(0, 100);
+                if percent != last_percent {
+                    last_percent = percent;
+                    let _ = emit_app.emit(
+                        "update-download-progress",
+                        json!({ "downloaded": downloaded, "total": total, "percent": percent }),
+                    );
+                }
+            },
+        )
+    })
+    .await
 }
 
 /// Buka installer tervalidasi (allowlist ekstensi + file ada).
@@ -333,6 +369,53 @@ pub fn set_tray_labels(
         let _ = items.quit.set_text(&quit);
     }
     Ok(())
+}
+
+/// Sinkronkan pilihan "Tutup ke tray" dari Pengaturan. Persistensi
+/// milik frontend (settings.closeToTray di state.json); backend
+/// hanya memegang nilai aktif untuk handler tombol X.
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.close_to_tray.store(enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+// --- Penyimpanan & data ----------------------------------------------------
+
+fn active_downloads(state: &AppState) -> HashSet<String> {
+    state
+        .downloading
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+/// Ukuran unduhan/cache/total folder data (Pengaturan).
+#[tauri::command]
+pub async fn storage_info(state: State<'_, AppState>) -> Result<Value, String> {
+    let store = state.store.clone();
+    let active = active_downloads(&state);
+    blocking(move || Ok(store.storage_info(&active))).await
+}
+
+/// Hapus cache saja; mengembalikan info penyimpanan sesudahnya.
+#[tauri::command]
+pub async fn clear_cache(state: State<'_, AppState>) -> Result<Value, String> {
+    let store = state.store.clone();
+    let active = active_downloads(&state);
+    blocking(move || store.clear_cache(&active)).await
+}
+
+/// Hapus semua data aplikasi. Ditolak selagi ada unduhan berjalan
+/// (file yang sedang ditulis tidak boleh dicabut di tengah jalan);
+/// frontend juga meminta konfirmasi eksplisit sebelum memanggil.
+#[tauri::command]
+pub async fn clear_all_data(state: State<'_, AppState>) -> Result<Value, String> {
+    if !active_downloads(&state).is_empty() {
+        return Err(err_code("downloads_active"));
+    }
+    let store = state.store.clone();
+    blocking(move || store.clear_all_data()).await
 }
 
 #[tauri::command]

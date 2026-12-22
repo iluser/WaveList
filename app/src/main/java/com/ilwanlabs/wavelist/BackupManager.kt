@@ -34,6 +34,7 @@ data class BackupData(
     val downloadQualitySet: Boolean,
     val lyricsKeepScreenOn: Boolean?,
     val crossfadeSeconds: Int? = null,
+    val themeMode: ThemeMode? = null,
     val eq: EqSettings?,
 )
 
@@ -89,6 +90,7 @@ fun buildBackupJson(
             )
             .put("lyricsKeepScreenOn", settings.lyricsKeepScreenOn)
             .put("crossfadeSeconds", settings.crossfadeSeconds)
+            .put("themeMode", settings.themeMode.name)
             .put(
                 "eq", JSONObject()
                     .put("enabled", eq.enabled)
@@ -105,11 +107,11 @@ fun buildBackupJson(
 fun parseBackupJson(text: String): BackupData {
     val root = JSONObject(text)
     require(root.optString("format") == BACKUP_FORMAT) {
-        t("file ini bukan cadangan WaveList")
+        t("File ini bukan cadangan WaveList.")
     }
     val version = root.optInt("version", 0)
     require(version in 1..BACKUP_VERSION) {
-        tf("versi cadangan %d belum didukung aplikasi ini", version)
+        t("Cadangan ini dibuat oleh versi WaveList yang lebih baru. Perbarui WaveList, lalu coba lagi.")
     }
     val playlists = mutableListOf<Playlist>()
     val pls = root.optJSONArray("playlists") ?: JSONArray()
@@ -179,6 +181,9 @@ fun parseBackupJson(text: String): BackupData {
         crossfadeSeconds = if (st?.has("crossfadeSeconds") == true) {
             st.optInt("crossfadeSeconds", 0).coerceIn(0, 12)
         } else null,
+        themeMode = st?.optString("themeMode")?.takeIf { it.isNotBlank() }?.let {
+            runCatching { ThemeMode.valueOf(it) }.getOrNull()
+        },
         eq = eq,
     )
 }

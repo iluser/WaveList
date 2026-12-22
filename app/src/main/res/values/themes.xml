@@ -1,3 +1,14 @@
 <resources>
-    <style name="Theme.WaveList" parent="android:Theme.Material.NoActionBar" />
+    <!-- Tema dasar: window background splash brand (tanpa kedip
+         putih), bilah status/navigasi mengikuti latar gelap splash.
+         Sesudah Compose hidup, WaveListTheme menyamakan warna bilah
+         + penampilan ikonnya dengan tema pilihan pengguna. -->
+    <style name="Theme.WaveList.Base" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+        <item name="android:statusBarColor">#0C1210</item>
+        <item name="android:navigationBarColor">#0C1210</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.WaveList" parent="Theme.WaveList.Base" />
 </resources>

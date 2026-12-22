@@ -55,6 +55,15 @@ class LyricsCache(context: Context) {
         persist()
     }
 
+    /** Kosongkan cache di memori + disk (Pengaturan: hapus cache/data). */
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        loaded = true
+        runCatching { file.delete() }
+        runCatching { File(file.parentFile, "lyrics-cache.json.tmp").delete() }
+    }
+
     private fun persist() {
         try {
             val obj = JSONObject()

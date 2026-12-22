@@ -46,6 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -287,7 +289,7 @@ fun LocalLibraryScreen(
                 )
                 Text(
                     when {
-                        !granted -> t("Lagu dari penyimpanan HP Bos")
+                        !granted -> t("Lagu dari penyimpanan HP ini")
                         tracks == null -> t("Membaca lagu di HP…")
                         else -> {
                             val list = tracks.orEmpty()
@@ -300,7 +302,12 @@ fun LocalLibraryScreen(
                 )
             }
             if (granted) {
-                IconButton(onClick = { reload() }) {
+                IconButton(
+                    onClick = { reload() },
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Muat ulang")
+                    },
+                ) {
                     GlyphIcon(
                         Glyph.Refresh, Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -328,13 +335,13 @@ fun LocalLibraryScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    t("Putar lagu dari HP Bos"),
+                    t("Putar lagu dari HP ini"),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    t("WaveList bisa memutar file musik yang sudah ada di HP (MP3, FLAC, M4A, dan sejenisnya) tanpa kuota, dicampur dengan lagu online dalam satu playlist dan antrean.\n\nUntuk itu WaveList perlu izin membaca audio di HP. Izin ini hanya untuk menampilkan dan memutar lagu Bos — tidak ada file yang diunggah ke mana pun.\n\nTanpa izin pun pencarian, streaming, playlist, dan unduhan online tetap jalan seperti biasa."),
+                    t("WaveList bisa memutar file musik yang sudah ada di HP (MP3, FLAC, M4A, dan sejenisnya) tanpa kuota, dicampur dengan lagu online dalam satu playlist dan antrean.\n\nUntuk itu WaveList perlu izin membaca audio di HP. Izin ini hanya untuk menampilkan dan memutar lagu kamu — tidak ada file yang diunggah ke mana pun.\n\nTanpa izin pun pencarian, putar online, playlist, dan unduhan online tetap jalan seperti biasa."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -392,7 +399,12 @@ fun LocalLibraryScreen(
             leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) {
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.semantics {
+                            contentDescription = t("Bersihkan pencarian")
+                        },
+                    ) {
                         GlyphIcon(Glyph.Close, Modifier.size(20.dp))
                     }
                 }

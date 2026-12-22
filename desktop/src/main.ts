@@ -7,6 +7,7 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import "./style.css";
 import {
   effectiveTranslateTarget,
+  isKnownUiText,
   localeTag,
   setTranslateTargetPref,
   setUiLangPref,
@@ -47,10 +48,17 @@ interface HistoryEntry {
   plays: number[];
 }
 
+type ThemePref = "dark" | "light" | "system";
+
 interface Settings {
   quality: Quality;
   downloadQuality: Quality | null;
   sleepFadeSeconds: number; // 5 | 10 | 20 (Android 0.8.0)
+  // Tahap C desktop: tema, tutup-ke-tray (bawaan aktif),
+  // pemeriksaan pembaruan otomatis (bawaan aktif, maks 1x/6 jam).
+  theme: ThemePref;
+  closeToTray: boolean;
+  autoUpdateCheck: boolean;
 }
 
 interface DailyMixEntry {
@@ -91,6 +99,20 @@ interface AppState {
   mixMemory: MixMemoryEntry[];
   // Skip cepat per videoId (sinyal negatif untuk bobot Mix).
   skipStats: Record<string, SkipStat>;
+  // Layar sambutan sekali-tampil sudah dilihat (Tahap B). State
+  // lama tanpa field ini: pengguna lama ditandai diam-diam saat
+  // init, pengguna baru melihat sambutan sekali.
+  onboardingSeen: boolean;
+  // Kapan pemeriksaan pembaruan terakhir BERHASIL (ms epoch);
+  // throttle cek otomatis maks 1x/6 jam, cermin Android.
+  updateLastCheckAt: number;
+}
+
+interface StorageInfo {
+  downloadsBytes: number;
+  downloadsCount: number;
+  cacheBytes: number;
+  totalBytes: number;
 }
 
 interface LyricLine {
@@ -143,11 +165,12 @@ interface UpdateInfo {
   notes: string;
 }
 
-type View = "home" | "search" | "playlists" | "downloads" | "stats" | "settings";
+type View = "home" | "search" | "playlists" | "downloads" | "stats" | "help" | "settings";
 type RepeatMode = "off" | "all" | "one";
 
 const LIKED_ID = "liked";
 const RELEASES_URL = "https://github.com/iluser/WaveList/releases";
+const REPO_URL = "https://github.com/iluser/WaveList";
 const LIKED_NAME = "Lagu Disukai";
 const MAX_HISTORY = 200;
 const MAX_PLAYS = 60;
@@ -210,6 +233,9 @@ const ICONS: Record<string, string> = {
   share: '<circle cx="6" cy="12" r="2.6"/><circle cx="17.5" cy="5.5" r="2.6"/><circle cx="17.5" cy="18.5" r="2.6"/><path d="m8.3 10.8 6.9-4M8.3 13.2l6.9 4"/>',
   copy: '<rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" transform="translate(2 2)"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="8.5" cy="10" r="1.8"/><path d="m4 17 5-5 3.5 3.5L16 12l4 4"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4A2.6 2.6 0 1 1 12 12.2v1"/><path d="M12 16.8v.2"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="m9 11.5 2.2 2.2L15.5 9.5"/>',
+  keyboard: '<rect x="3" y="7" width="18" height="11" rx="2"/><path d="M7 11h.2M11 11h.2M15 11h.2M7 14.8h10"/>',
   eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.9A9.8 9.8 0 0 1 12 5.5c5 0 8.5 4.5 9.5 6.5a17.6 17.6 0 0 1-3 3.7M6.6 6.9A16.9 16.9 0 0 0 2.5 12c1 2 4.5 6.5 9.5 6.5 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
 };
 
@@ -257,74 +283,72 @@ function fmtBytes(bytes: number): string {
 // dipetakan ke kunci i18n di sini supaya pesan error selalu dalam
 // bahasa UI aktif — backend tidak lagi mengirim kalimat Indonesia.
 const ERROR_KEYS: Record<string, string> = {
-  network: "Jaringan bermasalah. Periksa koneksi lalu coba lagi.",
-  http_status: "Server membalas HTTP {detail}.",
-  parse_response: "Respons server tidak terbaca.",
-  blocked: "YouTube menolak permintaan anonim saat ini. Coba lagi nanti.",
-  playlist_curated: "Playlist kurasi YouTube Music tidak bisa diimpor tanpa login Google — YouTube tidak membuka isinya untuk akses anonim, jadi menunggu tidak akan membantu. Impor playlist publik biasa, atau simpan lagu-lagunya ke playlist buatanmu di YouTube Music lalu impor link playlist itu.",
-  playlist_radio_mix: "Itu link Mix/radio otomatis YouTube, bukan playlist tetap. Buka playlist aslinya lalu bagikan link playlist-nya.",
-  playlist_invalid_link: "Link tidak dikenali. Tempel link playlist publik Spotify (open.spotify.com/playlist/…) atau YouTube/YouTube Music (…/playlist?list=…).",
-  playlist_not_readable: "Tidak ada lagu terbaca — playlist mungkin privat, kosong, atau link-nya salah.",
-  playlist_spotify_not_found: "Playlist Spotify tidak ketemu — pastikan link playlist publik yang benar.",
-  no_stream: "Stream lagu ini tidak tersedia.",
-  stream_forbidden: "Stream ditolak server (403) sesudah semua klien dicoba.",
-  stream_http: "Server stream membalas HTTP {detail}.",
-  stream_empty: "Stream kosong dari server.",
-  stream_probe: "Ukuran stream tidak terbaca dari server.",
-  range_ignored: "Server mengabaikan permintaan sebagian file; unduhan dihentikan supaya file tidak rusak.",
-  format_changed: "Format audio berubah di tengah unduhan.",
-  download_too_large: "Ukuran unduhan tidak masuk akal; dihentikan demi keamanan disk.",
-  download_incomplete: "Unduhan tidak lengkap; file sebagian disimpan untuk dilanjutkan.",
-  invalid_video_id: "ID lagu tidak valid.",
-  background_task: "Tugas latar gagal dijalankan.",
-  file_open: "File tidak bisa dibuka.",
-  file_read: "File tidak bisa dibaca.",
-  file_write: "File tidak bisa ditulis (disk penuh / izin?).",
-  file_rename: "File tidak bisa difinalisasi.",
-  invalid_json: "File ini bukan JSON yang valid.",
-  invalid_backup: "File ini bukan cadangan WaveList yang didukung.",
-  backup_path_not_allowed: "Lokasi cadangan tidak diizinkan. Pilih file .json di luar folder data aplikasi.",
-  path_not_allowed: "Path ini tidak diizinkan untuk dibuka.",
-  url_not_allowed: "URL ini tidak diizinkan untuk dibuka.",
-  update_url_not_allowed: "URL pembaruan bukan dari repo resmi WaveList.",
-  update_asset_invalid: "Nama installer pembaruan tidak valid.",
-  update_size_mismatch: "Ukuran installer tidak cocok; unduhan dibuang.",
-  update_digest_mismatch: "SHA-256 installer tidak cocok dengan digest GitHub; unduhan dibuang.",
-  update_digest_missing: "Digest installer tidak tersedia dari GitHub; unduhan ditolak demi keamanan.",
-  update_http: "Unduh installer gagal: HTTP {detail}.",
-  update_download: "Unduh installer gagal di tengah jalan.",
-  github_http: "GitHub membalas HTTP {detail} saat cek pembaruan.",
-  github_response: "Respons GitHub tidak terbaca.",
-  translation_failed: "Terjemahan gagal dimuat. Lirik asli tetap tampil — coba lagi nanti.",
-  translation_quota: "Kuota terjemahan gratis habis. Lirik asli tetap tampil — coba lagi nanti.",
-  open_failed: "Tidak bisa membuka file/URL dengan aplikasi bawaan OS.",
-  proxy_bind: "Proxy stream lokal gagal dimulai.",
-  internal: "Terjadi kesalahan internal.",
+  network: "Jaringan bermasalah. Periksa koneksi internetmu, lalu coba lagi.",
+  http_status: "Layanan musik sedang bermasalah. Coba lagi nanti.",
+  parse_response: "Jawaban layanan musik tidak terbaca. Coba lagi nanti.",
+  blocked: "YouTube sedang membatasi akses tanpa akun. Tunggu sebentar, lalu coba lagi.",
+  playlist_curated: "Playlist kurasi YouTube Music tidak bisa diimpor tanpa masuk akun Google, jadi menunggu tidak akan membantu. Impor playlist publik biasa, atau simpan lagu-lagunya ke playlist buatanmu di YouTube Music lalu impor tautan playlist itu.",
+  playlist_radio_mix: "Itu tautan Mix/radio otomatis YouTube, bukan playlist tetap. Buka playlist aslinya lalu bagikan tautan playlist-nya.",
+  playlist_invalid_link: "Tautan tidak dikenali. Tempel tautan playlist publik Spotify (open.spotify.com/playlist/…) atau YouTube/YouTube Music (…/playlist?list=…).",
+  playlist_not_readable: "Tidak ada lagu terbaca — playlist mungkin privat, kosong, atau tautannya salah. Periksa tautannya, lalu coba lagi.",
+  playlist_spotify_not_found: "Playlist Spotify tidak ketemu — pastikan tautannya playlist publik yang benar, lalu coba lagi.",
+  no_stream: "Lagu ini belum bisa diputar saat ini. Coba lagu lain, atau coba lagi nanti.",
+  stream_forbidden: "Lagu ini ditolak layanan musik saat ini. Coba lagu lain, atau coba lagi nanti.",
+  stream_http: "Lagu ini belum bisa dimuat. Periksa koneksi internetmu, lalu coba lagi.",
+  stream_empty: "Lagu ini belum bisa dimuat. Coba lagi nanti.",
+  stream_probe: "Lagu ini belum bisa dimuat. Coba lagi nanti.",
+  range_ignored: "Unduhan dihentikan supaya file-nya tidak rusak. Coba unduh lagi nanti.",
+  format_changed: "Unduhan terputus di tengah jalan. Coba unduh lagi.",
+  download_too_large: "Unduhan dihentikan karena ukurannya tidak wajar, demi keamanan penyimpananmu.",
+  download_incomplete: "Unduhan belum lengkap; bagian yang sudah terunduh disimpan supaya bisa dilanjutkan. Coba lagi nanti.",
+  invalid_video_id: "Lagu ini tidak dikenali. Coba lagu lain.",
+  background_task: "Sebagian proses belum bisa jalan. Coba lagi sebentar lagi.",
+  file_open: "File belum bisa dibuka. Periksa file-nya masih ada, lalu coba lagi.",
+  file_read: "File belum bisa dibaca. Periksa file-nya masih ada, lalu coba lagi.",
+  file_write: "File belum bisa disimpan. Periksa ruang penyimpanan dan izin folder tujuan, lalu coba lagi.",
+  file_rename: "File belum selesai disimpan. Periksa ruang penyimpanan, lalu coba lagi.",
+  invalid_json: "File ini bukan cadangan WaveList yang bisa dibaca. Pilih file cadangan dari WaveList.",
+  invalid_backup: "File ini bukan cadangan WaveList yang didukung. Pilih file cadangan dari WaveList.",
+  backup_path_not_allowed: "Lokasi itu tidak bisa dipakai untuk cadangan. Pilih folder lain di luar folder data aplikasi.",
+  path_not_allowed: "Lokasi itu tidak bisa dibuka dari WaveList. Buka lewat pengelola file komputermu.",
+  url_not_allowed: "Tautan itu tidak bisa dibuka dari WaveList.",
+  update_url_not_allowed: "Pembaruan ini tidak berasal dari halaman resmi WaveList, jadi tidak dipasang. Unduh pembaruan dari halaman unduhan resmi.",
+  update_asset_invalid: "File pembaruan tidak dikenali, jadi tidak dipasang. Unduh lagi dari halaman unduhan resmi WaveList.",
+  update_size_mismatch: "File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.",
+  update_digest_mismatch: "File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.",
+  update_digest_missing: "File pembaruan tidak bisa diperiksa keamanannya, jadi tidak dipasang. Coba lagi nanti dari halaman resmi WaveList.",
+  update_http: "Pembaruan belum bisa diunduh. Periksa koneksi internetmu, lalu coba lagi.",
+  update_download: "Unduhan pembaruan terputus di tengah jalan. Periksa koneksi internetmu, lalu coba lagi.",
+  github_http: "Pembaruan belum bisa diperiksa. Periksa koneksi internetmu, lalu coba lagi nanti.",
+  github_response: "Pembaruan belum bisa diperiksa. Coba lagi nanti.",
+  translation_failed: "Terjemahan belum bisa dimuat. Lirik asli tetap tampil — coba lagi nanti.",
+  translation_quota: "Layanan terjemahan gratis sedang penuh. Lirik asli tetap tampil — coba lagi nanti.",
+  open_failed: "File atau tautan itu belum bisa dibuka dengan aplikasi bawaan komputermu.",
+  downloads_active: "Tunggu unduhan yang sedang berjalan selesai dulu, lalu coba lagi.",
+  proxy_bind: "Pemutaran belum bisa dimulai. Tutup lalu buka lagi WaveList, lalu coba putar lagi.",
+  internal: "Terjadi kesalahan. Coba lagi sebentar lagi; bila tetap begitu, tutup lalu buka lagi WaveList.",
 };
 
 function errMsg(e: unknown): string {
   const raw = typeof e === "string" ? e : e instanceof Error ? e.message : "";
   if (raw.startsWith("WLERR:")) {
-    const [, code, ...rest] = raw.split(":");
+    const [, code] = raw.split(":");
     const key = ERROR_KEYS[code];
-    if (key) return t(key, { detail: rest.join(":") || "?" });
-    return t("Terjadi kesalahan tak terduga.");
+    if (key) return t(key);
+    return t("Terjadi kesalahan tak terduga. Coba lagi sebentar lagi.");
   }
   if (e instanceof DOMException) {
     if (e.name === "AbortError") return t("Pemutaran dibatalkan.");
-    if (e.name === "NotAllowedError") return t("Pemutaran ditolak browser/OS.");
-    if (e.name === "NotSupportedError") return t("Format audio tidak didukung.");
-    return t("Terjadi kesalahan tak terduga.");
+    if (e.name === "NotAllowedError") return t("Pemutaran belum diizinkan komputermu. Klik tombol putar sekali lagi.");
+    if (e.name === "NotSupportedError") return t("Format lagu ini tidak didukung. Coba lagu lain.");
+    return t("Terjadi kesalahan tak terduga. Coba lagi sebentar lagi.");
   }
-  // Error yang kita lempar sendiri sudah berupa teks bahasa aktif
-  // (new Error(t(...))) — tampilkan apa adanya. Teks asing lain
-  // (pesan library berbahasa Inggris) tidak diteruskan mentah
-  // supaya UI non-Inggris tidak bocor bahasa lain.
-  if (raw && /[\u4e00-\u9fff]/.test(raw) === (uiLang() === "zh")) return raw;
-  if (raw && uiLang() !== "zh" && !/^(TypeError|ReferenceError|SyntaxError|Failed to fetch|NetworkError|Load failed)/.test(raw)) {
-    return raw;
-  }
-  return t("Terjadi kesalahan tak terduga.");
+  // Error yang kita lempar sendiri sudah berupa teks UI bahasa aktif
+  // (new Error(t(...))) — hanya itu yang tampil apa adanya. Teks
+  // asing mentah (pesan library, JSON, kode HTTP) tidak pernah
+  // diteruskan ke pengguna.
+  if (raw && isKnownUiText(raw)) return raw;
+  return t("Terjadi kesalahan tak terduga. Coba lagi sebentar lagi.");
 }
 
 // Error tersimpan untuk dirender ulang (pencarian/Mix/lirik/impor):
@@ -399,7 +423,7 @@ function backupQuality(q: Quality): string {
 const isTauri = "__TAURI_INTERNALS__" in window;
 
 async function inv<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (!isTauri) throw new Error(t("Fitur ini hanya jalan di aplikasi desktop WaveList."));
+  if (!isTauri) throw new Error(t("Fitur ini hanya jalan di aplikasi WaveList di komputer."));
   return invoke<T>(cmd, args);
 }
 
@@ -463,6 +487,11 @@ const api = {
   appVersion: () => inv<string>("app_version"),
   setTrayLabels: (labels: { playPause: string; next: string; previous: string; show: string; quit: string }) =>
     inv<unknown>("set_tray_labels", labels).catch(() => undefined),
+  setCloseToTray: (enabled: boolean) =>
+    inv<unknown>("set_close_to_tray", { enabled }).catch(() => undefined),
+  storageInfo: async (): Promise<StorageInfo> => normStorageInfo(await inv("storage_info")),
+  clearCache: async (): Promise<StorageInfo> => normStorageInfo(await inv("clear_cache")),
+  clearAllData: async (): Promise<StorageInfo> => normStorageInfo(await inv("clear_all_data")),
   // Algoritma inti bersama (core Rust, sama dengan Android).
   curateSongs: async (
     candidates: Song[], excludeIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
@@ -502,6 +531,18 @@ function normUpdate(raw: unknown): UpdateInfo | null {
   };
 }
 
+function normStorageInfo(raw: unknown): StorageInfo {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const num = (v: unknown): number =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+  return {
+    downloadsBytes: num(o.downloadsBytes),
+    downloadsCount: Math.floor(num(o.downloadsCount)),
+    cacheBytes: num(o.cacheBytes),
+    totalBytes: num(o.totalBytes),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // State aplikasi
 // ---------------------------------------------------------------------------
@@ -510,12 +551,21 @@ function defaultState(): AppState {
   return {
     playlists: [{ id: LIKED_ID, name: LIKED_NAME, liked: true, songs: [] }],
     history: [],
-    settings: { quality: "high", downloadQuality: null, sleepFadeSeconds: 5 },
+    settings: {
+      quality: "high",
+      downloadQuality: null,
+      sleepFadeSeconds: 5,
+      theme: "dark",
+      closeToTray: true,
+      autoUpdateCheck: true,
+    },
     dailyMix: null,
     hiddenSongs: [],
     hiddenArtists: [],
     mixMemory: [],
     skipStats: {},
+    onboardingSeen: false,
+    updateLastCheckAt: 0,
   };
 }
 
@@ -550,7 +600,15 @@ const activeDownloads = new Map<string, DownloadProgress>();
 let pendingUpdate: UpdateInfo | null = null;
 let updateBannerDismissed = false;
 let updateDownloading = false;
+let updateDownloadPercent: number | null = null; // null = belum ada progres
 let updateCheckNote: { key: string; params?: Record<string, string> } | null = null;
+// Cek otomatis maks 1x/6 jam (cermin Android UpdateManager).
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+// Penyimpanan & data (Pengaturan): dimuat malas saat kartu dibuka.
+let storageInfo: StorageInfo | null = null;
+let storageLoading = false;
+let storageBusy = false;
 
 // Impor playlist (link Spotify/YouTube)
 type ImportStatus = "pending" | "searching" | "matched" | "failed" | "duplicate";
@@ -685,12 +743,21 @@ function normState(raw: unknown): AppState {
       // (bug lama: persist mengubahnya jadi kualitas tetap).
       downloadQuality: normQuality(s.downloadQuality),
       sleepFadeSeconds: [5, 10, 20].includes(fade) ? fade : 5,
+      theme: s.theme === "light" || s.theme === "system" ? s.theme : "dark",
+      // Bawaan aktif: hanya false eksplisit yang mematikan.
+      closeToTray: s.closeToTray !== false,
+      autoUpdateCheck: s.autoUpdateCheck !== false,
     },
     dailyMix,
     hiddenSongs: strList(o.hiddenSongs),
     hiddenArtists: strList(o.hiddenArtists),
     mixMemory: mixMemory.slice(0, 3),
     skipStats,
+    onboardingSeen: o.onboardingSeen === true,
+    updateLastCheckAt:
+      typeof o.updateLastCheckAt === "number" && o.updateLastCheckAt > 0
+        ? o.updateLastCheckAt
+        : 0,
   };
 }
 
@@ -699,14 +766,50 @@ function persist(immediate = false): void {
   window.clearTimeout(saveTimer);
   const run = () => {
     // State disimpan apa adanya, termasuk downloadQuality null
-    // ("ikuti kualitas stream"). Bug lama menerjemahkannya jadi
-    // kualitas stream saat simpan, sehingga sesudah restart
+    // ("ikuti kualitas putar online"). Bug lama menerjemahkannya jadi
+    // kualitas putar online saat simpan, sehingga sesudah restart
     // pilihan "ikuti" berubah jadi kualitas tetap.
-    api.saveState(state).catch((e) => toast(t("Gagal menyimpan data: {error}", { error: errMsg(e) }), "error"));
+    api.saveState(state).catch(() => toast(t("Perubahanmu belum bisa disimpan di perangkat ini. Periksa ruang penyimpanan, lalu coba lagi."), "error"));
   };
   if (immediate) run();
   else saveTimer = window.setTimeout(run, 500);
 }
+
+// --- Tema (Tahap C): Gelap / Terang / Ikuti sistem -------------------
+// Pilihan persisten di settings.theme (state.json) + cermin
+// localStorage supaya tema benar sejak render pertama, sebelum
+// state selesai dimuat dari backend. Tema efektif dipasang sebagai
+// data-theme di <html>; seluruh warna lewat CSS variables.
+const THEME_KEY = "wavelist.theme";
+const systemLightQuery = window.matchMedia("(prefers-color-scheme: light)");
+
+function themePrefFromStorage(): ThemePref {
+  try {
+    const v = window.localStorage.getItem(THEME_KEY);
+    return v === "light" || v === "system" ? v : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function applyTheme(pref: ThemePref): void {
+  const effective =
+    pref === "system" ? (systemLightQuery.matches ? "light" : "dark") : pref;
+  document.documentElement.dataset.theme = effective;
+  document
+    .querySelector('meta[name="color-scheme"]')
+    ?.setAttribute("content", effective);
+  try {
+    window.localStorage.setItem(THEME_KEY, pref);
+  } catch {
+    /* localStorage ditolak: settings.theme tetap sumber kebenaran */
+  }
+}
+
+// Ikuti sistem: tema ikut berubah saat OS berganti terang/gelap.
+systemLightQuery.addEventListener("change", () => {
+  if (state.settings.theme === "system") applyTheme("system");
+});
 
 function likedPlaylist(): Playlist {
   return state.playlists[0];
@@ -757,22 +860,119 @@ function toast(message: string, kind: "info" | "success" | "error" = "info"): vo
   }, kind === "error" ? 6000 : 3500);
 }
 
-function openModal(html: string): void {
+let modalReturnFocus: HTMLElement | null = null;
+let onboardingOpen = false;
+
+function openModal(html: string, modalClass = "", labelledBy = ""): void {
   const root = $("#modal-root");
   if (!root) return;
-  root.innerHTML = `<div class="modal-backdrop" data-action="modal-close"><div class="modal" role="dialog">${html}</div></div>`;
+  // Ingat pemicu hanya saat membuka dari keadaan tertutup, supaya
+  // modal berantai (mis. tambah playlist -> nama baru) tetap
+  // mengembalikan fokus ke tombol asal.
+  if (root.classList.contains("hidden")) {
+    modalReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+  root.innerHTML = `<div class="modal-backdrop" data-action="modal-close"><div class="modal ${modalClass}" role="dialog" aria-modal="true"${labelledBy ? ` aria-labelledby="${labelledBy}"` : ""}>${html}</div></div>`;
   root.classList.remove("hidden");
   const input = $<HTMLInputElement>(".modal input");
   if (input) {
     input.focus();
     input.select();
+  } else {
+    const target =
+      $<HTMLElement>(".modal [data-autofocus]") ??
+      $<HTMLElement>(".modal button:not(:disabled)");
+    target?.focus();
   }
 }
 function closeModal(): void {
   const root = $("#modal-root");
   if (!root) return;
+  const wasOpen = !root.classList.contains("hidden");
   root.classList.add("hidden");
   root.innerHTML = "";
+  if (onboardingOpen) {
+    onboardingOpen = false;
+    markOnboardingSeen();
+  }
+  if (wasOpen && modalReturnFocus?.isConnected) modalReturnFocus.focus();
+  modalReturnFocus = null;
+}
+
+// --- Layar sambutan (onboarding) sekali-tampil, Tahap B ---
+// Sekali saat pertama buka untuk pengguna baru; pengguna lama
+// (riwayat/playlist sudah ada) ditandai diam-diam di init supaya
+// tidak diganggu. Bisa dibuka lagi kapan pun dari Bantuan.
+// Tanda dilihat disimpan di state (persisten backend) + cadangan
+// localStorage (mode pratinjau browser / state gagal dimuat).
+const ONBOARDING_KEY = "wavelist.onboarding_seen";
+
+function onboardingSeen(): boolean {
+  if (state.onboardingSeen) return true;
+  try {
+    return window.localStorage.getItem(ONBOARDING_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function markOnboardingSeen(): void {
+  try {
+    window.localStorage.setItem(ONBOARDING_KEY, "1");
+  } catch {
+    /* localStorage ditolak: tanda di state tetap berlaku */
+  }
+  if (!state.onboardingSeen) {
+    state.onboardingSeen = true;
+    if (isTauri) persist(true);
+  }
+}
+
+function openOnboarding(): void {
+  const points: [string, string, string][] = [
+    ["shield", "Tanpa akun, data tetap di komputermu",
+      "Playlist, lagu disukai, riwayat, dan pengaturan tersimpan lokal di perangkat ini — tanpa daftar dan tanpa pelacakan."],
+    ["download", "Dengar tanpa internet",
+      "Unduh lagu favoritmu, lalu putar kapan pun dari menu Unduhan — cocok untuk perjalanan atau kuota terbatas."],
+    ["link", "Impor playlist yang sudah kamu punya",
+      "Tempel tautan playlist Spotify atau YouTube di Pengaturan, dan WaveList mencocokkan lagunya satu per satu."],
+    ["keyboard", "Kontrol dari tray & tombol media",
+      "Jeda, lanjut, dan pindah lagu dari ikon tray atau tombol media di keyboard, tanpa membuka jendela WaveList."],
+  ];
+  onboardingOpen = true;
+  openModal(
+    `<div class="onboarding-head">
+       <img src="/logo.svg" alt="" class="onboarding-logo" />
+       <div>
+         <h3 id="onboarding-title">${t("Selamat datang di WaveList Desktop")}</h3>
+         <p class="muted">${t("Musik tanpa ribet, langsung dari komputermu.")}</p>
+       </div>
+     </div>
+     <div class="onboarding-grid">
+       ${points.map(([iconName, title, body]) => `<div class="onboarding-point">
+         <span class="onboarding-icon">${icon(iconName, 22)}</span>
+         <div><strong>${esc(t(title))}</strong><p class="muted small">${esc(t(body))}</p></div>
+       </div>`).join("")}
+     </div>
+     <p class="muted small onboarding-disclaimer">${t("WaveList adalah aplikasi independen dan tidak resmi. Musik berasal dari layanan pihak ketiga; gunakan untuk keperluan pribadi dan atas risikomu sendiri.")}</p>
+     <div class="modal-actions">
+       <button class="btn btn-primary" data-action="onboarding-start" data-autofocus>${icon("play", 16)} ${t("Mulai dengar")}</button>
+     </div>`,
+    "modal-wide",
+    "onboarding-title",
+  );
+}
+
+// Dipanggil sesudah state termuat: tampilkan hanya untuk pengguna
+// yang benar-benar baru (belum ada riwayat/lagu disukai/playlist).
+function maybeShowOnboarding(): void {
+  if (onboardingSeen()) return;
+  const isFresh =
+    state.history.length === 0 &&
+    likedPlaylist().songs.length === 0 &&
+    state.playlists.every((pl) => pl.liked || pl.songs.length === 0);
+  if (isFresh) openOnboarding();
+  else markOnboardingSeen();
 }
 
 // Modal nama (buat / ganti nama playlist). onSubmit menerima nama ter-trim.
@@ -781,7 +981,7 @@ function nameModal(title: string, initial: string, submitLabel: string, onSubmit
   modalSubmit = onSubmit;
   openModal(`
     <h3>${esc(title)}</h3>
-    <input id="modal-name-input" class="text-input" type="text" value="${esc(initial)}" placeholder="${esc(t("Nama playlist"))}" maxlength="80" />
+    <input id="modal-name-input" class="text-input" type="text" value="${esc(initial)}" placeholder="${esc(t("Nama playlist"))}" aria-label="${esc(t("Nama playlist"))}" maxlength="80" />
     <div class="modal-actions">
       <button class="btn btn-ghost" data-action="modal-close">${t("Batal")}</button>
       <button class="btn btn-primary" data-action="modal-submit">${esc(submitLabel)}</button>
@@ -987,7 +1187,7 @@ async function playAt(index: number): Promise<void> {
     isLoadingTrack = false;
     isPlaying = false;
     updatePlayerBar();
-    toast(t("Tidak bisa memutar “{title}”: {error}", { title: song.title, error: errMsg(e) }), "error");
+    toast(t("“{title}” belum bisa diputar. Periksa koneksi internetmu, lalu coba lagi.", { title: song.title }), "error");
     advanceAfterFailure();
   }
 }
@@ -1065,7 +1265,7 @@ async function nextTrack(auto = false): Promise<void> {
         return;
       }
     }
-    if (!auto) toast(t("Kantong acak habis — semua lagu sudah diputar sekali."), "info");
+    if (!auto) toast(t("Semua lagu sudah diputar sekali dalam mode acak."), "info");
     playHistoryStack.pop();
     isPlaying = false;
     updatePlayerBar();
@@ -1114,13 +1314,13 @@ function togglePlay(): void {
     return;
   }
   if (audio.paused) {
-    void audio.play().catch((e) => toast(t("Tidak bisa memutar: {error}", { error: errMsg(e) }), "error"));
+    void audio.play().catch(() => toast(t("Lagu ini belum bisa diputar. Periksa koneksi internetmu, lalu coba lagi."), "error"));
   } else {
     audio.pause();
   }
 }
 
-function stopPlayback(): void {
+function stopPlayback(silent = false): void {
   finalizeSkip();
   loadToken += 1;
   audio.pause();
@@ -1142,7 +1342,7 @@ function stopPlayback(): void {
   refreshPlayingRows();
   closeLyrics();
   cancelSleepTimer(true);
-  toast(t("Pemutaran dihentikan, antrean dikosongkan."), "info");
+  if (!silent) toast(t("Pemutaran dihentikan, antrean dikosongkan."), "info");
 }
 
 // Ekor radio (0.3.0): seed ditambatkan ke konteks awal (bukan
@@ -1168,7 +1368,6 @@ async function maybeRefillRadio(): Promise<void> {
       ...queue.slice(-5).map((q) => q.videoId).reverse(),
     ].filter((id, i, arr) => id && arr.indexOf(id) === i);
     let added = 0;
-    let lastError: unknown = null;
     for (const seedId of seedCandidates) {
       try {
         const related = await api.relatedSongs(seedId);
@@ -1181,8 +1380,8 @@ async function maybeRefillRadio(): Promise<void> {
           added = fresh.length;
           break;
         }
-      } catch (e) {
-        lastError = e;
+      } catch {
+        // seed ini gagal; coba seed berikutnya
       }
     }
     if (added > 0) {
@@ -1208,9 +1407,7 @@ async function maybeRefillRadio(): Promise<void> {
     } else if (!radioToastShown) {
       radioToastShown = true;
       toast(
-        lastError
-          ? t("Radio terkait berhenti: {error}", { error: errMsg(lastError) })
-          : t("Radio terkait berhenti — tidak ada lagu terkait baru yang ditemukan."),
+        t("Lagu terkait berikutnya belum bisa dimuat, jadi radio berhenti. Periksa koneksi internetmu, lalu putar lagu lain untuk mulai lagi."),
         "error",
       );
     }
@@ -1402,7 +1599,7 @@ function cancelSleepTimer(silent = false): void {
   sleepTick = undefined;
   audio.volume = muted ? 0 : volume; // pulihkan volume sesudah fade
   updateSleepUi();
-  if (!silent) toast(t("Sleep timer dibatalkan."), "info");
+  if (!silent) toast(t("Timer tidur dibatalkan."), "info");
 }
 
 function finishSleep(): void {
@@ -1415,7 +1612,7 @@ function finishSleep(): void {
   if (audio.paused || fadeMs <= 0) {
     audio.pause();
     audio.volume = muted ? 0 : volume;
-    toast(t("Sleep timer selesai — musik dijeda. Selamat istirahat, Bos."), "info");
+    toast(t("Timer tidur selesai — musik dijeda. Selamat istirahat."), "info");
     return;
   }
   // Fade halus turun lalu jeda; volume dipulihkan untuk putar berikutnya.
@@ -1428,7 +1625,7 @@ function finishSleep(): void {
       window.clearInterval(step);
       if (sleepFading) {
         audio.pause();
-        toast(t("Sleep timer selesai — musik dijeda. Selamat istirahat, Bos."), "info");
+        toast(t("Timer tidur selesai — musik dijeda. Selamat istirahat."), "info");
       }
       sleepFading = false;
       audio.volume = muted ? 0 : volume;
@@ -1442,7 +1639,7 @@ function finishSleep(): void {
 function startSleepTimer(minutes: number | "song-end"): void {
   cancelSleepTimer(true);
   if (minutes === "song-end") {
-    if (!currentSong()) { toast(t("Putar lagu dulu untuk sleep timer akhir lagu."), "info"); return; }
+    if (!currentSong()) { toast(t("Putar lagu dulu untuk timer tidur akhir lagu."), "info"); return; }
     sleepAtSongEnd = true;
     toast(t("Musik akan dijeda di akhir lagu ini."), "success");
   } else {
@@ -1452,7 +1649,7 @@ function startSleepTimer(minutes: number | "song-end"): void {
       updateSleepUi();
       if (remaining !== null && remaining <= 0) finishSleep();
     }, 500);
-    toast(t("Sleep timer {n} menit — fade {s} detik di akhir.", { n: minutes, s: state.settings.sleepFadeSeconds }), "success");
+    toast(t("Timer tidur {n} menit — volume memudar {s} detik di akhir.", { n: minutes, s: state.settings.sleepFadeSeconds }), "success");
   }
   updateSleepUi();
 }
@@ -1464,7 +1661,7 @@ function sleepTimerModal(): void {
     .map((m) => `<button class="btn btn-soft sleep-opt" data-action="sleep-set" data-minutes="${m}">${esc(t("{n} menit", { n: m }))}</button>`)
     .join("");
   openModal(`
-    <h3>${icon("moon", 20)} ${t("Sleep timer")}</h3>
+    <h3>${icon("moon", 20)} ${t("Timer tidur")}</h3>
     <p class="muted">${esc(active
       ? sleepAtSongEnd ? t("Aktif: dijeda di akhir lagu ini.") : t("Aktif: sisa {time}.", { time: fmtCountdown(remaining ?? 0) })
       : t("Musik dijeda otomatis, volume memudar {s} detik di akhir.", { s: state.settings.sleepFadeSeconds }))}</p>
@@ -1486,7 +1683,7 @@ function motionOk(): boolean {
   return !reducedMotion.matches && !document.hidden;
 }
 let pendingViewAnim: "forward" | "back" | "fade" | null = null;
-const VIEW_ORDER: View[] = ["home", "search", "playlists", "downloads", "stats", "settings"];
+const VIEW_ORDER: View[] = ["home", "search", "playlists", "downloads", "stats", "help", "settings"];
 
 function popEl(el: Element | null, scale = 1.35): void {
   if (!el || !motionOk()) return;
@@ -1570,6 +1767,7 @@ const NAV: { view: View; label: string; icon: string }[] = [
   { view: "playlists", label: "Playlist", icon: "playlist" },
   { view: "downloads", label: "Unduhan", icon: "download" },
   { view: "stats", label: "Statistik", icon: "chart" },
+  { view: "help", label: "Bantuan", icon: "help" },
   { view: "settings", label: "Pengaturan", icon: "gear" },
 ];
 
@@ -1577,7 +1775,7 @@ function renderNav(): void {
   const nav = $("#main-nav");
   if (!nav) return;
   nav.innerHTML = NAV.map(
-    (n) => `<button class="nav-item ${view === n.view ? "active" : ""}" data-action="nav" data-view="${n.view}">
+    (n) => `<button class="nav-item ${view === n.view ? "active" : ""}" data-action="nav" data-view="${n.view}"${view === n.view ? ' aria-current="page"' : ""}>
       ${icon(n.icon, 20)}<span>${esc(t(n.label))}</span>
       ${n.view === "downloads" && activeDownloads.size > 0 ? `<span class="nav-badge">${activeDownloads.size}</span>` : ""}
     </button>`,
@@ -1611,7 +1809,7 @@ function songRow(song: Song, opts: RowOpts): string {
   const dl = activeDownloads.get(song.videoId);
   const alreadyDownloaded = opts.downloaded || downloads.some((d) => d.song.videoId === song.videoId);
   return `<div class="song-row ${isCurrent ? "current" : ""}" data-row-for="${esc(song.videoId)}">
-    <button class="row-play" data-action="play-song" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Putar"))}">
+    <button class="row-play" data-action="play-song" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Putar {title}", { title: song.title }))}" aria-label="${esc(t("Putar {title}", { title: song.title }))}">
       ${thumb(song, "row-thumb")}
       <span class="row-play-overlay">${icon(isCurrent && isPlaying ? "pause" : "play", 18)}</span>
     </button>
@@ -1622,15 +1820,15 @@ function songRow(song: Song, opts: RowOpts): string {
     </div>
     <div class="row-dur muted">${fmtDur(song.durationSeconds)}</div>
     <div class="row-actions">
-      <button class="icon-btn ${liked ? "liked" : ""}" data-action="like" data-video="${esc(song.videoId)}" data-like-for="${esc(song.videoId)}" title="${esc(t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) }))}">${icon(liked ? "heartFill" : "heart", 18)}</button>
-      <button class="icon-btn" data-action="add-to-playlist-open" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Tambah ke playlist"))}">${icon("plus", 18)}</button>
+      <button class="icon-btn ${liked ? "liked" : ""}" data-action="like" data-video="${esc(song.videoId)}" data-like-for="${esc(song.videoId)}" aria-pressed="${liked}" title="${esc(t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-label="${esc(t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) }))}">${icon(liked ? "heartFill" : "heart", 18)}</button>
+      <button class="icon-btn" data-action="add-to-playlist-open" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Tambah ke playlist"))}" aria-label="${esc(t("Tambah ke playlist"))}">${icon("plus", 18)}</button>
       ${
         opts.removableFrom
-          ? `<button class="icon-btn" data-action="remove-from-playlist" data-playlist="${esc(opts.removableFrom)}" data-video="${esc(song.videoId)}" title="${esc(t("Hapus dari playlist"))}">${icon("trash", 18)}</button>`
-          : `<button class="icon-btn ${alreadyDownloaded ? "done" : ""}" data-action="download-song" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t(alreadyDownloaded ? "Sudah terunduh" : "Unduh untuk offline"))}" ${alreadyDownloaded || dl ? "disabled" : ""}>${icon(alreadyDownloaded ? "check" : "download", 18)}</button>`
+          ? `<button class="icon-btn" data-action="remove-from-playlist" data-playlist="${esc(opts.removableFrom)}" data-video="${esc(song.videoId)}" title="${esc(t("Hapus dari playlist"))}" aria-label="${esc(t("Hapus dari playlist"))}">${icon("trash", 18)}</button>`
+          : `<button class="icon-btn ${alreadyDownloaded ? "done" : ""}" data-action="download-song" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t(alreadyDownloaded ? "Sudah terunduh" : "Unduh untuk offline"))}" aria-label="${esc(t(alreadyDownloaded ? "Sudah terunduh" : "Unduh untuk offline"))}" ${alreadyDownloaded || dl ? "disabled" : ""}>${icon(alreadyDownloaded ? "check" : "download", 18)}</button>`
       }
-      ${opts.deleteDownload ? `<button class="icon-btn" data-action="delete-download" data-video="${esc(song.videoId)}" title="${esc(t("Hapus unduhan"))}">${icon("trash", 18)}</button>` : ""}
-      <button class="icon-btn" data-action="hide-open" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 18)}</button>
+      ${opts.deleteDownload ? `<button class="icon-btn" data-action="delete-download" data-video="${esc(song.videoId)}" title="${esc(t("Hapus unduhan"))}" aria-label="${esc(t("Hapus unduhan"))}">${icon("trash", 18)}</button>` : ""}
+      <button class="icon-btn" data-action="hide-open" data-list="${opts.list}" data-i="${opts.index}" title="${esc(t("Sembunyikan dari Mix & radio"))}" aria-label="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 18)}</button>
     </div>
   </div>`;
 }
@@ -1638,11 +1836,11 @@ function songRow(song: Song, opts: RowOpts): string {
 function songCard(song: Song, list: string, index: number, sub: string, reason = "", hideable = false): string {
   const isCurrent = currentSong()?.videoId === song.videoId;
   return `<div class="song-card ${isCurrent ? "current" : ""}" data-row-for="${esc(song.videoId)}">
-    <button class="card-art" data-action="play-song" data-list="${list}" data-i="${index}" title="${esc(t("Putar {title}", { title: song.title }))}">
+    <button class="card-art" data-action="play-song" data-list="${list}" data-i="${index}" title="${esc(t("Putar {title}", { title: song.title }))}" aria-label="${esc(t("Putar {title}", { title: song.title }))}">
       ${thumb(song, "card-thumb")}
       <span class="card-play">${icon(isCurrent && isPlaying ? "pause" : "play", 22)}</span>
     </button>
-    ${hideable ? `<button class="icon-btn small card-hide" data-action="hide-open" data-list="${list}" data-i="${index}" title="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 15)}</button>` : ""}
+    ${hideable ? `<button class="icon-btn small card-hide" data-action="hide-open" data-list="${list}" data-i="${index}" title="${esc(t("Sembunyikan dari Mix & radio"))}" aria-label="${esc(t("Sembunyikan dari Mix & radio"))}">${icon("eyeOff", 15)}</button>` : ""}
     <div class="card-title" title="${esc(song.title)}">${esc(song.title)}</div>
     <div class="card-sub muted" title="${esc(song.artist)}">${esc(sub)}</div>
     ${reason ? `<div class="card-reason" title="${esc(reason)}">${esc(reason)}</div>` : ""}
@@ -1658,6 +1856,10 @@ function refreshHearts(): void {
     const id = btn.getAttribute("data-like-for") ?? "";
     const liked = isLiked(id);
     btn.classList.toggle("liked", liked);
+    btn.setAttribute("aria-pressed", String(liked));
+    const likeLabel = t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) });
+    btn.setAttribute("title", likeLabel);
+    btn.setAttribute("aria-label", likeLabel);
     btn.innerHTML = icon(liked ? "heartFill" : "heart", btn.closest("#player-bar") ? 20 : 18);
   });
 }
@@ -1683,16 +1885,16 @@ function renderPlayerBar(): void {
         <div id="player-title" class="player-title">${t("Belum ada lagu")}</div>
         <div id="player-artist" class="player-artist muted">${t("Pilih lagu untuk mulai mendengar")}</div>
       </div>
-      <button class="icon-btn" id="player-like" data-action="like-current" title="${esc(t(LIKED_NAME))}" disabled>${icon("heart", 20)}</button>
+      <button class="icon-btn" id="player-like" data-action="like-current" title="${esc(t("Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-label="${esc(t("Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-pressed="false" disabled>${icon("heart", 20)}</button>
     </div>
     <div class="player-center">
       <div class="player-controls">
-        <button class="icon-btn toggle" id="btn-shuffle" data-action="shuffle" title="${esc(t("Acak"))}">${icon("shuffle", 18)}</button>
-        <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}">${icon("prev", 22)}</button>
-        <button class="play-btn" id="btn-play" data-action="toggle-play" title="${esc(t("Putar/Jeda"))}">${icon("play", 24)}</button>
-        <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}">${icon("next", 22)}</button>
-        <button class="icon-btn" data-action="stop" title="${esc(t("Berhenti & kosongkan antrean"))}">${icon("stop", 16)}</button>
-        <button class="icon-btn toggle" id="btn-repeat" data-action="repeat" title="${esc(t("Ulangi"))}">${icon("repeat", 18)}<span class="repeat-one hidden">1</span></button>
+        <button class="icon-btn toggle" id="btn-shuffle" data-action="shuffle" title="${esc(t("Acak"))}" aria-label="${esc(t("Acak"))}">${icon("shuffle", 18)}</button>
+        <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}" aria-label="${esc(t("Sebelumnya"))}">${icon("prev", 22)}</button>
+        <button class="play-btn" id="btn-play" data-action="toggle-play" title="${esc(t("Putar/Jeda"))}" aria-label="${esc(t("Putar/Jeda"))}">${icon("play", 24)}</button>
+        <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}" aria-label="${esc(t("Berikutnya"))}">${icon("next", 22)}</button>
+        <button class="icon-btn" data-action="stop" title="${esc(t("Berhenti & kosongkan antrean"))}" aria-label="${esc(t("Berhenti & kosongkan antrean"))}">${icon("stop", 16)}</button>
+        <button class="icon-btn toggle" id="btn-repeat" data-action="repeat" title="${esc(t("Ulangi"))}" aria-label="${esc(t("Ulangi"))}">${icon("repeat", 18)}<span class="repeat-one hidden">1</span></button>
       </div>
       <div class="player-progress">
         <span id="time-current" class="time muted">0:00</span>
@@ -1702,10 +1904,10 @@ function renderPlayerBar(): void {
     </div>
     <div class="player-right">
       <span id="sleep-chip" class="sleep-chip hidden"></span>
-      <button class="icon-btn toggle" id="btn-sleep" data-action="sleep-open" title="${esc(t("Sleep timer"))}">${icon("moon", 20)}</button>
-      <button class="icon-btn" data-action="open-lyrics" title="${esc(t("Lirik"))}">${icon("lyrics", 20)}</button>
-      <button class="icon-btn toggle" id="btn-queue" data-action="toggle-queue" title="${esc(t("Antrean"))}">${icon("queue", 20)}</button>
-      <button class="icon-btn" id="btn-mute" data-action="mute" title="${esc(t("Suara"))}">${icon("volume", 20)}</button>
+      <button class="icon-btn toggle" id="btn-sleep" data-action="sleep-open" title="${esc(t("Timer tidur"))}" aria-label="${esc(t("Timer tidur"))}">${icon("moon", 20)}</button>
+      <button class="icon-btn" data-action="open-lyrics" title="${esc(t("Lirik"))}" aria-label="${esc(t("Lirik"))}">${icon("lyrics", 20)}</button>
+      <button class="icon-btn toggle" id="btn-queue" data-action="toggle-queue" title="${esc(t("Antrean"))}" aria-label="${esc(t("Antrean"))}">${icon("queue", 20)}</button>
+      <button class="icon-btn" id="btn-mute" data-action="mute" title="${esc(t("Suara"))}" aria-label="${esc(t("Suara"))}">${icon("volume", 20)}</button>
       <input id="volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" aria-label="${esc(t("Volume"))}" />
     </div>`;
   const seek = $<HTMLInputElement>("#seek");
@@ -1767,6 +1969,10 @@ function updatePlayerBar(): void {
     likeBtn.dataset.likeFor = song?.videoId ?? "";
     const liked = song ? isLiked(song.videoId) : false;
     likeBtn.classList.toggle("liked", liked);
+    likeBtn.setAttribute("aria-pressed", String(liked));
+    const likeLabel = t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) });
+    likeBtn.title = likeLabel;
+    likeBtn.setAttribute("aria-label", likeLabel);
     likeBtn.innerHTML = icon(liked ? "heartFill" : "heart", 20);
   }
   const playIconName = isLoadingTrack ? "loading" : isPlaying ? "pause" : "play";
@@ -1779,9 +1985,11 @@ function updatePlayerBar(): void {
     if (!first) popEl(playBtn.querySelector("svg"), 1.18);
   }
   playBtn.title = t(isPlaying ? "Jeda" : "Putar");
+  playBtn.setAttribute("aria-label", playBtn.title);
 
   const shuffleBtn = $("#btn-shuffle");
   shuffleBtn?.classList.toggle("on", shuffle);
+  shuffleBtn?.setAttribute("aria-pressed", String(shuffle));
   const repeatBtn = $("#btn-repeat");
   repeatBtn?.classList.toggle("on", repeat !== "off");
   repeatBtn?.querySelector(".repeat-one")?.classList.toggle("hidden", repeat !== "one");
@@ -1789,12 +1997,27 @@ function updatePlayerBar(): void {
     repeatBtn.title = t(
       repeat === "off" ? "Ulangi: mati" : repeat === "all" ? "Ulangi: semua" : "Ulangi: satu lagu",
     );
+    repeatBtn.setAttribute("aria-label", repeatBtn.title);
   }
-  $("#btn-queue")?.classList.toggle("on", queueOpen);
+  const queueBtn = $("#btn-queue");
+  queueBtn?.classList.toggle("on", queueOpen);
+  queueBtn?.setAttribute("aria-expanded", String(queueOpen));
   const lyricsFootPlay = $(".lyrics-foot .play-btn");
-  if (lyricsFootPlay) lyricsFootPlay.innerHTML = icon(isPlaying ? "pause" : "play", 28);
+  if (lyricsFootPlay) {
+    lyricsFootPlay.innerHTML = icon(isPlaying ? "pause" : "play", 28);
+    const label = t(isPlaying ? "Jeda" : "Putar");
+    lyricsFootPlay.setAttribute("title", label);
+    lyricsFootPlay.setAttribute("aria-label", label);
+  }
   const muteBtn = $("#btn-mute");
-  if (muteBtn) muteBtn.innerHTML = icon(muted || volume === 0 ? "mute" : "volume", 20);
+  if (muteBtn) {
+    const isMuted = muted || volume === 0;
+    muteBtn.innerHTML = icon(isMuted ? "mute" : "volume", 20);
+    const label = t(isMuted ? "Bunyikan suara" : "Bisukan suara");
+    muteBtn.setAttribute("title", label);
+    muteBtn.setAttribute("aria-label", label);
+    muteBtn.setAttribute("aria-pressed", String(isMuted));
+  }
   updateProgress();
   updateSleepUi();
 }
@@ -1848,7 +2071,7 @@ function renderQueue(): void {
           </span>
           <span class="muted small">${fmtDur(song.durationSeconds)}</span>
         </button>
-        ${isCurrent ? "" : `<button class="icon-btn small" data-action="queue-remove" data-i="${i}" title="${esc(t("Hapus dari antrean"))}">${icon("x", 15)}</button>`}
+        ${isCurrent ? "" : `<button class="icon-btn small" data-action="queue-remove" data-i="${i}" title="${esc(t("Hapus dari antrean"))}" aria-label="${esc(t("Hapus dari antrean"))}">${icon("x", 15)}</button>`}
       </div>`;
     })
     .join("");
@@ -1860,11 +2083,11 @@ function renderQueue(): void {
       </div>
       <div class="drawer-head-actions">
         <button class="btn btn-ghost small" data-action="queue-clear" ${queue.length === 0 ? "disabled" : ""}>${t("Kosongkan")}</button>
-        <button class="icon-btn" data-action="toggle-queue" title="${esc(t("Tutup antrean"))}">${icon("x", 18)}</button>
+        <button class="icon-btn" data-action="toggle-queue" title="${esc(t("Tutup antrean"))}" aria-label="${esc(t("Tutup antrean"))}">${icon("x", 18)}</button>
       </div>
     </div>
     <div class="drawer-body">
-      ${queue.length === 0 ? emptyState("queue", t("Antrean kosong"), t("Putar lagu dari Beranda, Cari, atau Playlist — lagu terkait akan mengisi ekor radio otomatis.")) : items}
+      ${queue.length === 0 ? emptyState("queue", t("Antrean kosong"), t("Putar lagu dari Beranda, Cari, atau Playlist — lagu terkait akan terus mengisi antrean secara otomatis.")) : items}
     </div>`;
 }
 
@@ -1874,11 +2097,11 @@ function renderQueue(): void {
 
 function greeting(): string {
   const h = new Date().getHours();
-  if (h < 4) return t("Masih terjaga, Bos?");
-  if (h < 11) return t("Selamat pagi, Bos");
-  if (h < 15) return t("Selamat siang, Bos");
-  if (h < 19) return t("Selamat sore, Bos");
-  return t("Selamat malam, Bos");
+  if (h < 4) return t("Masih terjaga?");
+  if (h < 11) return t("Selamat pagi");
+  if (h < 15) return t("Selamat siang");
+  if (h < 19) return t("Selamat sore");
+  return t("Selamat malam");
 }
 
 // --- Mix Harian (0.3.0): algoritma di core Rust bersama ---
@@ -2008,13 +2231,13 @@ function mixReasonLabel(entry: DailyMixEntry): string {
   const who = entry.reasonArtist.split(",")[0].trim();
   switch (entry.reasonKey) {
     case "liked":
-      return t("karena Bos suka {who}", { who: who || t("lagu favorit Bos") });
+      return t("karena kamu suka {who}", { who: who || t("lagu yang kamu sukai") });
     case "frequent":
-      return t("karena Bos sering putar {who}", { who: who || t("lagu favorit Bos") });
+      return t("karena kamu sering memutar {who}", { who: who || t("lagu yang kamu sukai") });
     case "cold_start":
       return t("lagu populer untuk mulai dengar");
     default: // "heard" dan kunci tak dikenal
-      return t("karena Bos dengar {who}", { who: who || t("lagu favorit Bos") });
+      return t("karena kamu mendengarkan {who}", { who: who || t("lagu yang kamu sukai") });
   }
 }
 
@@ -2038,7 +2261,8 @@ function normMixPicks(raw: unknown): DailyMixEntry[] {
 }
 
 // Cold start: pengguna baru / Mix terlalu tipis diisi lagu populer
-// (query mengikuti bahasa UI), tetap lewat blend core + hidden.
+// (query mengikuti bahasa UI efektif: id/en/zh, bahasa sistem lain
+// sudah jatuh ke English di uiLang()), tetap lewat blend core + hidden.
 async function coldStartGroup(): Promise<{ songs: Song[]; reasonKey: string; reasonArtist: string; weight: number } | null> {
   const query = uiLang() === "en" ? "popular songs" : uiLang() === "zh" ? "热门歌曲" : "lagu populer Indonesia";
   try {
@@ -2091,7 +2315,7 @@ async function generateDailyMix(force: boolean): Promise<void> {
       if (cold) entries = await blend([...groups, cold]);
     }
     if (entries.length === 0) {
-      throw new Error(t("lagu terkait tidak tersedia (offline?)"));
+      throw new Error(t("lagu terkait belum tersedia — periksa koneksi internetmu"));
     }
     state.dailyMix = { date: today, generatedAt: Date.now(), entries };
     state.mixMemory = [
@@ -2152,18 +2376,18 @@ function homeView(): string {
     const mix = state.dailyMix;
     const mixFresh = mix?.date === mixDateKey();
     html += `<section>
-      <div class="section-head"><h2>${t("Mix Harian Untuk Bos")}</h2>
-        <span class="muted small">${esc(t(mix ? (mixFresh ? "diperbarui besok" : "mix terakhir — memperbarui…") : "dari lagu disukai & sering diputar"))}</span>
-        <button class="btn btn-ghost small section-refresh" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="${esc(t("Buat mix baru sekarang"))}">${icon("refresh", 15)} ${t("Refresh")}</button>
+      <div class="section-head"><h2>${t("Mix Harian untukmu")}</h2>
+        <span class="muted small">${esc(t(mix ? (mixFresh ? "diperbarui besok" : "Mix terakhir — memperbarui…") : "dari lagu disukai & sering diputar"))}</span>
+        <button class="btn btn-ghost small section-refresh" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="${esc(t("Buat Mix baru sekarang"))}">${icon("refresh", 15)} ${t("Muat ulang")}</button>
       </div>
       ${
         mixLoading && !mix
           ? `<div class="skeleton-row">${"<div class=\"skeleton-card\"><div class=\"skeleton-art shimmer\"></div><div class=\"skeleton-line shimmer\"></div><div class=\"skeleton-line short shimmer\"></div></div>".repeat(6)}</div>`
           : mix && mix.entries.length > 0
-            ? `${mixError ? `<p class="muted small">${esc(t("Mix baru gagal diambil ({error}) — menampilkan mix terakhir.", { error: storedErrText(mixError) }))}</p>` : ""}
+            ? `${mixError ? `<p class="muted small">${esc(`${t("Mix baru belum bisa diambil — menampilkan Mix terakhir.")} ${storedErrText(mixError)}`)}</p>` : ""}
                <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, mixReasonLabel(e), true)).join("")}</div>`
             : mixError
-              ? `<p class="error-line">${icon("alert", 16)} ${esc(t("Mix Harian gagal dibuat: {error}", { error: storedErrText(mixError) }))} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
+              ? `<p class="error-line">${icon("alert", 16)} ${esc(`${t("Mix Harian belum bisa dibuat.")} ${storedErrText(mixError)}`)} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
               : `<p class="muted">${t("Mix Harian sedang disiapkan…")}</p>`
       }
     </section>`
@@ -2207,8 +2431,8 @@ function searchView(): string {
     <header class="page-head"><h1>${t("Cari")}</h1><p class="muted">${t("Lagu, artis, atau album.")}</p></header>
     <div class="search-box">
       ${icon("search", 20)}
-      <input id="search-input" type="text" placeholder="${esc(t("Cari lagu…"))}" value="${esc(searchQuery)}" autocomplete="off" spellcheck="false" />
-      ${searchLoading ? '<span class="spinner"></span>' : searchQuery ? `<button class="icon-btn small" data-action="search-clear" title="${esc(t("Bersihkan"))}">${icon("x", 16)}</button>` : ""}
+      <input id="search-input" type="text" placeholder="${esc(t("Cari lagu…"))}" aria-label="${esc(t("Cari lagu"))}" value="${esc(searchQuery)}" autocomplete="off" spellcheck="false" />
+      ${searchLoading ? '<span class="spinner"></span>' : searchQuery ? `<button class="icon-btn small" data-action="search-clear" title="${esc(t("Bersihkan"))}" aria-label="${esc(t("Bersihkan"))}">${icon("x", 16)}</button>` : ""}
     </div>
     <div id="search-results">${searchResultsHtml()}</div>
   </div>`;
@@ -2216,7 +2440,7 @@ function searchView(): string {
 
 function searchResultsHtml(): string {
   if (searchError) {
-    return `<p class="error-line">${icon("alert", 16)} ${esc(t("Pencarian gagal: {error}", { error: storedErrText(searchError) }))}</p>`;
+    return `<p class="error-line">${icon("alert", 16)} ${esc(`${t("Pencarian belum berhasil.")} ${storedErrText(searchError)}`)}</p>`;
   }
   if (searchLoading && searchResults.length === 0) {
     return `<div class="skeleton-list" aria-label="${esc(t("Mencari {query}", { query: searchQuery }))}">${'<div class="skeleton-row-item"><div class="skeleton-thumb shimmer"></div><div class="skeleton-lines"><div class="skeleton-line shimmer"></div><div class="skeleton-line short shimmer"></div></div></div>'.repeat(6)}</div>`;
@@ -2280,7 +2504,7 @@ function refreshSearchResults(): void {
     else if (searchQuery)
       searchBox.insertAdjacentHTML(
         "beforeend",
-        `<button class="icon-btn small" data-action="search-clear" title="${esc(t("Bersihkan"))}">${icon("x", 16)}</button>`,
+        `<button class="icon-btn small" data-action="search-clear" title="${esc(t("Bersihkan"))}" aria-label="${esc(t("Bersihkan"))}">${icon("x", 16)}</button>`,
       );
   }
 }
@@ -2298,7 +2522,7 @@ function playlistsView(): string {
   const cards = state.playlists
     .map((p) => {
       const cover = p.songs[0];
-      return `<div class="playlist-card" data-action="open-playlist" data-playlist="${esc(p.id)}" role="button" tabindex="0">
+      return `<div class="playlist-card" data-action="open-playlist" data-playlist="${esc(p.id)}" role="button" tabindex="0" aria-label="${esc(playlistDisplayName(p))}, ${esc(t("{n} lagu", { n: p.songs.length }))}">
         <div class="playlist-cover ${p.liked ? "liked-cover" : ""}">
           ${p.liked ? icon("heartFill", 44) : cover ? thumb(cover, "playlist-thumb") : icon("playlist", 44)}
         </div>
@@ -2327,7 +2551,7 @@ function playlistDetailView(playlist: Playlist): string {
       </div>
       <div class="playlist-head-main">
         <h1>${esc(playlistDisplayName(playlist))}</h1>
-        <p class="muted">${esc(t("{n} lagu", { n: playlist.songs.length }))}${playlist.songs.length ? ` · ${fmtDur(total)}` : ""}${playlist.liked ? ` · ${esc(t("lagu yang kamu beri hati"))}` : ""}</p>
+        <p class="muted">${esc(t("{n} lagu", { n: playlist.songs.length }))}${playlist.songs.length ? ` · ${fmtDur(total)}` : ""}${playlist.liked ? ` · ${esc(t("lagu yang kamu sukai"))}` : ""}</p>
         <div class="head-actions">
           <button class="btn btn-primary" data-action="playlist-play-all" ${playlist.songs.length === 0 ? "disabled" : ""}>${icon("play", 16)} ${t("Putar semua")}</button>
           <button class="btn btn-soft" data-action="playlist-shuffle" ${playlist.songs.length === 0 ? "disabled" : ""}>${icon("shuffle", 16)} ${t("Acak")}</button>
@@ -2366,7 +2590,7 @@ async function refreshDownloads(rerender = true): Promise<void> {
     downloads = await api.listDownloads();
     downloadsLoaded = true;
   } catch (e) {
-    toast(t("Gagal memuat daftar unduhan: {error}", { error: errMsg(e) }), "error");
+    toast(t("Daftar unduhan belum bisa dimuat. Coba muat ulang sebentar lagi."), "error");
   }
   if (rerender && (view === "downloads" || view === "home")) renderContent();
 }
@@ -2454,8 +2678,8 @@ function statsView(): string {
     <header class="page-head row-head">
       <div><h1>${t("Statistik")}</h1><p class="muted">${esc(t("Dari riwayat putar di perangkat ini (maks {n} lagu terakhir).", { n: MAX_HISTORY }))}</p></div>
       <div class="head-actions">
-        <button class="btn btn-primary" data-action="recap-download">${icon("image", 16)} ${t("Unduh recap PNG")}</button>
-        <button class="btn btn-soft" data-action="recap-copy">${icon("copy", 16)} ${t("Salin recap")}</button>
+        <button class="btn btn-primary" data-action="recap-download">${icon("image", 16)} ${t("Unduh ringkasan dengarmu (gambar)")}</button>
+        <button class="btn btn-soft" data-action="recap-copy">${icon("copy", 16)} ${t("Salin ringkasan dengarmu")}</button>
       </div>
     </header>
     ${Object.values(state.skipStats).reduce((n, x) => n + x.count, 0) > 0
@@ -2616,7 +2840,7 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
   ctx.font = font(58, true); ctx.fillStyle = white;
   ctx.fillText("WaveList", 204, 138);
   ctx.font = font(37); ctx.fillStyle = muted;
-  ctx.fillText(`${t("Recap dengar")} · ${data.periodLabel}`, 204, 192);
+  ctx.fillText(`${t("Ringkasan dengarmu")} · ${data.periodLabel}`, 204, 192);
 
   label(t("TOTAL DENGAR"), M, 302);
   const minutesText = data.totalMinutes.toLocaleString(localeTag());
@@ -2688,7 +2912,7 @@ async function renderRecapCanvas(data: RecapData): Promise<HTMLCanvasElement> {
 
 function recapBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(t("render PNG gagal")))), "image/png"));
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error(t("gambar ringkasan belum bisa dibuat")))), "image/png"));
 }
 
 async function downloadRecap(): Promise<void> {
@@ -2699,9 +2923,9 @@ async function downloadRecap(): Promise<void> {
     const a = document.createElement("a");
     a.href = url; a.download = "wavelist-recap.png"; a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast(t("Recap PNG diunduh — siap dibagikan ke sosmed."), "success");
+    toast(t("Gambar ringkasan dengarmu terunduh — siap dibagikan."), "success");
   } catch (e) {
-    toast(t("Buat recap gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Gambar ringkasan dengarmu belum bisa dibuat. Coba lagi sebentar lagi."), "error");
   }
 }
 
@@ -2710,9 +2934,9 @@ async function copyRecap(): Promise<void> {
     const canvas = await renderRecapCanvas(recapData());
     const blob = await recapBlob(canvas);
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    toast(t("Recap disalin — tempel di chat/sosmed favoritmu."), "success");
+    toast(t("Ringkasan dengarmu disalin — tempel di chat atau media sosial favoritmu."), "success");
   } catch (e) {
-    toast(t("Salin recap gagal ({error}). Coba tombol Unduh recap PNG.", { error: errMsg(e) }), "error");
+    toast(t("Ringkasan dengarmu belum bisa disalin. Coba tombol Unduh ringkasan dengarmu (gambar)."), "error");
   }
 }
 
@@ -2722,7 +2946,7 @@ async function copyRecap(): Promise<void> {
 
 function qualityOptions(selected: Quality | null, allowFollow: boolean): string {
   const follow = allowFollow
-    ? `<option value="" ${selected === null ? "selected" : ""}>${esc(t("Ikuti kualitas stream"))}</option>`
+    ? `<option value="" ${selected === null ? "selected" : ""}>${esc(t("Ikuti kualitas putar online"))}</option>`
     : "";
   return (
     follow +
@@ -2779,14 +3003,27 @@ function settingsView(): string {
           <option value="ja" ${translateTargetPref() === "ja" ? "selected" : ""}>日本語</option>
           <option value="ko" ${translateTargetPref() === "ko" ? "selected" : ""}>한국어</option>
         </select>
-        <span class="muted small">${t("Tujuan terjemahan tombol Terjemahan di overlay lirik.")}</span>
+        <span class="muted small">${t("Bahasa tujuan tombol Terjemahan di layar lirik.")}</span>
+      </label>
+    </section>
+
+    <section class="settings-card">
+      <h2>${t("Tampilan")}</h2>
+      <label class="field">
+        <span>${t("Tema")}</span>
+        <select id="setting-theme" class="select">
+          <option value="dark" ${state.settings.theme === "dark" ? "selected" : ""}>${t("Gelap")}</option>
+          <option value="light" ${state.settings.theme === "light" ? "selected" : ""}>${t("Terang")}</option>
+          <option value="system" ${state.settings.theme === "system" ? "selected" : ""}>${t("Ikuti sistem")}</option>
+        </select>
+        <span class="muted small">${t("Berlaku langsung tanpa restart. Ikuti sistem menyesuaikan tema terang/gelap komputermu.")}</span>
       </label>
     </section>
 
     <section class="settings-card">
       <h2>${t("Kualitas audio")}</h2>
       <label class="field">
-        <span>${t("Kualitas stream")}</span>
+        <span>${t("Kualitas putar online")}</span>
         <select id="setting-quality" class="select">${qualityOptions(state.settings.quality, false)}</select>
         <span class="muted small">${t("Berlaku untuk lagu berikutnya yang diputar.")}</span>
       </label>
@@ -2798,26 +3035,38 @@ function settingsView(): string {
     </section>
 
     <section class="settings-card">
-      <h2>${t("Sleep timer")}</h2>
-      <p class="muted">${t("Jeda musik otomatis dari tombol bulan di player bar. Di akhir, volume memudar halus lalu berhenti.")}</p>
+      <h2>${t("Timer tidur")}</h2>
+      <p class="muted">${t("Jeda musik otomatis dari tombol bulan di bilah pemutar. Di akhir, volume memudar halus lalu berhenti.")}</p>
       <label class="field">
-        <span>${t("Durasi fade")}</span>
+        <span>${t("Durasi memudar")}</span>
         <select id="setting-sleep-fade" class="select">
           ${[5, 10, 20].map((v) => `<option value="${v}" ${state.settings.sleepFadeSeconds === v ? "selected" : ""}>${esc(t("{n} detik", { n: v }))}</option>`).join("")}
         </select>
-        <span class="muted small">${t("Berlaku untuk sleep timer berikutnya.")}</span>
+        <span class="muted small">${t("Berlaku untuk timer tidur berikutnya.")}</span>
       </label>
       <div class="head-actions">
-        <button class="btn btn-soft" data-action="sleep-open">${icon("moon", 16)} ${t("Atur sleep timer")}</button>
+        <button class="btn btn-soft" data-action="sleep-open">${icon("moon", 16)} ${t("Atur timer tidur")}</button>
       </div>
     </section>
 
     <section class="settings-card">
+      <h2>${t("Jendela & tray")}</h2>
+      <label class="switch-row">
+        <span class="switch-main">
+          <span class="switch-title">${t("Tutup ke tray")}</span>
+          <span class="muted small">${t("Menutup jendela menyembunyikan WaveList ke tray dan musik tetap jalan. Klik ikon tray untuk membuka lagi; untuk benar-benar keluar, pakai menu Keluar di tray. Matikan pilihan ini bila menutup jendela harus langsung keluar.")}</span>
+        </span>
+        <input id="setting-close-to-tray" type="checkbox" class="switch" ${state.settings.closeToTray ? "checked" : ""} />
+      </label>
+      <p class="muted small">${t("Ukuran dan posisi jendela diingat untuk pembukaan berikutnya. Membuka WaveList lagi saat sudah berjalan hanya memunculkan jendela yang ada.")}</p>
+    </section>
+
+    <section class="settings-card">
       <h2>${t("Bagikan aplikasi")}</h2>
-      <p class="muted">${t("Kirim WaveList ke teman: salin link rilisnya atau buka halaman rilis untuk memilih installer Windows/Linux/Android. Di Android, WaveList juga bisa dibagikan langsung sebagai APK lewat Quick Share.")}</p>
+      <p class="muted">${t("Kirim WaveList ke teman: salin tautan unduhannya atau buka halaman unduhan untuk memilih versi Windows, Linux, atau Android. Di Android, WaveList juga bisa dibagikan langsung sebagai file aplikasi (APK) lewat Quick Share.")}</p>
       <div class="head-actions">
-        <button class="btn btn-primary" data-action="share-copy-link">${icon("copy", 16)} ${t("Salin link rilis")}</button>
-        <button class="btn btn-soft" data-action="share-open-release">${icon("globe", 16)} ${t("Buka halaman rilis")}</button>
+        <button class="btn btn-primary" data-action="share-copy-link">${icon("copy", 16)} ${t("Salin tautan unduhan")}</button>
+        <button class="btn btn-soft" data-action="share-open-release">${icon("globe", 16)} ${t("Buka halaman unduhan")}</button>
       </div>
       <p class="muted small share-url">${RELEASES_URL}</p>
     </section>
@@ -2830,14 +3079,39 @@ function settingsView(): string {
              ${pendingUpdate.notes ? `<p class="muted small update-notes">${esc(pendingUpdate.notes)}</p>` : ""}
              <div class="head-actions">
                <button class="btn btn-primary" data-action="download-update" ${updateDownloading ? "disabled" : ""}>
-                 ${updateDownloading ? `<span class="spinner"></span> ${esc(t("Mengunduh installer…"))}` : `${icon("download", 16)} ${t("Unduh installer")}`}
+                 ${updateDownloading ? `<span class="spinner"></span> ${esc(updateDownloadLabel())}` : `${icon("download", 16)} ${t("Unduh installer")}`}
                </button>
-             </div>`
+             </div>
+             ${updateDownloading ? `<div class="import-progress"><span class="progress-track"><span class="progress-fill" style="width:${updateDownloadPercent ?? 0}%"></span></span><span class="muted small">${esc(updateDownloadLabel())}</span></div>` : ""}`
           : `<p class="muted">${esc(updateCheckNote ? t(updateCheckNote.key, updateCheckNote.params) : t("Periksa apakah ada versi WaveList Desktop yang lebih baru."))}</p>
              <div class="head-actions">
                <button class="btn btn-soft" data-action="check-update">${icon("refresh", 16)} ${t("Cek pembaruan")}</button>
              </div>`
       }
+      <label class="switch-row">
+        <span class="switch-main">
+          <span class="switch-title">${t("Periksa pembaruan otomatis")}</span>
+          <span class="muted small">${t("Pemeriksaan otomatis paling sering 1x/6 jam agar hemat kuota. Pemberitahuan hanya di dalam aplikasi; installer hanya diunduh saat kamu menekan tombolnya.")}</span>
+        </span>
+        <input id="setting-auto-update" type="checkbox" class="switch" ${state.settings.autoUpdateCheck ? "checked" : ""} />
+      </label>
+      <p class="muted small">${esc(state.updateLastCheckAt > 0 ? t("Terakhir diperiksa: {time}", { time: new Date(state.updateLastCheckAt).toLocaleString(localeTag()) }) : t("Belum pernah diperiksa."))}</p>
+    </section>
+
+    <section class="settings-card">
+      <h2>${t("Penyimpanan & data")}</h2>
+      ${storageInfo
+        ? `<div class="storage-rows">
+             <div class="storage-row"><span>${t("Unduhan offline")}</span><span class="muted">${esc(t("{n} lagu", { n: storageInfo.downloadsCount }))} · ${fmtBytes(storageInfo.downloadsBytes)}</span></div>
+             <div class="storage-row"><span>${t("Cache")}</span><span class="muted">${fmtBytes(storageInfo.cacheBytes)}</span></div>
+             <div class="storage-row"><span>${t("Total data WaveList")}</span><span class="muted">${fmtBytes(storageInfo.totalBytes)}</span></div>
+           </div>`
+        : `<p class="muted">${t("Menghitung ukuran penyimpanan…")}</p>`}
+      <p class="muted small">${t("Cache berisi terjemahan lirik dan unduhan yang belum selesai; menghapusnya aman dan tidak menyentuh playlist, riwayat, atau lagu yang sudah terunduh.")}</p>
+      <div class="head-actions">
+        <button class="btn btn-soft" data-action="clear-cache" ${storageBusy || !storageInfo || storageInfo.cacheBytes === 0 ? "disabled" : ""}>${icon("trash", 16)} ${t("Hapus cache")}</button>
+        <button class="btn btn-soft danger" data-action="clear-all-data" ${storageBusy ? "disabled" : ""}>${icon("trash", 16)} ${t("Hapus semua data")}</button>
+      </div>
     </section>
 
     <section class="settings-card">
@@ -2845,7 +3119,7 @@ function settingsView(): string {
       <p class="muted">${t("Lagu dan artis yang kamu sembunyikan tidak muncul di Mix Harian dan radio terkait. Playlist, riwayat, dan pencarian tidak terpengaruh.")}</p>
       ${
         state.hiddenSongs.length === 0 && state.hiddenArtists.length === 0
-          ? `<p class="muted small">${t("Belum ada yang disembunyikan. Pakai tombol mata tercoret pada lagu di Mix atau daftar lagu.")}</p>`
+          ? `<p class="muted small">${t("Belum ada yang disembunyikan. Pakai tombol sembunyikan pada lagu di Mix atau daftar lagu.")}</p>`
           : `<div class="import-rows">
               ${state.hiddenSongs.map((id) => {
                 const song = findSongAnywhere(id);
@@ -2867,7 +3141,7 @@ function settingsView(): string {
 
     <section class="settings-card">
       <h2>${t("Cadangan")}</h2>
-      <p class="muted">${esc(t("Satu file JSON berisi playlist (termasuk {name}), riwayat putar, dan pengaturan — format sama dengan WaveList Android, bisa saling impor. Unduhan tidak ikut; file audio bisa diunduh lagi dari playlist-nya.", { name: t(LIKED_NAME) }))}</p>
+      <p class="muted">${esc(t("Satu file cadangan berisi playlist (termasuk {name}), riwayat putar, dan pengaturan — formatnya sama dengan WaveList Android, bisa saling impor. Unduhan tidak ikut; file audio bisa diunduh lagi dari playlist-nya.", { name: t(LIKED_NAME) }))}</p>
       <div class="head-actions">
         <button class="btn btn-soft" data-action="export-backup">${icon("upload", 16)} ${t("Ekspor cadangan")}</button>
         <button class="btn btn-soft" data-action="import-backup">${icon("download", 16)} ${t("Impor cadangan")}</button>
@@ -2876,10 +3150,10 @@ function settingsView(): string {
     </section>
 
     <section class="settings-card">
-      <h2>${t("Impor playlist dari link")}</h2>
-      <p class="muted">${t("Tempel link playlist Spotify atau YouTube. Tiap lagu dicocokkan satu per satu; yang tidak ketemu ditandai jujur, tidak diam-diam dilewati.")}</p>
+      <h2>${t("Impor playlist dari tautan")}</h2>
+      <p class="muted">${t("Tempel tautan playlist Spotify atau YouTube. Tiap lagu dicocokkan satu per satu; yang tidak ketemu akan ditandai dengan jelas.")}</p>
       <div class="import-link-row">
-        <input id="import-link" class="text-input" type="text" placeholder="${esc(t("https://open.spotify.com/playlist/… atau https://youtube.com/playlist?list=…"))}" autocomplete="off" spellcheck="false" ${importPhase === "fetching" || importPhase === "matching" ? "disabled" : ""} />
+        <input id="import-link" class="text-input" type="text" aria-label="${esc(t("Tautan playlist"))}" placeholder="${esc(t("https://open.spotify.com/playlist/… atau https://youtube.com/playlist?list=…"))}" autocomplete="off" spellcheck="false" ${importPhase === "fetching" || importPhase === "matching" ? "disabled" : ""} />
         ${
           importPhase === "matching"
             ? `<button class="btn btn-soft danger" data-action="import-cancel">${t("Batalkan")}</button>`
@@ -2926,9 +3200,86 @@ function settingsView(): string {
     <section class="settings-card about">
       <img src="/logo.svg" alt="${esc(t("Logo WaveList"))}" class="about-logo" />
       <div>
-        <h2>WaveList Desktop${appVersion ? ` v${esc(appVersion)}` : ""}</h2>
-        <p class="muted">${t("Pemutar musik ringan untuk Windows, pasangan WaveList Android. Cari, putar, unduh offline, lirik tersinkron — tanpa akun, data tersimpan di perangkat ini.")}</p>
+        <h2>${t("Tentang WaveList")}</h2>
+        <p class="muted">${t("Pemutar musik ringan untuk Windows dan Linux, pasangan WaveList Android. Cari, putar, unduh untuk didengar tanpa internet, dan ikuti lirik tersinkron — gratis, tanpa iklan, tanpa akun.")}</p>
+        <p class="muted small">${esc(t("Dibuat oleh IlwanLabs · Versi {version}", { version: appVersion || "0.4.0" }))}</p>
+        <p class="muted small">${t("© IlwanLabs. Gratis untuk penggunaan pribadi.")}</p>
+        <div class="head-actions">
+          <button class="btn btn-soft" data-action="about-open-repo">${icon("globe", 16)} ${t("Buka halaman proyek")}</button>
+          <button class="btn btn-soft" data-action="about-open-issues">${icon("alert", 16)} ${t("Laporkan masalah")}</button>
+        </div>
+        <p class="muted small share-url">${REPO_URL}</p>
       </div>
+    </section>
+
+    <section class="settings-card">
+      <h2>${t("Privasi")}</h2>
+      <p class="muted">${t("WaveList tidak punya akun dan tidak mengumpulkan analitik atau pelacakan. Playlist, lagu disukai, riwayat dengar, unduhan, dan pengaturan tersimpan di perangkat ini.")}</p>
+      <p class="muted">${t("Agar bisa bekerja, aplikasi menghubungi layanan lain: kata pencarian dan permintaan lagu dikirim ke YouTube Music; judul lagu dan nama artis dikirim ke LRCLIB untuk mencari lirik; saat kamu menekan Terjemahan, baris lirik dikirim ke layanan terjemahan; dan pemeriksaan pembaruan menghubungi GitHub. Layanan tersebut dapat melihat alamat IP perangkatmu, seperti koneksi internet pada umumnya.")}</p>
+      <p class="muted">${t("Cadangan hanya dibuat saat kamu mengekspornya sendiri. File itu berisi playlist, riwayat, dan pengaturanmu — simpan dan bagikan dengan hati-hati.")}</p>
+    </section>
+
+    <section class="settings-card">
+      <h2>${t("Penafian")}</h2>
+      <p class="muted">${t("WaveList adalah aplikasi independen dan tidak resmi, tidak berafiliasi dengan YouTube, YouTube Music, Spotify, atau Google. Musik dan lirik berasal dari layanan pihak ketiga dan haknya milik pemilik masing-masing. Menggunakan klien tidak resmi dapat melanggar ketentuan layanan tersebut; gunakan untuk keperluan pribadi dan atas risikomu sendiri. WaveList disediakan apa adanya, tanpa jaminan akan selalu berfungsi.")}</p>
+    </section>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// View: Bantuan / FAQ (Tahap B) — jawaban dalam aplikasi, 3 bahasa.
+// <details>/<summary> bawaan: bisa dibuka dengan keyboard dan
+// dibaca pembaca layar tanpa JS tambahan.
+// ---------------------------------------------------------------------------
+
+function helpView(): string {
+  const faq: [string, string][] = [
+    ["Apakah WaveList perlu akun?",
+     "Tidak. Buka aplikasi, cari lagu, langsung putar. Playlist, lagu disukai, riwayat, dan unduhan tersimpan di komputermu."],
+    ["Kenapa lagu tidak bunyi atau gagal diputar?",
+     "Periksa koneksi internetmu, lalu coba lagi. Bila satu lagu tetap gagal, coba lagu lain — kadang lagu tertentu dibatasi layanan musiknya. Unduhan yang sudah tersimpan tetap bisa diputar tanpa internet."],
+    ["Bagaimana cara mendengar tanpa internet?",
+     "Tekan ikon unduh pada lagu, tunggu sampai selesai, lalu buka menu Unduhan. Lagu di sana bisa diputar offline, termasuk liriknya bila tersedia."],
+    ["Bisakah playlist Spotify atau YouTube saya dipindahkan?",
+     "Bisa. Buka Pengaturan → Impor playlist dari tautan, tempel tautannya, lalu simpan hasil yang cocok sebagai playlist baru. Lagu yang tidak ketemu ditandai dengan jelas."],
+    ["Kalau ganti komputer, playlist saya hilang?",
+     "Tidak harus. Di Pengaturan → Cadangan, ekspor file cadangan lalu impor di komputer baru — formatnya sama dengan WaveList Android. File audio unduhan tidak ikut, tetapi bisa diunduh lagi dari playlist-nya."],
+    ["Bagaimana cara memperbarui WaveList?",
+     "WaveList memeriksa pembaruan secara otomatis paling sering 1x/6 jam dan memberi tahu bila ada versi baru; pemeriksaan otomatis bisa dimatikan di Pengaturan → Pembaruan. Kamu juga bisa memeriksanya sendiri di sana, lalu mengunduh installer resminya."],
+    ["Bisakah mengontrol musik dari tray atau keyboard?",
+     "Bisa. Menutup jendela menyembunyikan WaveList ke tray dan musik tetap jalan; klik ikon tray untuk membuka lagi, atau pakai menu tray untuk Putar/Jeda, Berikutnya, Sebelumnya, Buka WaveList, dan Keluar. Perilaku tutup ini bisa diubah di Pengaturan → Jendela & tray. Tombol media di keyboard juga bekerja, dan tombol Spasi memutar/menjeda saat fokus tidak berada di tombol atau kolom isian."],
+    ["Kenapa lirik tidak muncul?",
+     "Tidak semua lagu punya lirik di sumber liriknya. Coba tombol Cari lirik lagi, atau putar lagu lain. Bila lirik tersedia, kamu bisa menerjemahkannya dan menampilkan cara baca huruf Latin dari layar lirik."],
+    ["Apakah data saya dikirim ke mana-mana?",
+     "Playlist dan riwayatmu tersimpan lokal, dan WaveList tidak memakai pelacakan. Agar bisa bekerja, pencarian dan permintaan lagu dikirim ke layanan musik, dan judul lagu dikirim ke layanan lirik. Rinciannya ada di Pengaturan → Privasi."],
+    ["Apakah WaveList aplikasi resmi YouTube?",
+     "Bukan. WaveList adalah aplikasi independen dan tidak berafiliasi dengan YouTube, YouTube Music, Spotify, atau Google. Musik dan lirik berasal dari layanan pihak ketiga dan haknya milik pemilik masing-masing; gunakan untuk keperluan pribadi dan atas risikomu sendiri."],
+  ];
+  return `<div class="page narrow">
+    <header class="page-head">
+      <h1>${t("Bantuan & pertanyaan umum")}</h1>
+      <p class="muted">${t("Jawaban singkat untuk hal yang paling sering ditanyakan.")}</p>
+    </header>
+    <section class="settings-card">
+      <div class="head-actions">
+        <button class="btn btn-primary" data-action="onboarding-open">${icon("play", 16)} ${t("Lihat layar sambutan lagi")}</button>
+        <button class="btn btn-soft" data-action="about-open-issues">${icon("alert", 16)} ${t("Laporkan masalah")}</button>
+        <button class="btn btn-soft" data-action="about-open-repo">${icon("globe", 16)} ${t("Buka halaman proyek")}</button>
+      </div>
+    </section>
+    <section class="settings-card">
+      ${faq.map(([q, a]) => `<details class="faq-item">
+        <summary>${esc(t(q))}</summary>
+        <p class="muted">${esc(t(a))}</p>
+      </details>`).join("")}
+    </section>
+    <section class="settings-card">
+      <h2>${t("Pintasan keyboard")}</h2>
+      <ul class="shortcut-list muted">
+        <li>${t("Spasi — Putar/Jeda (saat fokus tidak berada di tombol atau kolom isian)")}</li>
+        <li>${t("Panah kiri/kanan — mundur/maju 10 detik")}</li>
+        <li>${t("Esc — tutup dialog, lirik, atau antrean")}</li>
+      </ul>
     </section>
   </div>`;
 }
@@ -2938,7 +3289,7 @@ function settingsView(): string {
 async function startPlaylistImport(link: string): Promise<void> {
   const trimmed = link.trim();
   if (!trimmed) {
-    importError = { key: "Tempel link playlist-nya dulu, Bos." };
+    importError = { key: "Tempel tautan playlist-nya dulu, ya." };
     renderContent();
     return;
   }
@@ -2952,7 +3303,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     fetched = await api.fetchPlaylist(trimmed);
   } catch (e) {
     importPhase = "idle";
-    importError = { key: "Gagal mengambil playlist: {error}", params: { error: errMsg(e) } };
+    importError = rawErr(e);
     renderContent();
     return;
   }
@@ -3127,13 +3478,13 @@ async function exportBackup(): Promise<void> {
     const path = await saveDialog({
       title: t("Ekspor cadangan WaveList"),
       defaultPath: backupFileName(),
-      filters: [{ name: t("Cadangan WaveList (JSON)"), extensions: ["json"] }],
+      filters: [{ name: t("Cadangan WaveList"), extensions: ["json"] }],
     });
     if (!path) return;
     await api.writeBackup(path, buildBackup());
     toast(t("Cadangan tersimpan. File yang sama bisa diimpor di WaveList Android."), "success");
   } catch (e) {
-    toast(t("Ekspor gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Cadangan belum bisa disimpan. Periksa ruang penyimpanan dan izin folder tujuan, lalu coba lagi."), "error");
   }
 }
 
@@ -3145,11 +3496,11 @@ function mergeBackup(raw: unknown): { playlistsAdded: number; songsAdded: number
   } else if (raw && typeof raw === "object") {
     root = raw as Record<string, unknown>;
   } else {
-    throw new Error(t("file ini bukan cadangan WaveList"));
+    throw new Error(t("file ini bukan cadangan WaveList — pilih file cadangan yang dibuat dari WaveList"));
   }
-  if (root.format !== "wavelist-backup") throw new Error(t("file ini bukan cadangan WaveList"));
+  if (root.format !== "wavelist-backup") throw new Error(t("file ini bukan cadangan WaveList — pilih file cadangan yang dibuat dari WaveList"));
   const version = typeof root.version === "number" ? root.version : 0;
-  if (version < 1 || version > 1) throw new Error(t("versi cadangan {n} belum didukung aplikasi ini", { n: version }));
+  if (version < 1 || version > 1) throw new Error(t("cadangan ini dibuat versi WaveList yang lebih baru — perbarui aplikasi dulu, lalu impor lagi", { n: version }));
 
   let playlistsAdded = 0;
   let songsAdded = 0;
@@ -3268,7 +3619,7 @@ async function importBackup(): Promise<void> {
     const path = await openDialog({
       title: t("Impor cadangan WaveList"),
       multiple: false,
-      filters: [{ name: t("Cadangan WaveList (JSON)"), extensions: ["json"] }],
+      filters: [{ name: t("Cadangan WaveList"), extensions: ["json"] }],
     });
     if (!path || Array.isArray(path)) return;
     const raw = await api.readBackup(path);
@@ -3282,15 +3633,32 @@ async function importBackup(): Promise<void> {
       "success",
     );
   } catch (e) {
-    toast(t("Impor cadangan gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Cadangan belum bisa diimpor. Pastikan file-nya cadangan WaveList, lalu coba lagi."), "error");
   }
 }
 
 // --- Pembaruan ---
 
+// Label progres unduhan installer (banner + Pengaturan).
+function updateDownloadLabel(): string {
+  return updateDownloadPercent !== null
+    ? t("Mengunduh installer… {n}%", { n: updateDownloadPercent })
+    : t("Mengunduh installer…");
+}
+
 async function checkForUpdate(manual: boolean): Promise<void> {
+  // Cek otomatis: hormati opt-out + throttle 1x/6 jam persisten
+  // (cermin Android). Cek manual selalu jalan. Timestamp hanya
+  // dicatat saat pemeriksaan berhasil, sama seperti Android —
+  // kegagalan jaringan tidak mengunci pemeriksaan berikutnya.
+  if (!manual) {
+    if (!state.settings.autoUpdateCheck) return;
+    if (Date.now() - state.updateLastCheckAt < UPDATE_CHECK_INTERVAL_MS) return;
+  }
   try {
     const raw = await api.checkUpdate();
+    state.updateLastCheckAt = Date.now();
+    persist(true);
     const update = normUpdate(raw);
     if (update) {
       pendingUpdate = update;
@@ -3309,7 +3677,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
       if (manual) toast(t(updateCheckNote.key, updateCheckNote.params), "success");
     }
   } catch (e) {
-    if (manual) toast(t("Cek pembaruan gagal: {error}", { error: errMsg(e) }), "error");
+    if (manual) toast(t("Pembaruan belum bisa diperiksa. Periksa koneksi internetmu, lalu coba lagi."), "error");
     // Cek otomatis saat mulai gagal diam saja — bukan salah pengguna.
   }
 }
@@ -3317,6 +3685,7 @@ async function checkForUpdate(manual: boolean): Promise<void> {
 async function downloadAndOpenUpdate(): Promise<void> {
   if (!pendingUpdate || updateDownloading) return;
   updateDownloading = true;
+  updateDownloadPercent = null;
   renderUpdateBanner();
   if (view === "settings") renderContent();
   try {
@@ -3327,13 +3696,14 @@ async function downloadAndOpenUpdate(): Promise<void> {
         : raw && typeof raw === "object" && typeof (raw as Record<string, unknown>).path === "string"
           ? ((raw as Record<string, unknown>).path as string)
           : "";
-    if (!path) throw new Error(t("installer selesai diunduh tapi lokasinya tidak diketahui"));
+    if (!path) throw new Error(t("file pembaruan selesai diunduh, tapi tidak bisa dibuka otomatis — unduh lagi dari halaman unduhan WaveList"));
     toast(t("Installer terunduh, membuka…"), "success");
     await api.openPath(path);
   } catch (e) {
-    toast(t("Unduh installer gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Pembaruan belum bisa diunduh. Periksa koneksi internetmu, lalu coba lagi."), "error");
   } finally {
     updateDownloading = false;
+    updateDownloadPercent = null;
     renderUpdateBanner();
     if (view === "settings") renderContent();
   }
@@ -3352,9 +3722,90 @@ function renderUpdateBanner(): void {
     <span class="banner-icon">${icon("download", 18)}</span>
     <span class="banner-text">${t("WaveList Desktop <strong>v{version}</strong> tersedia", { version: esc(pendingUpdate.version) })}${appVersion ? ` ${esc(t("— kamu di v{version}", { version: appVersion }))}` : ""}.</span>
     <button class="btn btn-primary small" data-action="download-update" ${updateDownloading ? "disabled" : ""}>
-      ${updateDownloading ? `<span class="spinner"></span> ${esc(t("Mengunduh…"))}` : esc(t("Unduh installer"))}
+      ${updateDownloading ? `<span class="spinner"></span> ${esc(updateDownloadPercent !== null ? t("Mengunduh… {n}%", { n: updateDownloadPercent }) : t("Mengunduh…"))}` : esc(t("Unduh installer"))}
     </button>
-    <button class="icon-btn small" data-action="dismiss-update" title="${esc(t("Nanti saja"))}">${icon("x", 15)}</button>`;
+    <button class="icon-btn small" data-action="dismiss-update" title="${esc(t("Tutup pemberitahuan pembaruan"))}" aria-label="${esc(t("Tutup pemberitahuan pembaruan"))}">${icon("x", 15)}</button>`;
+}
+
+// --- Penyimpanan & data (Pengaturan) ---
+
+async function refreshStorageInfo(): Promise<void> {
+  if (!isTauri || storageLoading) return;
+  storageLoading = true;
+  try {
+    storageInfo = await api.storageInfo();
+  } catch {
+    storageInfo = null;
+  } finally {
+    storageLoading = false;
+    if (view === "settings") renderContent();
+  }
+}
+
+async function clearCacheAction(): Promise<void> {
+  if (storageBusy) return;
+  storageBusy = true;
+  if (view === "settings") renderContent();
+  try {
+    storageInfo = await api.clearCache();
+    toast(t("Cache dibersihkan."), "success");
+  } catch (e) {
+    toast(errMsg(e), "error");
+  } finally {
+    storageBusy = false;
+    if (view === "settings") renderContent();
+  }
+}
+
+function clearAllDataAction(): void {
+  confirmModal(
+    t("Hapus semua data?"),
+    t("Playlist, lagu disukai, riwayat, pengaturan, dan semua unduhan offline di komputer ini akan dihapus permanen. File cadangan yang sudah kamu ekspor tidak ikut terhapus. Tindakan ini tidak bisa dibatalkan."),
+    t("Hapus semua data"),
+    () => void performClearAllData(),
+  );
+}
+
+async function performClearAllData(): Promise<void> {
+  if (storageBusy) return;
+  storageBusy = true;
+  try {
+    const info = await api.clearAllData();
+    // Mulai dari kosong seperti pemasangan baru.
+    stopPlayback(true);
+    state = defaultState();
+    downloads = [];
+    downloadsLoaded = false;
+    downloadsAttempted = false;
+    activeDownloads.clear();
+    pendingUpdate = null;
+    updateBannerDismissed = false;
+    updateCheckNote = null;
+    storageInfo = info;
+    try {
+      const keys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const key = window.localStorage.key(i);
+        if (key?.startsWith("wavelist.")) keys.push(key);
+      }
+      keys.forEach((key) => window.localStorage.removeItem(key));
+    } catch {
+      /* localStorage ditolak: state backend sudah kosong */
+    }
+    applyTheme(state.settings.theme);
+    if (isTauri) void api.setCloseToTray(state.settings.closeToTray);
+    applyStaticLabels();
+    lastPlayerSongId = null;
+    renderPlayerBar();
+    renderAll();
+    toast(t("Semua data WaveList di komputer ini sudah dihapus."), "success");
+    maybeShowOnboarding();
+  } catch (e) {
+    toast(errMsg(e), "error");
+  } finally {
+    storageBusy = false;
+    if (view === "settings") renderContent();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3509,7 +3960,7 @@ function renderLyricsOverlay(): void {
   const body = lyricsLoading
     ? `<div class="lyrics-status"><span class="spinner big"></span><p>${t("Mengambil lirik…")}</p></div>`
     : lyricsError
-      ? `<div class="lyrics-status">${icon("alert", 36)}<p>${esc(t("Lirik gagal diambil: {error}", { error: storedErrText(lyricsError) }))}</p>
+      ? `<div class="lyrics-status">${icon("alert", 36)}<p>${esc(`${t("Lirik belum bisa diambil.")} ${storedErrText(lyricsError)}`)}</p>
          <button class="btn btn-soft" data-action="lyrics-retry">${t("Coba lagi")}</button></div>`
       : lines.length === 0
         ? `<div class="lyrics-status">${icon("lyrics", 36)}<p>${t("Lirik untuk lagu ini tidak ditemukan.")}</p></div>`
@@ -3539,26 +3990,26 @@ function renderLyricsOverlay(): void {
           </div>
         </div>
         <div class="lyrics-head-actions">
-          ${lyricsData?.synced && lines.length > 0 ? `<span class="lyrics-offset" role="group" aria-label="${esc(t("Klik untuk reset offset lirik"))}">
-            <button class="btn btn-soft small" data-action="lyrics-offset-dec" title="${esc(t("Geser lirik mundur 0,5 detik"))}" ${lyricsOffsetMs <= -LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(-1)}</button>
-            <button class="lyrics-offset-label" id="lyrics-offset-label" data-action="lyrics-offset-reset" title="${esc(t("Klik untuk reset offset lirik"))}">${esc(fmtLyricsOffset(lyricsOffsetMs))}</button>
-            <button class="btn btn-soft small" data-action="lyrics-offset-inc" title="${esc(t("Geser lirik maju 0,5 detik"))}" ${lyricsOffsetMs >= LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(1)}</button>
+          ${lyricsData?.synced && lines.length > 0 ? `<span class="lyrics-offset" role="group" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">
+            <button class="btn btn-soft small" data-action="lyrics-offset-dec" title="${esc(t("Geser lirik mundur 0,5 detik"))}" aria-label="${esc(t("Geser lirik mundur 0,5 detik"))}" ${lyricsOffsetMs <= -LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(-1)}</button>
+            <button class="lyrics-offset-label" id="lyrics-offset-label" data-action="lyrics-offset-reset" title="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">${esc(fmtLyricsOffset(lyricsOffsetMs))}</button>
+            <button class="btn btn-soft small" data-action="lyrics-offset-inc" title="${esc(t("Geser lirik maju 0,5 detik"))}" aria-label="${esc(t("Geser lirik maju 0,5 detik"))}" ${lyricsOffsetMs >= LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(1)}</button>
           </span>` : ""}
           <button class="btn btn-soft small" data-action="lyrics-retry" ${lyricsLoading ? "disabled" : ""}>${icon("refresh", 15)} ${esc(t("Cari lirik lagi"))}</button>
-          <button class="btn btn-soft small ${showTranslation ? "on" : ""}" data-action="lyrics-translate" ${lines.length === 0 || translating ? "disabled" : ""}>
+          <button class="btn btn-soft small ${showTranslation ? "on" : ""}" data-action="lyrics-translate" aria-pressed="${showTranslation}" ${lines.length === 0 || translating ? "disabled" : ""}>
             ${translating ? '<span class="spinner"></span>' : icon("globe", 15)} ${esc(t("Terjemahan"))}
           </button>
-          <button class="btn btn-soft small ${showRomanization ? "on" : ""}" data-action="lyrics-romanize" ${lines.length === 0 || romanizing ? "disabled" : ""} title="${esc(t("Tampilkan romanisasi (Latin) untuk lirik Hangul/Kana/Kiril/Arab"))}">
-            ${romanizing ? '<span class="spinner"></span>' : icon("lyrics", 15)} ${esc(t("Romanisasi"))}
+          <button class="btn btn-soft small ${showRomanization ? "on" : ""}" data-action="lyrics-romanize" aria-pressed="${showRomanization}" ${lines.length === 0 || romanizing ? "disabled" : ""} title="${esc(t("Tampilkan cara baca huruf Latin untuk lirik Korea/Jepang/Rusia/Arab"))}">
+            ${romanizing ? '<span class="spinner"></span>' : icon("lyrics", 15)} ${esc(t("Cara baca huruf Latin"))}
           </button>
-          <button class="icon-btn" data-action="close-lyrics" title="${esc(t("Tutup lirik (Esc)"))}">${icon("chevronDown", 24)}</button>
+          <button class="icon-btn" data-action="close-lyrics" title="${esc(t("Tutup lirik (Esc)"))}" aria-label="${esc(t("Tutup lirik (Esc)"))}">${icon("chevronDown", 24)}</button>
         </div>
       </header>
       ${body}
       <footer class="lyrics-foot">
-        <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}">${icon("prev", 24)}</button>
-        <button class="play-btn big" data-action="toggle-play" title="${esc(t("Putar/Jeda"))}">${icon(isPlaying ? "pause" : "play", 28)}</button>
-        <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}">${icon("next", 24)}</button>
+        <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}" aria-label="${esc(t("Sebelumnya"))}">${icon("prev", 24)}</button>
+        <button class="play-btn big" data-action="toggle-play" title="${esc(t("Putar/Jeda"))}" aria-label="${esc(t("Putar/Jeda"))}">${icon(isPlaying ? "pause" : "play", 28)}</button>
+        <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}" aria-label="${esc(t("Berikutnya"))}">${icon("next", 24)}</button>
       </footer>
     </div>`;
   const linesBox = $("#lyrics-lines");
@@ -3608,12 +4059,12 @@ async function toggleRomanization(): Promise<void> {
     lyricsRomanized = lyricsData.lines.map((_, i) => (typeof out[i] === "string" ? out[i] : ""));
     if (lyricsRomanized.every((r) => !r.trim())) {
       showRomanization = false;
-      toast(t("Romanisasi tidak tersedia untuk lirik ini."), "info");
+      toast(t("Cara baca huruf Latin tidak tersedia untuk lirik ini."), "info");
     } else {
       showRomanization = true;
     }
   } catch (e) {
-    toast(t("Romanisasi gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Cara baca huruf Latin belum bisa dimuat. Lirik asli tetap tampil — coba lagi nanti."), "error");
   } finally {
     romanizing = false;
     renderLyricsOverlay();
@@ -3663,7 +4114,7 @@ async function toggleTranslation(): Promise<void> {
     });
     showTranslation = true;
   } catch (e) {
-    toast(t("Terjemahan gagal: {error}", { error: errMsg(e) }), "error");
+    toast(t("Terjemahan belum bisa dimuat. Lirik asli tetap tampil — coba lagi nanti."), "error");
   } finally {
     translating = false;
     renderLyricsOverlay();
@@ -3708,7 +4159,7 @@ async function startDownload(song: Song): Promise<void> {
     activeDownloads.delete(song.videoId);
     renderNav();
     renderContent();
-    toast(t("Unduh “{title}” gagal: {error}", { title: song.title, error: errMsg(e) }), "error");
+    toast(t("“{title}” belum bisa diunduh. Periksa koneksi internetmu, lalu coba lagi.", { title: song.title }), "error");
   }
 }
 
@@ -3731,7 +4182,7 @@ function onDownloadProgress(p: DownloadProgress): void {
     activeDownloads.delete(p.videoId);
     renderNav();
     renderContent();
-    toast(t("Unduhan gagal: {error}", { error: p.error ? errMsg(p.error) : t("error tidak diketahui") }), "error");
+    toast(p.error ? errMsg(p.error) : t("Unduhan belum selesai. Periksa koneksi internetmu, lalu coba lagi."), "error");
     return;
   }
   activeDownloads.set(p.videoId, p);
@@ -3777,6 +4228,9 @@ function renderContent(): void {
     case "stats":
       content.innerHTML = statsView();
       break;
+    case "help":
+      content.innerHTML = helpView();
+      break;
     case "settings": {
       // Jaga isi input link impor saat render ulang karena progres.
       const prevLink = $<HTMLInputElement>("#import-link")?.value ?? "";
@@ -3796,7 +4250,7 @@ function renderContent(): void {
         if (q) {
           state.settings.quality = q;
           persist();
-          toast(t("Kualitas stream: {label}.", { label: t(QUALITY_LABEL[q]) }), "success");
+          toast(t("Kualitas putar online: {label}.", { label: t(QUALITY_LABEL[q]) }), "success");
         }
       });
       $<HTMLSelectElement>("#setting-download-quality")?.addEventListener("change", (e) => {
@@ -3806,16 +4260,41 @@ function renderContent(): void {
         toast(
           state.settings.downloadQuality
             ? t("Kualitas unduhan: {label}.", { label: t(QUALITY_LABEL[state.settings.downloadQuality]) })
-            : t("Kualitas unduhan mengikuti kualitas stream."),
+            : t("Kualitas unduhan mengikuti kualitas putar online."),
           "success",
         );
       });
+      $<HTMLSelectElement>("#setting-theme")?.addEventListener("change", (e) => {
+        const v = (e.target as HTMLSelectElement).value;
+        state.settings.theme = v === "light" || v === "system" ? v : "dark";
+        applyTheme(state.settings.theme);
+        persist();
+      });
+      $<HTMLInputElement>("#setting-close-to-tray")?.addEventListener("change", (e) => {
+        state.settings.closeToTray = (e.target as HTMLInputElement).checked;
+        persist(true);
+        if (isTauri) void api.setCloseToTray(state.settings.closeToTray);
+        toast(
+          state.settings.closeToTray
+            ? t("Menutup jendela kini menyembunyikan WaveList ke tray; musik tetap jalan.")
+            : t("Menutup jendela kini langsung keluar dari WaveList."),
+          "success",
+        );
+      });
+      $<HTMLInputElement>("#setting-auto-update")?.addEventListener("change", (e) => {
+        state.settings.autoUpdateCheck = (e.target as HTMLInputElement).checked;
+        persist(true);
+        // Baru diaktifkan: periksa sekarang, tetap kena throttle
+        // 6 jam (cermin Android updateAutoCheck).
+        if (state.settings.autoUpdateCheck) void checkForUpdate(false);
+      });
+      if (isTauri && !storageInfo && !storageLoading) void refreshStorageInfo();
       $<HTMLSelectElement>("#setting-sleep-fade")?.addEventListener("change", (e) => {
         const v = Number((e.target as HTMLSelectElement).value);
         if ([5, 10, 20].includes(v)) {
           state.settings.sleepFadeSeconds = v;
           persist();
-          toast(t("Fade sleep timer: {n} detik.", { n: v }), "success");
+          toast(t("Volume memudar {n} detik di akhir timer tidur.", { n: v }), "success");
         }
       });
       linkInput?.addEventListener("keydown", (e) => {
@@ -3896,6 +4375,8 @@ function navigate(next: View): void {
   $("#content")?.scrollTo({ top: 0 });
   if (next === "search") $<HTMLInputElement>("#search-input")?.focus();
   if (next === "downloads") void refreshDownloads();
+  // Angka penyimpanan selalu segar saat Pengaturan dibuka.
+  if (next === "settings") void refreshStorageInfo();
 }
 
 // ---------------------------------------------------------------------------
@@ -4178,7 +4659,7 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
               toast(t("Unduhan dihapus."), "success");
               await refreshDownloads();
             } catch (e) {
-              toast(t("Hapus unduhan gagal: {error}", { error: errMsg(e) }), "error");
+              toast(t("Unduhan belum bisa dihapus. Coba lagi sebentar lagi."), "error");
             }
           })();
         },
@@ -4290,16 +4771,24 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
         await navigator.clipboard.writeText(
           t("WaveList — pemutar musik ringan Android, Windows & Linux: {url}", { url: RELEASES_URL }),
         );
-        toast(t("Link rilis disalin — tempel ke chat temanmu."), "success");
+        toast(t("Tautan unduhan disalin — tempel ke chat temanmu."), "success");
       } catch (e) {
-        toast(t("Salin link gagal: {error}", { error: errMsg(e) }), "error");
+        toast(t("Tautan unduhan belum bisa disalin. Coba lagi sebentar lagi."), "error");
       }
       break;
     case "share-open-release":
       try {
         await api.openUrl(RELEASES_URL);
       } catch (e) {
-        toast(t("Buka halaman rilis gagal: {error}", { error: errMsg(e) }), "error");
+        toast(t("Halaman unduhan belum bisa dibuka. Periksa koneksi internetmu, lalu coba lagi."), "error");
+      }
+      break;
+    case "about-open-repo":
+    case "about-open-issues":
+      try {
+        await api.openUrl(action === "about-open-issues" ? `${REPO_URL}/issues` : REPO_URL);
+      } catch (e) {
+        toast(t("Halaman proyek belum bisa dibuka. Periksa koneksi internetmu, lalu coba lagi."), "error");
       }
       break;
     case "recap-download":
@@ -4319,6 +4808,12 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "dismiss-update":
       updateBannerDismissed = true;
       renderUpdateBanner();
+      break;
+    case "clear-cache":
+      await clearCacheAction();
+      break;
+    case "clear-all-data":
+      clearAllDataAction();
       break;
     case "export-backup":
       await exportBackup();
@@ -4345,6 +4840,13 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       importRows = [];
       importError = null;
       renderContent();
+      break;
+    case "onboarding-open":
+      openOnboarding();
+      break;
+    case "onboarding-start":
+      closeModal();
+      navigate("search");
       break;
     case "modal-close":
       closeModal();
@@ -4411,9 +4913,26 @@ function setupGlobalEvents(): void {
       }
       return;
     }
+    // Spasi tidak membajak kontrol terfokus (Tahap B): tombol,
+    // tautan, summary FAQ, dan kontrol interaktif lain menerima
+    // aktivasi bawaannya. Spasi hanya Putar/Jeda bila fokus bukan
+    // di kontrol interaktif dan tidak ada dialog terbuka.
+    const interactive = target.closest(
+      'button, a[href], summary, [role="button"], [contenteditable="true"]',
+    );
+    if (interactive && (e.code === "Space" || e.key === "Enter")) {
+      // Elemen role=button non-bawaan (kartu playlist) tidak punya
+      // aktivasi keyboard sendiri: klik-kan secara manual.
+      if (interactive.getAttribute("role") === "button" && interactive.tagName !== "BUTTON") {
+        e.preventDefault();
+        if (!e.repeat) (interactive as HTMLElement).click();
+      }
+      return;
+    }
     if (e.code === "Space") {
+      if (!$("#modal-root")?.classList.contains("hidden")) return;
       e.preventDefault();
-      togglePlay();
+      if (!e.repeat) togglePlay();
     } else if (e.key === "ArrowRight" && currentSong()) {
       audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 10);
     } else if (e.key === "ArrowLeft" && currentSong()) {
@@ -4458,6 +4977,17 @@ async function setupBackendEvents(): Promise<void> {
     await listen<DownloadProgress>("download-progress", (event) => {
       onDownloadProgress(event.payload);
     });
+    await listen<{ downloaded: number; total: number; percent: number }>(
+      "update-download-progress",
+      (event) => {
+        if (!updateDownloading) return;
+        const percent = event.payload?.percent;
+        if (typeof percent !== "number") return;
+        updateDownloadPercent = Math.min(100, Math.max(0, Math.round(percent)));
+        renderUpdateBanner();
+        if (view === "settings") renderContent();
+      },
+    );
     const onControl = (action: string) => {
       if (action === "playpause" || action === "play" || action === "pause") togglePlay();
       else if (action === "next") void nextTrack();
@@ -4467,7 +4997,7 @@ async function setupBackendEvents(): Promise<void> {
     await listen<{ action: string }>("tray-action", (event) => onControl(event.payload?.action ?? ""));
     await listen<{ action: string }>("media-key", (event) => onControl(event.payload?.action ?? ""));
   } catch (e) {
-    toast(t("Event backend tidak terhubung: {error}", { error: errMsg(e) }), "error");
+    toast(t("Sebagian fitur belum terhubung. Tutup lalu buka lagi WaveList; bila tetap begitu, perbarui aplikasi."), "error");
   }
 }
 
@@ -4476,6 +5006,9 @@ async function setupBackendEvents(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function init(): Promise<void> {
+  // Tema dari cermin localStorage dulu (render pertama langsung
+  // benar), diselaraskan dari settings sesudah state termuat.
+  applyTheme(themePrefFromStorage());
   applyStaticLabels();
   renderPlayerBar();
   setupAudioEvents();
@@ -4485,16 +5018,20 @@ async function init(): Promise<void> {
   renderAll();
 
   if (!isTauri) {
-    toast(t("Mode pratinjau browser — data & pemutaran hanya jalan di aplikasi desktop."), "info");
+    toast(t("Mode pratinjau browser — data dan pemutaran hanya jalan di aplikasi WaveList di komputer."), "info");
+    maybeShowOnboarding();
     return;
   }
   try {
     state = normState(await api.loadState());
   } catch (e) {
-    toast(t("Data tersimpan gagal dimuat, mulai dari kosong: {error}", { error: errMsg(e) }), "error");
+    toast(t("Data tersimpanmu belum bisa dimuat, jadi WaveList mulai dari kosong. Playlist dan riwayat lama tidak ditampilkan kali ini."), "error");
     state = defaultState();
   }
+  applyTheme(state.settings.theme);
+  void api.setCloseToTray(state.settings.closeToTray);
   renderAll();
+  maybeShowOnboarding();
   await setupBackendEvents();
   try {
     appVersion = await api.appVersion();

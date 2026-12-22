@@ -26,7 +26,7 @@ data class ApkShareInfo(
 const val WAVELIST_RELEASES_URL =
     "https://github.com/iluser/WaveList/releases/latest"
 
-/** Info APK terpasang untuk ditampilkan sebelum Bos mengirim. */
+/** Info APK terpasang untuk ditampilkan sebelum pengguna mengirim. */
 fun installedApkInfo(context: Context): ApkShareInfo {
     val info = context.applicationInfo
     val source = File(info.sourceDir)
@@ -49,7 +49,7 @@ fun installedApkInfo(context: Context): ApkShareInfo {
 fun prepareApkShareFile(context: Context): File {
     val source = File(context.applicationInfo.sourceDir)
     if (!source.exists() || source.length() <= 0L) {
-        throw IllegalStateException(t("File APK terpasang tidak ditemukan"))
+        throw IllegalStateException(t("File aplikasi (APK) terpasang tidak ditemukan"))
     }
     val version = installedApkInfo(context).versionName
         .replace(Regex("[^A-Za-z0-9._-]"), "-")
@@ -63,7 +63,7 @@ fun prepareApkShareFile(context: Context): File {
             part.outputStream().use { output -> input.copyTo(output) }
         }
         if (part.length() != source.length()) {
-            throw IllegalStateException(t("Salinan APK tidak utuh"))
+            throw IllegalStateException(t("Salinan file aplikasi (APK) tidak utuh"))
         }
         if (dest.exists()) dest.delete()
         if (!part.renameTo(dest)) {
@@ -96,7 +96,7 @@ fun shareApkFile(context: Context, file: File) {
         putExtra(Intent.EXTRA_SUBJECT, "WaveList")
         putExtra(
             Intent.EXTRA_TEXT,
-            t("WaveList — player musik ringan tanpa iklan. Pasang APK ini, atau ambil rilis resmi di ") +
+            t("WaveList — pemutar musik ringan tanpa iklan. Pasang file aplikasi (APK) ini, atau ambil rilis resmi di ") +
                 WAVELIST_RELEASES_URL,
         )
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

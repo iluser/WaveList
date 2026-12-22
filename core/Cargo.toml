@@ -3,7 +3,7 @@ name = "wavelist-core"
 version = "0.7.0"
 edition = "2021"
 description = "Inti Rust WaveList — klien InnerTube anonim, cache stream, antrean"
-license = "MIT"
+license = "LicenseRef-IlwanLabs-Personal-Use"
 
 [lib]
 name = "wavelist_core"

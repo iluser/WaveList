@@ -43,6 +43,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -369,7 +371,7 @@ fun renderStatsCardBitmap(stats: ListeningStats, period: StatsPeriod): Bitmap {
     drawRecapLogo(canvas, margin, 72f, 104f)
     canvas.drawText("WaveList", 204f, 138f, paint(white, 58f, bold = true))
     canvas.drawText(
-        tf("Recap dengar · %s", recapPeriodLabel(period)),
+        tf("Ringkasan dengarmu · %s", recapPeriodLabel(period)),
         204f, 192f, paint(muted, 37f),
     )
 
@@ -541,10 +543,10 @@ fun shareStatsCardFile(context: Context, file: File) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "image/png"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, t("Recap dengar WaveList"))
+        putExtra(Intent.EXTRA_SUBJECT, t("Ringkasan dengarmu di WaveList"))
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(intent, t("Bagikan recap")))
+    context.startActivity(Intent.createChooser(intent, t("Bagikan ringkasan dengarmu")))
 }
 
 /** Render kartu recap lalu bagikan (blocking — panggil dari IO). */
@@ -578,12 +580,17 @@ fun StatsScreen(
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.semantics {
+                            contentDescription = t("Kembali")
+                        },
+                    ) {
                         GlyphIcon(Glyph.Back, Modifier.size(26.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            t("Statistik dengar"),
+                            t("Statistik dengarmu"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -609,7 +616,7 @@ fun StatsScreen(
                                         } catch (e: Exception) {
                                             Toast.makeText(
                                                 context,
-                                                localizedError(e, "Bagikan recap gagal."),
+                                                localizedError(e, "Bagikan ringkasan dengarmu gagal."),
                                                 Toast.LENGTH_LONG,
                                             ).show()
                                         } finally {
@@ -772,13 +779,22 @@ fun StatsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        IconButton(onClick = {
-                            onPlaySongs(
-                                stats.topSongs.map { it.entry.song },
-                                index,
-                                t("Lagu teratas"),
-                            )
-                        }) {
+                        IconButton(
+                            onClick = {
+                                onPlaySongs(
+                                    stats.topSongs.map { it.entry.song },
+                                    index,
+                                    t("Lagu teratas"),
+                                )
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = tf(
+                                    "Putar %s oleh %s",
+                                    s.entry.song.title,
+                                    s.entry.song.artist,
+                                )
+                            },
+                        ) {
                             GlyphIcon(Glyph.Play, Modifier.size(22.dp), tint = primary)
                         }
                     }
@@ -826,7 +842,7 @@ fun StatsScreen(
                 }
                 item {
                     Text(
-                        t("Statistik hanya sejak riwayat dicatat di HP ini dan hanya dari 200 lagu terakhir di riwayat — bukan seluruh sejarah dengar Bos di layanan lain. Menghapus riwayat di Beranda juga mengosongkan statistik ini."),
+                        t("Statistik hanya sejak riwayat dicatat di HP ini dan hanya dari 200 lagu terakhir di riwayat — bukan seluruh sejarah dengarmu di layanan lain. Menghapus riwayat di Beranda juga mengosongkan statistik ini."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                         modifier = Modifier.padding(16.dp),

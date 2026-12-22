@@ -11,49 +11,123 @@
   <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Unduh_untuk_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Unduh untuk Windows/Linux"></a>
 </p>
 
-**Pilih file yang mana?** Android: `arm64` untuk kebanyakan HP, `armeabi-v7a` hanya HP lama 32-bit. Windows: file `.exe`. Linux: `.deb` paling ringan (Debian/Ubuntu), AppImage untuk distro lain.
+**Pilih file yang mana?** Android: file berakhiran `-arm64.apk` untuk
+kebanyakan HP (ukuran ±6 MB), `-armeabi-v7a.apk` hanya untuk HP lama 32-bit.
+Windows: file `.exe`. Linux: `.deb` untuk Debian/Ubuntu, AppImage untuk
+distro lain. Installer desktop juga ringkas, hanya beberapa MB.
 
-Pemutar musik Android yang cepat dan ringan, dengan UI Kotlin yang ramping
-dan inti Rust. Pendamping desktop untuk Linux dan Windows ada di `desktop/`
-(lihat *Desktop (Linux & Windows)* di bawah).
+**Dengarkan musik tanpa ribet — gratis, tanpa iklan, tanpa akun.** WaveList
+adalah pemutar musik ringan untuk Android, Windows, dan Linux: cari lagu,
+putar langsung, buat playlist, unduh lagu untuk didengar tanpa internet,
+ikuti lirik yang bergerak seirama lagu, dan impor playlist publik dari
+Spotify atau YouTube. Playlist dan riwayatmu tersimpan di perangkatmu
+sendiri. Ukurannya kecil dan tetap nyaman di HP lama (Android 7.0 ke atas).
 
-WaveList mencari dan memutar musik secara streaming, menyusun antrean lagu
-terkait yang tidak ada habisnya selagi kamu mendengarkan, mengimpor playlist
-publik dari Spotify dan YouTube/YouTube Music, memutar file musik yang sudah
-ada di HP-mu, dan menyimpan playlist di perangkat — tanpa perlu akun.
-Antarmukanya mengikuti pola aplikasi streaming yang sudah familiar (pencarian,
-playlist, lagu disukai, antrean, acak, ulang, unduhan offline, lirik
-tersinkron, layar Beranda dengan riwayat dengar, widget layar utama,
-equalizer, sleep timer, Android Auto, dan mode hemat data), sementara urusan
-jaringan dan parsing ditangani library native Rust supaya UI tetap responsif.
+WaveList adalah aplikasi independen dan tidak resmi, tidak berafiliasi
+dengan YouTube, YouTube Music, Spotify, atau Google. Versi terbaru selalu
+ada di [halaman Releases](https://github.com/iluser/WaveList/releases)
+(rilis ini: Android 0.10.0, Desktop 0.4.0).
 
-Logonya — tiga batang gelombang suara yang mengalir menjadi segitiga play di
-atas gradien indigo tua ke teal — didefinisikan sekali di `assets/logo.svg`
-dan dipakai ulang sebagai ikon adaptif Android (dengan lapisan monokrom untuk
-themed icon) serta di dalam aplikasi.
+## Cara pasang
 
-> **Status:** pengembangan awal — Android `v0.8.1` adalah rilis terbaru;
-> Desktop `v0.2.1` sedang disiapkan.
-> Android 7.0+ (API 24+), APK terpisah `arm64-v8a` dan `armeabi-v7a` — HP lama
-> seperti Redmi 6A (Android 8.1/9/10, arm64) dan perangkat 32-bit (build
-> armeabi-v7a) bisa memasangnya. Perangkat RAM kecil otomatis mendapat cache
-> gambar yang lebih kecil.
-> Ada build debug dan build rilis bertanda tangan (R8); lihat *Build rilis* di
-> bawah.
+### Android
 
-## Daftar isi
+1. Ketuk tombol **Unduh untuk Android** di atas, lalu unduh file yang
+   berakhiran `-arm64.apk` (HP lama 32-bit: `-armeabi-v7a.apk`).
+2. Buka file yang terunduh, lalu ketuk **Pasang** / **Instal**. Bila HP
+   meminta izin memasang dari browser atau pengelola file, izinkan untuk
+   aplikasi itu.
+3. Bila muncul peringatan **Play Protect**, ketuk **Tetap instal**
+   (*Install anyway*). Peringatan ini wajar untuk aplikasi yang dipasang
+   dari luar Play Store — Google belum memeriksa WaveList. Yang penting:
+   pasang hanya file dari halaman resmi ini. Bila file-nya kamu dapat dari
+   tempat lain, jangan dilanjutkan.
 
-- [Fitur](#fitur)
-- [Arsitektur](#arsitektur)
-- [Struktur proyek](#struktur-proyek)
-- [API inti](#api-inti)
-- [Cara pemutaran bekerja](#cara-pemutaran-bekerja)
-- [Desktop (Linux & Windows)](#desktop-linux--windows)
-- [Memulai](#memulai)
-- [Pengembangan](#pengembangan)
-- [Keputusan desain dan pelajaran berharga](#keputusan-desain-dan-pelajaran-berharga)
-- [Roadmap](#roadmap)
-- [Penafian](#penafian)
+### Windows
+
+1. Ketuk tombol **Unduh untuk Windows/Linux** di atas, lalu unduh file
+   `.exe` untuk Windows.
+2. Buka file-nya. Bila muncul layar biru **SmartScreen** ("Windows protected
+   your PC"), klik **More info** → **Run anyway**. Peringatan ini muncul
+   karena installer WaveList belum memakai tanda tangan digital berbayar,
+   bukan karena terdeteksi virus. Tetap unduh hanya dari halaman resmi ini.
+
+### Linux
+
+- **Debian/Ubuntu:** unduh file `.deb`, lalu buka dengan penginstal paket,
+  atau jalankan `sudo apt install ./WaveList-Desktop-*.deb`.
+- **Distro lain:** unduh file `.AppImage`, buat bisa dijalankan
+  (`chmod +x WaveList-Desktop-*.AppImage`), lalu buka file-nya.
+
+## Pertanyaan yang sering diajukan
+
+**Apakah WaveList aman?**
+Unduh hanya dari halaman Releases resmi di atas. WaveList gratis, tanpa
+iklan, tanpa akun, dan tidak mengumpulkan analitik atau pelacakan;
+pembaruan di dalam aplikasi Android diperiksa dulu sebelum dipasang.
+Peringatan Play Protect/SmartScreen muncul karena WaveList dipasang dari
+luar toko aplikasi resmi dan installer-nya belum bertanda tangan digital
+berbayar. Tidak ada aplikasi yang bisa dijanjikan 100% aman, jadi tetap
+berhati-hati dan jangan pasang file WaveList dari sumber lain.
+
+**Kenapa tidak ada di Play Store?**
+WaveList adalah klien tidak resmi untuk layanan musik pihak ketiga, dan
+kebijakan Play Store tidak mengizinkan aplikasi seperti ini. Karena itu
+WaveList dibagikan langsung lewat halaman Releases.
+
+**Bisa di iPhone?**
+Belum bisa. WaveList tersedia untuk Android, Windows, dan Linux.
+
+**APK tidak bisa dipasang, kenapa?**
+Hampir selalu karena salah pilih file: kebanyakan HP memakai `-arm64.apk`;
+`-armeabi-v7a.apk` hanya untuk HP lama 32-bit. Pastikan juga HP-mu Android
+7.0 atau lebih baru. Bila unduhan terputus di tengah, hapus file-nya lalu
+unduh ulang, dan izinkan pemasangan dari browser/pengelola file bila
+diminta.
+
+**Lagu tidak bunyi, harus apa?**
+Periksa koneksi internetmu, lalu coba lagu lain — kadang lagu tertentu
+dibatasi oleh layanan musiknya. Bila semua lagu gagal, perbarui WaveList ke
+versi terbaru. Lagu yang sudah diunduh tetap bisa diputar tanpa internet.
+
+**Ganti HP, playlist saya hilang?**
+Tidak harus. Di HP lama buka Pengaturan → Ekspor cadangan, lalu impor file
+cadangan itu di HP baru (atau di WaveList Desktop). Playlist, lagu disukai,
+dan riwayat ikut pindah; file unduhan tidak ikut, tapi bisa diunduh lagi
+dari playlist-nya.
+
+**Data saya pergi ke mana?**
+Playlist, riwayat, unduhan, dan pengaturan tersimpan di perangkatmu.
+Agar bisa bekerja, aplikasi mengirim kata pencarian dan permintaan lagu ke
+YouTube Music, judul lagu dan nama artis ke LRCLIB untuk mencari lirik,
+baris lirik ke layanan terjemahan saat kamu menekan Terjemahan, dan
+memeriksa pembaruan ke GitHub.
+
+**Bagaimana cara memperbarui?**
+Android: WaveList memberi tahu bila ada versi baru dan bisa mengunduhnya di
+dalam aplikasi; atau unduh APK terbaru dari Releases lalu pasang menimpa
+yang lama — data tidak hilang. Desktop: periksa di Pengaturan →
+Pembaruan, atau unduh installer terbaru dan pasang menimpa yang lama.
+Versi terbaru selalu ada di halaman Releases.
+
+**Menemukan masalah?**
+Laporkan di [Issues](https://github.com/iluser/WaveList/issues) — sebutkan
+perangkat dan versi WaveList-mu, serta langkah yang membuat masalahnya
+muncul.
+
+## Untuk developer
+
+Semua isi teknis — fitur rinci, arsitektur, struktur proyek, cara build,
+dan keputusan desain — ada di bawah ini.
+
+[Fitur](#fitur) · [Arsitektur](#arsitektur) ·
+[Struktur proyek](#struktur-proyek) · [API inti](#api-inti) ·
+[Cara pemutaran bekerja](#cara-pemutaran-bekerja) ·
+[Desktop (Linux & Windows)](#desktop-linux--windows) ·
+[Build dari source (Android)](#build-dari-source-android) ·
+[Pengembangan](#pengembangan) ·
+[Keputusan desain](#keputusan-desain-dan-pelajaran-berharga) ·
+[Roadmap](#roadmap) · [Penafian](#penafian) · [Lisensi](#lisensi)
 
 ## Fitur
 
@@ -560,8 +634,9 @@ jalan:
 
 - **Linux .deb:** `sudo apt install ./WaveList-Desktop-<version>-linux-x64.deb`
 
-Pembaruan desktop untuk sekarang manual: unduh rilis `desktop-v*` yang lebih
-baru dan pasang menimpa yang lama. Updater dalam aplikasi Android tidak
+Pembaruan desktop bisa diperiksa di Pengaturan → Pembaruan di dalam
+aplikasi, atau manual: unduh rilis `desktop-v*` yang lebih baru dan pasang
+menimpa yang lama. Updater dalam aplikasi Android tidak
 terpengaruh rilis desktop — ia membaca daftar rilis dan memilih rilis Android
 `vX.Y.Z` tertinggi yang membawa APK cocok, mengabaikan tag `desktop-v*`
 sepenuhnya.
@@ -596,7 +671,7 @@ installer Linux (ubuntu-22.04) dan Windows lalu melampirkannya ke GitHub
 Release tag itu; workflow juga bisa dijalankan manual (`workflow_dispatch`)
 untuk mendapat installer tes sebagai artefak run.
 
-## Memulai
+## Build dari source (Android)
 
 ### Prasyarat
 
@@ -811,9 +886,8 @@ YouTube publik.
 - [x] Library lokal (file MediaStore bercampur lagu online)
 - [x] Aplikasi desktop (Tauri v2, Linux + Windows) dengan rilis `desktop-v*`
       dibangun GitHub Actions; updater Android mengabaikan tag desktop
-- [ ] Build desktop bertanda tangan (code signing Windows) dan pembaruan
-      otomatis desktop — build untuk sekarang tanpa tanda tangan, pembaruan
-      manual
+- [ ] Build desktop bertanda tangan (code signing Windows) — build untuk
+      sekarang tanpa tanda tangan; cek pembaruan dalam aplikasi sudah ada
 - [ ] Chromecast / DLNA — dievaluasi di `0.7.2-local-cast`, sengaja **tidak**
   dikirim setengah jalan. Temuannya: Default Media Receiver tidak butuh
   registrasi developer console (receiver custom/styled butuh, sekali bayar
@@ -844,4 +918,6 @@ atas risikomu sendiri, untuk pemakaian pribadi.
 
 ## Lisensi
 
-Proyek privat. Tidak ada lisensi yang diberikan untuk redistribusi saat ini.
+© IlwanLabs. WaveList gratis untuk penggunaan pribadi. Redistribusi
+(menyebarkan ulang aplikasi atau kodenya) belum diizinkan tanpa izin
+tertulis dari IlwanLabs.

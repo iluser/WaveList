@@ -2,6 +2,7 @@ package com.ilwanlabs.wavelist
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
@@ -46,6 +47,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -80,11 +82,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -100,6 +102,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -147,30 +150,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.random.Random
 
-private val WaveListColors = darkColorScheme(
-    primary = Color(0xFF9BE15D),
-    onPrimary = Color(0xFF10240A),
-    secondary = Color(0xFF7FD1C0),
-    background = Color(0xFF0C1210),
-    surface = Color(0xFF141C18),
-    surfaceVariant = Color(0xFF1E2A23),
-    onBackground = Color(0xFFE7F0E9),
-    onSurface = Color(0xFFE7F0E9),
-    onSurfaceVariant = Color(0xFFA9BDB0),
-    error = Color(0xFFFFB4A2),
-)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1,
-            )
-        }
+        // Izin notifikasi sengaja TIDAK diminta di sini: ditunda
+        // sampai lagu pertama benar-benar diputar, dengan penjelasan
+        // satu kalimat sebelum prompt sistem (lihat WaveListApp).
+        // Jalur minta ulang ada di Pengaturan.
         // Cache thumbnail eksplisit + terbatas: memori 25% heap aplikasi,
         // disk 64 MB di cacheDir. Sampul lagu yang pernah tampil tidak
         // diunduh ulang (hemat kuota, buka playlist terasa instan).
@@ -193,9 +179,23 @@ class MainActivity : ComponentActivity() {
                 .respectCacheHeaders(false)
                 .build()
         )
+        // Tema dibaca sebelum setContent supaya bingkai pertama sudah
+        // memakai tema pilihan pengguna (splash brand -> UI, tanpa
+        // kedip tema yang salah). Pilihan diubah di Pengaturan dan
+        // langsung berlaku lewat state ini.
+        val themeStore = SettingsStore(this)
         setContent {
-            MaterialTheme(colorScheme = WaveListColors) {
-                Surface(modifier = Modifier.fillMaxSize()) { WaveListApp() }
+            var themeMode by remember { mutableStateOf(themeStore.themeMode) }
+            WaveListTheme(themeMode) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    WaveListApp(
+                        themeMode = themeMode,
+                        onThemeModeChange = { mode ->
+                            themeMode = mode
+                            themeStore.themeMode = mode
+                        },
+                    )
+                }
             }
         }
     }
@@ -685,7 +685,16 @@ fun HeartButton(
             scale.animateTo(1f, appleSpring())
         }
     }
-    IconButton(onClick = onToggle, modifier = modifier) {
+    IconButton(
+        onClick = onToggle,
+        modifier = modifier.semantics {
+            contentDescription = if (liked) {
+                t("Hapus dari Lagu Disukai")
+            } else {
+                t("Tambah ke Lagu Disukai")
+            }
+        },
+    ) {
         GlyphIcon(
             if (liked) Glyph.Heart else Glyph.HeartOutline,
             Modifier.size(iconSize).graphicsLayer {
@@ -769,10 +778,24 @@ fun Modifier.entrance(key: String, index: Int): Modifier {
 // Aplikasi
 // ---------------------------------------------------------------------------
 
+/** Contoh ketuk-untuk-cari di Beranda/Cari, mengikuti bahasa UI. */
+fun searchExamples(): List<String> = when (I18n.lang) {
+    "en" -> listOf(
+        "the 1975 about you",
+        "billie eilish birds of a feather",
+        "ed sheeran perfect",
+    )
+    "zh" -> listOf("周杰伦 晴天", "林俊杰 江南", "邓丽君 月亮代表我的心")
+    else -> listOf("hindia evaluasi", "feast nina", "the 1975 about you")
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class,
     ExperimentalAnimationApi::class)
 @Composable
-fun WaveListApp() {
+fun WaveListApp(
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { PlaylistStore(context) }
@@ -789,12 +812,16 @@ fun WaveListApp() {
     var streamQuality by remember { mutableStateOf(settingsStore.quality) }
     // Kualitas efektif sesi ini: bisa diturunkan otomatis saat jaringan
     // tidak cukup (buffering lama), naik lagi untuk lagu berikutnya
-    // saat buffer sehat. Pilihan Bos di Pengaturan tidak diubah.
+    // saat buffer sehat. Pilihan pengguna di Pengaturan tidak diubah.
     var effectiveQuality by remember { mutableStateOf(settingsStore.quality) }
     var downloadQuality by remember {
         mutableStateOf(settingsStore.downloadQuality)
     }
     var showSettings by remember { mutableStateOf(false) }
+    // Naik sesudah hapus-semua-data: Pengaturan di-remount supaya
+    // state lokalnya (EQ, bahasa) tidak menampilkan nilai lama.
+    var settingsResetKey by remember { mutableIntStateOf(0) }
+    var showHelp by remember { mutableStateOf(false) }
     var showCarMode by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
@@ -880,7 +907,7 @@ fun WaveListApp() {
     var trackListenedMs by remember { mutableLongStateOf(0L) }
     var trackCounted by remember { mutableStateOf(false) }
     // Mix Harian: stabil sepanjang hari (lihat DailyMix.kt). Tidak
-    // diregenerasi hanya karena Bos memutar lagu lain.
+    // diregenerasi hanya karena pengguna memutar lagu lain.
     val dailyMixStore = remember { DailyMixStore(context) }
     var dailyMix by remember { mutableStateOf<DailyMix?>(null) }
     var dailyMixLoading by remember { mutableStateOf(false) }
@@ -938,6 +965,47 @@ fun WaveListApp() {
 
     val currentSong = queue.getOrNull(currentIndex)?.song
     val selectedPlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
+
+    // Sambutan sekali-tampil untuk pengguna yang benar-benar baru.
+    // Pengguna lama (sudah ada riwayat/isi playlist) tidak diganggu;
+    // sambutan tetap bisa dibuka lagi dari Bantuan.
+    var showWelcome by remember {
+        mutableStateOf(
+            !settingsStore.onboardingSeen &&
+                playHistory.isEmpty() &&
+                playlists.all { it.songs.isEmpty() }
+        )
+    }
+    LaunchedEffect(Unit) {
+        if (!showWelcome && !settingsStore.onboardingSeen) {
+            settingsStore.onboardingSeen = true
+        }
+    }
+    fun closeWelcome() {
+        settingsStore.onboardingSeen = true
+        showWelcome = false
+    }
+
+    // Izin notifikasi ditunda sampai lagu pertama diputar: penjelasan
+    // satu kalimat dulu, baru prompt sistem bila pengguna setuju.
+    // Sekali ditampilkan saja; minta ulang lewat Pengaturan.
+    var showNotificationExplain by remember { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* hasil apa pun: jalur berikutnya ada di Pengaturan */ }
+    LaunchedEffect(isPlaying) {
+        if (isPlaying && Build.VERSION.SDK_INT >= 33 &&
+            !settingsStore.notificationPromptShown &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            // Biarkan musik bunyi dulu; bila dijeda sebelum jeda ini
+            // selesai, efek batal dan dicoba lagi di putaran berikut.
+            delay(1_500)
+            showNotificationExplain = true
+        }
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -1037,6 +1105,7 @@ fun WaveListApp() {
                     }
                     backup.lyricsKeepScreenOn?.let { setLyricsKeepScreenOn(it) }
                     backup.crossfadeSeconds?.let { setCrossfadeSeconds(it) }
+                    backup.themeMode?.let { onThemeModeChange(it) }
                     backup.eq?.let { eq ->
                         settingsStore.saveEq(eq)
                         PlaybackService.instance?.applyEqSettings(eq)
@@ -1364,8 +1433,8 @@ fun WaveListApp() {
                 // sendiri saat jaringan kembali — bukan mati senyap.
                 relatedLoading = false
                 relatedError = tf(
-                    "Radio gagal dimuat (%s). Akan dicoba lagi otomatis.",
-                    localizedError(lastError, "jaringan bermasalah"),
+                    "Lagu terkait belum bisa dimuat (%s). Akan dicoba lagi otomatis.",
+                    localizedError(lastError, "koneksi bermasalah"),
                 )
                 radioRetryJob?.cancel()
                 radioRetryJob = scope.launch {
@@ -1404,7 +1473,7 @@ fun WaveListApp() {
                     relatedError = if (initial) {
                         t("Lagu terkait tidak tersedia untuk lagu ini.")
                     } else {
-                        t("Radio kehabisan lagu terkait baru untuk konteks ini.")
+                        t("Belum ada lagu terkait baru untuk antrean ini. Putar lagu lain untuk melanjutkan radio.")
                     }
                 }
             }
@@ -1610,6 +1679,100 @@ fun WaveListApp() {
         toast = t("Musik dihentikan")
     }
 
+    /**
+     * Hapus cache saja (Pengaturan > Penyimpanan & data): sampul,
+     * metadata pencarian, cache lirik. Playlist/riwayat/unduhan dan
+     * terjemahan lirik permanen tidak disentuh; pemutaran lanjut.
+     */
+    suspend fun clearAppCache() {
+        val freed = withContext(Dispatchers.IO) {
+            metadataCache.clear()
+            lyricsCache.clear()
+            clearCacheFiles(context)
+        }
+        toast = if (freed > 0) {
+            tf("Cache dihapus (%s dibebaskan)", fmtBytes(freed))
+        } else {
+            t("Cache sudah kosong")
+        }
+    }
+
+    /**
+     * Hapus SEMUA data aplikasi (Pengaturan > Penyimpanan & data),
+     * sesudah konfirmasi eksplisit di dialog. Urutan aman:
+     * 1. Hentikan pemutaran dulu (file unduhan yang sedang diputar
+     *    tidak dihapus dari bawah player) + batalkan timer tidur.
+     * 2. Batalkan mesin unduhan/pembaruan, tahan penulisan ulangnya.
+     * 3. Reset semua keadaan di memori ke seperti baru (termasuk
+     *    tema/bahasa/EQ — tulisan prefs-nya terjadi sebelum langkah
+     *    4, jadi ikut terhapus).
+     * 4. Hapus file + shared_prefs terakhir.
+     * Layar sambutan tampil lagi pada pembukaan berikutnya, sama
+     * seperti aplikasi baru dipasang.
+     */
+    suspend fun wipeAllAppData() {
+        SleepTimer.cancel()
+        val service = PlaybackService.instance
+        if (service != null) {
+            service.stopPlaybackAndForeground()
+        } else {
+            controller?.stop()
+            controller?.clearMediaItems()
+        }
+        clearPlaybackState()
+        showPlayer = false
+        showLyrics = false
+        showCarMode = false
+
+        DownloadEngine.wipeAll()
+        UpdateManager.resetForWipe()
+        try {
+            // Keadaan di memori: seperti aplikasi baru.
+            playlists = defaultPlaylists()
+            selectedPlaylistId = null
+            addToPlaylistSong = null
+            createRequest = null
+            renameTarget = null
+            deleteTarget = null
+            playHistory = emptyList()
+            clearHistoryTarget = false
+            hidden = HiddenState()
+            skipSignals = emptyList()
+            dailyMix = null
+            dailyMixNote = null
+            dailyMixLoading = false
+            query = ""
+            lastQuery = ""
+            results = emptyList()
+            searching = false
+            searchError = null
+            searchedOnce = false
+            shuffleOn = false
+            repeatMode = 0
+            controller?.repeatMode = Player.REPEAT_MODE_OFF
+            streamQuality = StreamQuality.HIGH
+            effectiveQuality = StreamQuality.HIGH
+            downloadQuality = null
+            lyricsKeepScreenOn = true
+            crossfadeSeconds = 0
+            sleepFadeSeconds = 5
+            I18n.pref = "system"
+            onThemeModeChange(ThemeMode.DARK)
+            PlaybackService.instance?.applyEqSettings(EqSettings())
+            metadataCache.clear()
+            lyricsCache.clear()
+            WidgetState.clear(context)
+            WaveListWidgetUpdater.clearCachedArtwork()
+
+            withContext(Dispatchers.IO) { wipeAppDataFiles(context) }
+        } finally {
+            DownloadEngine.finishWipe()
+        }
+        WaveListWidgetUpdater.updateAll(context)
+        settingsResetKey++
+        toast = t("Semua data aplikasi dihapus. WaveList kembali seperti baru.")
+    }
+
     // Sambungkan MediaController ke PlaybackService.
     DisposableEffect(Unit) {
         val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
@@ -1726,9 +1889,9 @@ fun WaveListApp() {
                 if (song != null && online && tried != null && tried.size < 3) {
                     playerError = when {
                         http != null ->
-                            tf("Server menolak stream (HTTP %d, klien %s) — mencoba klien lain…", http, failedClient ?: "?")
+                            t("Lagu belum bisa dimuat — mencoba cara lain…")
                         else ->
-                            t("Jaringan putus/terlalu lambat — mencoba jalur lain…")
+                            t("Koneksi bermasalah — mencoba lagi…")
                     }
                     val pos = c.currentPosition.coerceAtLeast(0)
                     val windowIndex = c.currentMediaItemIndex
@@ -1756,16 +1919,16 @@ fun WaveListApp() {
                             syncWindow()
                         } catch (e: Exception) {
                             if (gen == generation) {
-                                playerError = tf("Gagal memutar %s: semua jalur gagal. %s — periksa jaringan lalu ketuk lagu lagi.", song.title, localizedError(e, "Gagal memutar lagu ini."))
+                                playerError = tf("%s belum bisa diputar. %s Ketuk lagu untuk mencoba lagi.", song.title, localizedError(e, "Gagal memutar lagu ini."))
                             }
                         }
                     }
                 } else {
                     playerError = when {
                         http != null ->
-                            tf("Gagal memutar: server menolak (HTTP %d). Ketuk lagu untuk mencoba lagi.", http)
+                            t("Lagu belum bisa diputar saat ini. Periksa koneksi, lalu ketuk lagu untuk mencoba lagi.")
                         else ->
-                            t("Gagal memutar: jaringan putus/terlalu lambat. Lagu terunduh tetap bisa diputar offline dari tab Unduhan.")
+                            t("Lagu belum bisa diputar: koneksi putus atau terlalu lambat. Lagu terunduh tetap bisa diputar tanpa internet dari tab Unduhan.")
                     }
                 }
             }
@@ -1849,7 +2012,7 @@ fun WaveListApp() {
                     }
                     // Buffering >8 dtk: throughput nyata tidak cukup untuk
                     // kualitas ini (mis. Tinggi butuh ±18 KB/s terus).
-                    // Turun satu tingkat, beri tahu Bos, jangan diam.
+                    // Turun satu tingkat, beri tahu pengguna, jangan diam.
                     if (waited > 8_000 && now - lastDropMs > 20_000) {
                         val lower = when (effectiveQuality) {
                             StreamQuality.HIGH -> StreamQuality.SAVER
@@ -1861,7 +2024,7 @@ fun WaveListApp() {
                             bufferingSinceMs = now
                             switchCurrentQuality(
                                 lower,
-                                tf("Jaringan lambat — kualitas diturunkan ke %s supaya tetap bunyi", lower.label),
+                                tf("Jaringan lambat — kualitas diturunkan ke %s supaya musik tetap berjalan", lower.label),
                             )
                         }
                     }
@@ -1987,7 +2150,7 @@ fun WaveListApp() {
         val today = mixDateKey()
         val cached = dailyMix ?: withContext(Dispatchers.IO) { dailyMixStore.load() }
         if (cached != null) {
-            // Sembunyikan yang sudah disembunyikan Bos dari mix cache.
+            // Sembunyikan yang sudah disembunyikan pengguna dari mix cache.
             dailyMix = cached.copy(
                 entries = cached.entries.filter { !hidden.isHidden(it.song) }
             )
@@ -2040,13 +2203,18 @@ fun WaveListApp() {
             }
             if (generated == null) {
                 // Cold start / seed belum menghasilkan apa-apa: fallback
-                // lagu populer Indonesia, jangan tampil kosong. Alasan
-                // per lagu mengajak Bos menyukai lagu (lihat DailyMix).
+                // lagu populer mengikuti bahasa UI, jangan tampil kosong.
+                // Alasan per lagu mengajak pengguna menyukai lagu
+                // (lihat DailyMix).
                 val popular = withContext(Dispatchers.IO) {
-                    val queries = listOf(
-                        "lagu populer indonesia",
-                        "top hits indonesia",
-                    )
+                    val queries = when (I18n.lang) {
+                        "en" -> listOf("popular songs", "top hits")
+                        "zh" -> listOf("热门歌曲", "华语流行歌曲")
+                        else -> listOf(
+                            "lagu populer indonesia",
+                            "top hits indonesia",
+                        )
+                    }
                     queries.flatMap { q ->
                         try {
                             metadataCache.search(q)
@@ -2065,7 +2233,7 @@ fun WaveListApp() {
             if (generated != null) {
                 dailyMix = generated
                 dailyMixNote = if (generated.seeds.isEmpty()) {
-                    t("Mix awal dari lagu populer Indonesia. Sukai lagu yang Bos suka, besok Mix-nya jadi personal.")
+                    t("Mix awal dari lagu populer. Sukai lagu yang kamu suka, besok Mix-nya jadi personal untukmu.")
                 } else {
                     null
                 }
@@ -2074,21 +2242,21 @@ fun WaveListApp() {
                 // Gagal/offline: pertahankan mix terakhir, jangan kosongkan.
                 dailyMixNote = if (cached != null) {
                     tf(
-                        "Mix dari %s — belum bisa diperbarui, cek koneksi Bos lalu ketuk refresh.",
+                        "Mix dari %s belum bisa diperbarui. Periksa koneksimu, lalu ketuk Muat ulang.",
                         cached.date,
                     )
                 } else {
-                    t("Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh.")
+                    t("Mix belum bisa dibuat. Periksa koneksimu, lalu ketuk Muat ulang.")
                 }
             }
         } catch (_: Exception) {
             dailyMixNote = if (cached != null) {
                 tf(
-                    "Mix dari %s — belum bisa diperbarui, cek koneksi Bos lalu ketuk refresh.",
+                    "Mix dari %s belum bisa diperbarui. Periksa koneksimu, lalu ketuk Muat ulang.",
                     cached.date,
                 )
             } else {
-                t("Mix belum bisa dibuat — cek koneksi Bos lalu ketuk refresh.")
+                t("Mix belum bisa dibuat. Periksa koneksimu, lalu ketuk Muat ulang.")
             }
         } finally {
             dailyMixLoading = false
@@ -2103,6 +2271,8 @@ fun WaveListApp() {
     BackHandler(enabled = showLyrics) { showLyrics = false }
     BackHandler(enabled = showPlayer && !showLyrics) { showPlayer = false }
     BackHandler(enabled = showSettings) { showSettings = false }
+    BackHandler(enabled = showHelp) { showHelp = false }
+    BackHandler(enabled = showWelcome) { closeWelcome() }
     BackHandler(enabled = showImport) { showImport = false }
     BackHandler(enabled = showStats) { showStats = false }
     BackHandler(enabled = showCarMode) { showCarMode = false }
@@ -2119,7 +2289,9 @@ fun WaveListApp() {
                     Column {
                         Text("WaveList", fontWeight = FontWeight.Bold)
                         Text(
-                            "inti Rust v${remember { coreVersion() }}",
+                            "WaveList v${remember {
+                                UpdateManager.currentVersionName(context)
+                            }}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -2129,7 +2301,11 @@ fun WaveListApp() {
                     if (sleepLabel != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { showSleepDialog = true }
+                            modifier = Modifier
+                                .clickable { showSleepDialog = true }
+                                .semantics {
+                                    contentDescription = t("Atur timer tidur")
+                                }
                                 .padding(end = 4.dp),
                         ) {
                             GlyphIcon(
@@ -2145,7 +2321,12 @@ fun WaveListApp() {
                         }
                     }
                     Box {
-                        IconButton(onClick = { showSettings = true }) {
+                        IconButton(
+                            onClick = { showSettings = true },
+                            modifier = Modifier.semantics {
+                                contentDescription = t("Pengaturan")
+                            },
+                        ) {
                             GlyphIcon(Glyph.Gear, Modifier.size(24.dp))
                         }
                         // Titik penanda ada pembaruan menunggu di Pengaturan.
@@ -2311,6 +2492,7 @@ fun WaveListApp() {
                     },
                     onClearHistory = { clearHistoryTarget = true },
                     onOpenStats = { showStats = true },
+                    onOpenHelp = { showHelp = true },
                     onHideSong = { hideSong(it) },
                     onHideArtist = { hideArtist(it) },
                 )
@@ -2332,7 +2514,13 @@ fun WaveListApp() {
                             leadingIcon = { GlyphIcon(Glyph.Search, Modifier.size(22.dp)) },
                             trailingIcon = {
                                 if (query.isNotEmpty()) {
-                                    IconButton(onClick = { query = ""; lastQuery = "" }) {
+                                    IconButton(
+                                        onClick = { query = ""; lastQuery = "" },
+                                        modifier = Modifier.semantics {
+                                            contentDescription =
+                                                t("Bersihkan pencarian")
+                                        },
+                                    ) {
                                         GlyphIcon(Glyph.Close, Modifier.size(20.dp))
                                     }
                                 }
@@ -2364,10 +2552,13 @@ fun WaveListApp() {
                             body = searchError!!,
                         )
                         results.isEmpty() && !searchedOnce -> EmptyState(
-                            title = t("Mau dengar apa, Bos?"),
+                            title = t("Mau dengar apa hari ini?"),
                             body = t("Ketik judul atau artis, hasilnya langsung bisa diputar.\nLagu terkait akan mengisi antrean otomatis.\nCoba ketuk contoh ini:"),
-                            actionLabel = "hindia evaluasi",
-                            onAction = { query = "hindia evaluasi"; doSearch("hindia evaluasi") },
+                            actionLabel = searchExamples().first(),
+                            onAction = {
+                                val example = searchExamples().first()
+                                query = example; doSearch(example)
+                            },
                         )
                         results.isEmpty() && searchedOnce && !searching -> EmptyState(
                             title = t("Tidak ketemu"),
@@ -2559,14 +2750,19 @@ fun WaveListApp() {
               enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
               exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
           ) {
+            key(settingsResetKey) {
               SettingsScreen(
+                  themeMode = themeMode,
+                  onThemeModeChange = onThemeModeChange,
+                  onClearCache = { clearAppCache() },
+                  onWipeAllData = { wipeAllAppData() },
                   quality = streamQuality,
                   downloadQuality = downloadQuality,
                   onDownloadQualityChange = { quality ->
                       downloadQuality = quality
                       settingsStore.downloadQuality = quality
                       toast = if (quality == null) {
-                          t("Kualitas unduhan: ikuti kualitas stream")
+                          t("Kualitas unduhan: ikuti kualitas putar online")
                       } else {
                           tf("Kualitas unduhan: %s (unduhan baru)", quality.label)
                       }
@@ -2575,7 +2771,7 @@ fun WaveListApp() {
                       streamQuality = quality
                       effectiveQuality = quality
                       settingsStore.quality = quality
-                      toast = tf("Kualitas stream: %s (berlaku lagu berikutnya)", quality.label)
+                      toast = tf("Kualitas putar online: %s (berlaku untuk lagu berikutnya)", quality.label)
                   },
                   sleepLabel = sleepLabel,
                   onSleepTimer = { showSleepDialog = true },
@@ -2583,7 +2779,7 @@ fun WaveListApp() {
                   onSleepFadeChange = { seconds ->
                       sleepFadeSeconds = seconds
                       settingsStore.sleepFadeSeconds = seconds
-                      toast = tf("Fade sleep timer: %d detik", seconds)
+                      toast = tf("Memudar sebelum timer tidur berhenti: %d detik", seconds)
                   },
                   lyricsKeepScreenOn = lyricsKeepScreenOn,
                   onLyricsKeepScreenOnChange = { setLyricsKeepScreenOn(it) },
@@ -2595,10 +2791,11 @@ fun WaveListApp() {
                           showSettings = false
                           showCarMode = true
                       } else {
-                          toast = t("Putar lagu dulu, Bos — mode mobil mengikuti lagu yang sedang diputar")
+                          toast = t("Putar lagu dulu — mode mobil mengikuti lagu yang sedang diputar")
                       }
                   },
                   onOpenStats = { showSettings = false; showStats = true },
+                  onOpenHelp = { showSettings = false; showHelp = true },
                   onExportBackup = {
                       exportBackupLauncher.launch(backupFileName())
                   },
@@ -2630,6 +2827,7 @@ fun WaveListApp() {
                   },
                   onClose = { showSettings = false },
               )
+            }
           }
           AnimatedVisibility(
               visible = showImport,
@@ -2730,6 +2928,25 @@ fun WaveListApp() {
         )
       }
     }
+    // Bantuan/FAQ: overlay layar penuh dari Beranda/Pengaturan.
+    AnimatedVisibility(
+        visible = showHelp,
+        enter = slideInVertically(appleSpring()) { it / 4 } + fadeIn(tween(260)),
+        exit = slideOutVertically(appleSpring()) { it / 4 } + fadeOut(tween(200)),
+    ) {
+        HelpScreen(
+            onClose = { showHelp = false },
+            onShowWelcome = { showHelp = false; showWelcome = true },
+        )
+    }
+    // Sambutan pertama buka (sekali tampil) / dibuka lagi dari Bantuan.
+    AnimatedVisibility(
+        visible = showWelcome,
+        enter = fadeIn(tween(300)),
+        exit = fadeOut(tween(220)),
+    ) {
+        WelcomeScreen(onStart = { closeWelcome() })
+    }
     } // Box SharedTransition
     } // SharedTransitionLayout
 
@@ -2740,17 +2957,47 @@ fun WaveListApp() {
             onPickMinutes = { minutes ->
                 SleepTimer.armMinutes(minutes)
                 showSleepDialog = false
-                toast = tf("Sleep timer %d menit — musik berhenti sendiri", minutes)
+                toast = tf("Timer tidur %d menit — musik berhenti sendiri", minutes)
             },
             onPickEndOfTrack = {
                 SleepTimer.armEndOfTrack()
                 showSleepDialog = false
-                toast = t("Sleep timer: berhenti di akhir lagu ini")
+                toast = t("Timer tidur: berhenti di akhir lagu ini")
             },
             onCancelTimer = {
                 SleepTimer.cancel()
                 showSleepDialog = false
-                toast = t("Sleep timer dibatalkan")
+                toast = t("Timer tidur dibatalkan")
+            },
+        )
+    }
+
+    if (showNotificationExplain) {
+        AlertDialog(
+            onDismissRequest = {
+                settingsStore.notificationPromptShown = true
+                showNotificationExplain = false
+            },
+            title = { Text(t("Notifikasi pemutar")) },
+            text = {
+                Text(t("Izinkan notifikasi supaya kamu bisa menjeda, melanjutkan, dan mengganti lagu dari layar kunci dan panel notifikasi."))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    settingsStore.notificationPromptShown = true
+                    showNotificationExplain = false
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        notificationLauncher.launch(
+                            Manifest.permission.POST_NOTIFICATIONS
+                        )
+                    }
+                }) { Text(t("Izinkan")) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    settingsStore.notificationPromptShown = true
+                    showNotificationExplain = false
+                }) { Text(t("Nanti")) }
             },
         )
     }
@@ -3007,15 +3254,16 @@ fun HomeScreen(
     onGoSearch: (String?) -> Unit,
     onClearHistory: () -> Unit,
     onOpenStats: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
     onHideSong: (Song) -> Unit = {},
     onHideArtist: (Song) -> Unit = {},
 ) {
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val greeting = when (hour) {
-        in 4..10 -> t("Selamat pagi, Bos")
-        in 11..14 -> t("Selamat siang, Bos")
-        in 15..18 -> t("Selamat sore, Bos")
-        else -> t("Selamat malam, Bos")
+        in 4..10 -> t("Selamat pagi")
+        in 11..14 -> t("Selamat siang")
+        in 15..18 -> t("Selamat sore")
+        else -> t("Selamat malam")
     }
     val recent = history.take(10)
     val mostPlayed = history.sortedWith(
@@ -3054,15 +3302,16 @@ fun HomeScreen(
             ) {
                 WaveListLogo(Modifier.size(52.dp))
                 Spacer(Modifier.width(14.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                 Text(greeting, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text(
                     if (history.isEmpty()) t("Mau dengar apa hari ini?")
-                    else t("Lanjutkan dengar lagu favorit Bos."),
+                    else t("Lanjutkan dengar lagu yang kamu sukai."),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 }
+                TextButton(onClick = onOpenHelp) { Text(t("Bantuan")) }
             }
         }
 
@@ -3085,7 +3334,7 @@ fun HomeScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            t("Statistik dengar"),
+                            t("Statistik dengarmu"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -3112,13 +3361,13 @@ fun HomeScreen(
                     WaveListLogo(Modifier.size(72.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        t("Beranda Bos masih kosong"),
+                        t("Berandamu masih kosong"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        t("Cari dan putar satu lagu dulu. Sesudah itu Beranda akan menampilkan terakhir diputar, yang sering diputar, dan Mix Harian dari selera Bos."),
+                        t("Cari dan putar satu lagu dulu. Sesudah itu Beranda akan menampilkan terakhir diputar, yang sering diputar, dan Mix Harian dari seleramu."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -3132,7 +3381,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (example in listOf("hindia evaluasi", "feast nina", "the 1975 about you")) {
+                        for (example in searchExamples()) {
                             OutlinedButton(onClick = { onGoSearch(example) }) { Text(example) }
                         }
                     }
@@ -3170,17 +3419,22 @@ fun HomeScreen(
             }
         }
 
-        // Mix Harian: selalu tampil supaya Bos tahu tempatnya, termasuk
+        // Mix Harian: selalu tampil supaya pengguna tahu tempatnya, termasuk
         // keadaan kosong jujur sebelum ada riwayat/disukai.
         item {
             HomeSectionHeader(
-                t("Mix Harian Untuk Bos"),
+                t("Mix Harian untukmu"),
                 subtitle = t("Mix harian · diperbarui besok"),
             ) {
                 if (dailyMixLoading) {
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
-                    IconButton(onClick = onRefreshDailyMix) {
+                    IconButton(
+                        onClick = onRefreshDailyMix,
+                        modifier = Modifier.semantics {
+                            contentDescription = t("Muat ulang Mix Harian")
+                        },
+                    ) {
                         GlyphIcon(
                             Glyph.Refresh, Modifier.size(22.dp),
                             tint = MaterialTheme.colorScheme.primary,
@@ -3223,12 +3477,12 @@ fun HomeScreen(
             item {
                 Text(
                     when {
-                        dailyMixLoading -> t("Menyiapkan mix untuk Bos…")
+                        dailyMixLoading -> t("Menyiapkan Mix untukmu…")
                         history.none { !it.song.isLocal } &&
                             playlists.firstOrNull { it.liked }?.songs
                                 ?.none { !it.isLocal } != false ->
-                            t("Putar atau sukai beberapa lagu dulu, Bos — Mix Harian akan dibuat dari selera Bos.")
-                        else -> t("Mix belum tersedia. Ketuk tombol refresh di atas untuk coba lagi.")
+                            t("Putar atau sukai beberapa lagu dulu — Mix Harian akan dibuat dari seleramu.")
+                        else -> t("Mix belum tersedia. Ketuk Muat ulang di atas untuk coba lagi.")
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3237,7 +3491,7 @@ fun HomeScreen(
             }
         }
 
-        item { HomeSectionHeader(t("Playlist Bos")) }
+        item { HomeSectionHeader(t("Playlist-mu")) }
         item {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -3285,7 +3539,7 @@ fun HomeScreen(
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            t("Lagu dari HP Bos"),
+                            t("Lagu dari HP ini"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -3370,7 +3624,7 @@ fun PlaylistListScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                t("Playlist Bos"),
+                t("Playlist-mu"),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
@@ -3425,7 +3679,7 @@ fun PlaylistListScreen(
             }
             item {
                 Text(
-                    t("Playlist tersimpan di HP ini saja, tanpa akun. Tambah lagu lewat tombol + di hasil pencarian atau layar player, atau ketuk hati untuk masuk Lagu Disukai."),
+                    t("Playlist tersimpan di HP ini saja, tanpa akun. Tambah lagu lewat tombol + di hasil pencarian atau layar pemutar, atau ketuk hati untuk masuk Lagu Disukai."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
@@ -3460,7 +3714,12 @@ fun PlaylistDetailScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) { GlyphIcon(Glyph.Back, Modifier.size(26.dp)) }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.semantics {
+                    contentDescription = t("Kembali")
+                },
+            ) { GlyphIcon(Glyph.Back, Modifier.size(26.dp)) }
             PlaylistCover(playlist, Modifier.size(52.dp))
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -3477,10 +3736,20 @@ fun PlaylistDetailScreen(
                 )
             }
             if (!playlist.liked) {
-                IconButton(onClick = onRename) {
+                IconButton(
+                    onClick = onRename,
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Ganti nama playlist")
+                    },
+                ) {
                     GlyphIcon(Glyph.Pencil, Modifier.size(22.dp))
                 }
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Hapus playlist ini")
+                    },
+                ) {
                     GlyphIcon(Glyph.Trash, Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.error)
                 }
@@ -3597,6 +3866,7 @@ fun SongRow(
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onRemove: (() -> Unit)? = null,
+    removeLabel: String? = null,
     downloaded: Boolean = false,
     downloadState: DownloadState? = null,
     onDownload: (() -> Unit)? = null,
@@ -3613,7 +3883,11 @@ fun SongRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .clickable(
+                onClickLabel = tf("Putar %s oleh %s", song.title, song.artist),
+                onClick = onClick,
+            )
             .background(rowBg)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -3666,8 +3940,13 @@ fun SongRow(
                 },
             )
         }
-        HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(40.dp))
-        IconButton(onClick = onAddToPlaylist, modifier = Modifier.size(40.dp)) {
+        HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(48.dp))
+        IconButton(
+            onClick = onAddToPlaylist,
+            modifier = Modifier.size(48.dp).semantics {
+                contentDescription = t("Tambah ke playlist")
+            },
+        ) {
             GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -3680,7 +3959,13 @@ fun SongRow(
             )
         }
         if (onRemove != null) {
-            IconButton(onClick = onRemove, modifier = Modifier.size(40.dp)) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(48.dp).semantics {
+                    contentDescription = removeLabel
+                        ?: t("Hapus lagu ini dari playlist")
+                },
+            ) {
                 GlyphIcon(Glyph.Trash, Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -3692,7 +3977,9 @@ fun SongRow(
             Box {
                 IconButton(
                     onClick = { menuOpen = true },
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp).semantics {
+                        contentDescription = t("Opsi lagu lainnya")
+                    },
                 ) {
                     GlyphIcon(Glyph.More, Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3748,7 +4035,11 @@ fun MiniPlayer(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)
+                modifier = Modifier.fillMaxWidth()
+                    .clickable(
+                        onClickLabel = tf("Buka pemutar, %s", song.title),
+                        onClick = onOpen,
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -3792,10 +4083,24 @@ fun MiniPlayer(
                     CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                 }
-                IconButton(onClick = onToggle) {
+                IconButton(
+                    onClick = onToggle,
+                    modifier = Modifier.semantics {
+                        contentDescription = if (isPlaying) {
+                            t("Jeda")
+                        } else {
+                            t("Putar")
+                        }
+                    },
+                ) {
                     AnimatedPlayPauseIcon(isPlaying, Modifier.size(30.dp))
                 }
-                IconButton(onClick = onNext) {
+                IconButton(
+                    onClick = onNext,
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Lagu berikutnya")
+                    },
+                ) {
                     GlyphIcon(Glyph.Next, Modifier.size(28.dp))
                 }
                 // X = hentikan total + tutup mini-player (bukan jeda).
@@ -3865,7 +4170,11 @@ fun PlayerScreen(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val context = LocalContext.current
     // Latar mengikuti warna dominan artwork, berganti halus antar lagu.
-    var dominant by remember { mutableStateOf(Color(0xFF0C1210)) }
+    // Warna dominan dipaksa gelap (dominantColor, demi teks putih di
+    // lirik); di tema terang ia dicampur ke latar terang supaya teks
+    // gelap pemutar tetap terbaca, kesan warna artwork tetap ada.
+    val playerBackground = MaterialTheme.colorScheme.background
+    var dominant by remember { mutableStateOf(playerBackground) }
     LaunchedEffect(song.videoId) {
         val url = thumbAt(song.thumbnailUrl, 360) ?: return@LaunchedEffect
         val color = runCatching {
@@ -3877,8 +4186,13 @@ fun PlayerScreen(
         }.getOrNull()
         if (color != null) dominant = color
     }
+    val gradientTop = if (MaterialTheme.colorScheme.isDark) {
+        dominant
+    } else {
+        lerp(dominant, playerBackground, 0.78f)
+    }
     val animatedDominant by animateColorAsState(
-        targetValue = dominant, animationSpec = tween(900), label = "playerBg",
+        targetValue = gradientTop, animationSpec = tween(900), label = "playerBg",
     )
 
     // Swipe-down pada header/artwork menutup player ke mini-player,
@@ -3956,7 +4270,7 @@ fun PlayerScreen(
                         IconButton(
                             onClick = onClose,
                             modifier = Modifier.semantics {
-                                contentDescription = t("Tutup player")
+                                contentDescription = t("Tutup pemutar")
                             },
                         ) {
                             GlyphIcon(Glyph.ChevronDown, Modifier.size(28.dp))
@@ -3980,7 +4294,12 @@ fun PlayerScreen(
                                 color = primary,
                             )
                         }
-                        IconButton(onClick = onSleepTimer) {
+                        IconButton(
+                            onClick = onSleepTimer,
+                            modifier = Modifier.semantics {
+                                contentDescription = t("Atur timer tidur")
+                            },
+                        ) {
                             GlyphIcon(
                                 Glyph.Moon, Modifier.size(24.dp),
                                 tint = if (sleepLabel != null) primary else muted,
@@ -3994,7 +4313,12 @@ fun PlayerScreen(
                         ) {
                             GlyphIcon(Glyph.Car, Modifier.size(26.dp), tint = muted)
                         }
-                        IconButton(onClick = onOpenSettings) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.semantics {
+                                contentDescription = t("Pengaturan")
+                            },
+                        ) {
                             GlyphIcon(Glyph.Sliders, Modifier.size(24.dp), tint = muted)
                         }
                     }
@@ -4061,7 +4385,12 @@ fun PlayerScreen(
                             liked = liked, onToggle = onToggleLike,
                             iconSize = 28.dp, unlikedTint = muted,
                         )
-                        IconButton(onClick = onAddToPlaylist) {
+                        IconButton(
+                            onClick = onAddToPlaylist,
+                            modifier = Modifier.semantics {
+                                contentDescription = t("Tambah ke playlist")
+                            },
+                        ) {
                             GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
                         }
                         if (!song.isLocal) {
@@ -4076,7 +4405,12 @@ fun PlayerScreen(
                                 mutableStateOf(false)
                             }
                             Box {
-                                IconButton(onClick = { playerMenuOpen = true }) {
+                                IconButton(
+                                    onClick = { playerMenuOpen = true },
+                                    modifier = Modifier.semantics {
+                                        contentDescription = t("Opsi lagu lainnya")
+                                    },
+                                ) {
                                     GlyphIcon(Glyph.More, Modifier.size(26.dp), tint = muted)
                                 }
                                 DropdownMenu(
@@ -4116,6 +4450,13 @@ fun PlayerScreen(
                             dragging = null
                         },
                         enabled = durationMs > 0,
+                        modifier = Modifier.semantics {
+                            contentDescription = tf(
+                                "Posisi lagu, %s dari %s",
+                                fmtTime(shownPosition / 1000),
+                                fmtTime(durationMs / 1000),
+                            )
+                        },
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -4132,11 +4473,25 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        IconButton(onClick = onToggleShuffle, modifier = Modifier.size(52.dp)) {
+                        IconButton(
+                            onClick = onToggleShuffle,
+                            modifier = Modifier.size(52.dp).semantics {
+                                contentDescription = if (shuffleOn) {
+                                    t("Acak nyala")
+                                } else {
+                                    t("Acak mati")
+                                }
+                            },
+                        ) {
                             GlyphIcon(Glyph.Shuffle, Modifier.size(26.dp),
                                 tint = if (shuffleOn) primary else muted)
                         }
-                        IconButton(onClick = onPrev, modifier = Modifier.size(60.dp)) {
+                        IconButton(
+                            onClick = onPrev,
+                            modifier = Modifier.size(60.dp).semantics {
+                                contentDescription = t("Lagu sebelumnya")
+                            },
+                        ) {
                             GlyphIcon(Glyph.Prev, Modifier.size(36.dp))
                         }
                         val playScale = remember { Animatable(1f) }
@@ -4152,7 +4507,14 @@ fun PlayerScreen(
                                 }
                                 .clip(RoundedCornerShape(38.dp))
                                 .background(primary)
-                                .clickable(onClick = onToggle),
+                                .clickable(onClick = onToggle)
+                                .semantics {
+                                    contentDescription = if (isPlaying) {
+                                        t("Jeda")
+                                    } else {
+                                        t("Putar")
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (buffering) CircularProgressIndicator(
@@ -4164,11 +4526,25 @@ fun PlayerScreen(
                                 tint = MaterialTheme.colorScheme.onPrimary,
                             )
                         }
-                        IconButton(onClick = onNext, modifier = Modifier.size(60.dp)) {
+                        IconButton(
+                            onClick = onNext,
+                            modifier = Modifier.size(60.dp).semantics {
+                                contentDescription = t("Lagu berikutnya")
+                            },
+                        ) {
                             GlyphIcon(Glyph.Next, Modifier.size(36.dp))
                         }
                         Box(contentAlignment = Alignment.TopEnd) {
-                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(52.dp)) {
+                            IconButton(
+                                onClick = onCycleRepeat,
+                                modifier = Modifier.size(52.dp).semantics {
+                                    contentDescription = when (repeatMode) {
+                                        1 -> t("Ulangi semua")
+                                        2 -> t("Ulangi lagu ini")
+                                        else -> t("Ulangi mati")
+                                    }
+                                },
+                            ) {
                                 GlyphIcon(Glyph.Repeat, Modifier.size(26.dp),
                                     tint = if (repeatMode != 0) primary else muted)
                             }
@@ -4192,7 +4568,16 @@ fun PlayerScreen(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(onClick = {}, modifier = Modifier.weight(1f)) {
+                    Button(
+                        onClick = {
+                            // Daftar antrean ada di item ke-3 LazyColumn
+                            // ini (pemutar, tombol, header Berikutnya).
+                            playerScope.launch {
+                                listState.animateScrollToItem(2)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
                         GlyphIcon(
                             Glyph.List, Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.onPrimary,
@@ -4313,7 +4698,7 @@ fun DownloadButton(
     downloaded: Boolean,
     state: DownloadState?,
     onDownload: () -> Unit,
-    size: androidx.compose.ui.unit.Dp = 40.dp,
+    size: androidx.compose.ui.unit.Dp = 48.dp,
     iconSize: androidx.compose.ui.unit.Dp = 21.dp,
 ) {
     // Ring mengikuti persen ASLI byte terunduh (dulu ring indeterminate
@@ -4340,7 +4725,9 @@ fun DownloadButton(
     ) { mode ->
         when (mode) {
             "done" -> Box(
-                modifier = Modifier.size(size),
+                modifier = Modifier.size(size).semantics {
+                    contentDescription = t("Sudah terunduh")
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 GlyphIcon(
@@ -4349,7 +4736,13 @@ fun DownloadButton(
                 )
             }
             "downloading" -> Box(
-                modifier = Modifier.size(size),
+                modifier = Modifier.size(size).semantics {
+                    contentDescription = if (percent != null) {
+                        tf("Sedang diunduh, %d persen", percent)
+                    } else {
+                        t("Sedang diunduh")
+                    }
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 if (percent != null) {
@@ -4369,7 +4762,9 @@ fun DownloadButton(
                 }
             }
             "queued" -> Box(
-                modifier = Modifier.size(size),
+                modifier = Modifier.size(size).semantics {
+                    contentDescription = t("Menunggu giliran unduh")
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 GlyphIcon(
@@ -4378,7 +4773,11 @@ fun DownloadButton(
                 )
             }
             "failed" -> IconButton(
-                onClick = onDownload, modifier = Modifier.size(size),
+                onClick = onDownload,
+                modifier = Modifier.size(size).semantics {
+                    contentDescription =
+                        t("Unduhan gagal. Ketuk untuk mencoba lagi.")
+                },
             ) {
                 Text(
                     "!",
@@ -4387,7 +4786,12 @@ fun DownloadButton(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            else -> IconButton(onClick = onDownload, modifier = Modifier.size(size)) {
+            else -> IconButton(
+                onClick = onDownload,
+                modifier = Modifier.size(size).semantics {
+                    contentDescription = t("Unduh lagu ini")
+                },
+            ) {
                 GlyphIcon(
                     Glyph.Download, Modifier.size(iconSize),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4472,7 +4876,7 @@ fun DownloadsScreen(
         if (records.isEmpty() && active.isEmpty()) {
             EmptyState(
                 title = t("Dengarkan tanpa internet"),
-                body = t("Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist sekaligus. Lagu terunduh diputar dari file di HP ini — mode pesawat pun tetap bunyi. Liriknya ikut tersimpan."),
+                body = t("Ketuk ikon unduh di lagu mana pun, atau unduh satu playlist sekaligus. Lagu terunduh diputar dari file di HP ini — mode pesawat pun tetap bisa diputar. Liriknya ikut tersimpan."),
                 actionLabel = t("Cari lagu"),
                 onAction = onGoSearch,
             )
@@ -4624,6 +5028,7 @@ fun DownloadsScreen(
                         onToggleLike = { onToggleLike(record.song) },
                         onAddToPlaylist = { onAddToPlaylist(record.song) },
                         onRemove = { onDelete(record.song) },
+                        removeLabel = t("Hapus unduhan lagu ini"),
                         downloaded = true,
                         downloadState = null,
                         onDownload = null,
@@ -4657,7 +5062,7 @@ fun SleepTimerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(t("Sleep timer")) },
+        title = { Text(t("Timer tidur")) },
         text = {
             Column {
                 if (activeLabel != null) {
@@ -4717,6 +5122,10 @@ private fun fmtFreqHz(hz: Int): String =
  */
 @Composable
 fun SettingsScreen(
+    themeMode: ThemeMode = ThemeMode.DARK,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    onClearCache: suspend () -> Unit = {},
+    onWipeAllData: suspend () -> Unit = {},
     quality: StreamQuality,
     onQualityChange: (StreamQuality) -> Unit,
     downloadQuality: StreamQuality?,
@@ -4731,6 +5140,7 @@ fun SettingsScreen(
     onCrossfadeChange: (Int) -> Unit = {},
     onOpenImport: () -> Unit = {},
     onOpenStats: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
     onOpenCarMode: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onShareBackup: () -> Unit = {},
@@ -4783,7 +5193,12 @@ fun SettingsScreen(
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.semantics {
+                            contentDescription = t("Kembali")
+                        },
+                    ) {
                         GlyphIcon(Glyph.Back, Modifier.size(26.dp))
                     }
                     Column {
@@ -4793,7 +5208,9 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            "WaveList · inti Rust v${remember { coreVersion() }}",
+                            "WaveList v${remember {
+                                UpdateManager.currentVersionName(context)
+                            }}",
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -4810,7 +5227,7 @@ fun SettingsScreen(
                 )
                 if (hidden.songs.isEmpty() && hidden.artists.isEmpty()) {
                     Text(
-                        t("Belum ada yang disembunyikan. Pakai menu titik tiga di baris lagu atau player."),
+                        t("Belum ada yang disembunyikan. Pakai menu titik tiga di baris lagu atau pemutar."),
                         style = MaterialTheme.typography.bodyMedium,
                         color = muted,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -4853,6 +5270,55 @@ fun SettingsScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                SettingsHeader(
+                    t("Tema"),
+                    t("Tampilan gelap, terang, atau mengikuti HP"),
+                )
+                for ((mode, label, description) in listOf(
+                    Triple(
+                        ThemeMode.DARK, t("Gelap"),
+                        t("Tampilan gelap khas WaveList."),
+                    ),
+                    Triple(
+                        ThemeMode.LIGHT, t("Terang"),
+                        t("Tampilan terang untuk ruangan bercahaya."),
+                    ),
+                    Triple(
+                        ThemeMode.SYSTEM, t("Ikuti sistem"),
+                        t("Mengikuti tema gelap/terang HP ini."),
+                    ),
+                )) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { onThemeModeChange(mode) }
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(label, fontWeight = FontWeight.Bold)
+                            Text(
+                                description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = muted,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    t("Mode mobil tetap gelap di semua tema supaya tidak menyilaukan saat berkendara."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = muted,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
                 Spacer(Modifier.height(16.dp))
             }
 
@@ -4901,7 +5367,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader(t("Kualitas stream"), t("Mode hemat kuota untuk putar online"))
+                SettingsHeader(t("Kualitas putar online"), t("Mode hemat kuota untuk putar online"))
                 for (option in StreamQuality.entries) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
@@ -4925,7 +5391,7 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    t("Berlaku untuk lagu berikutnya. Bila jaringan terlalu lambat, kualitas diturunkan otomatis supaya tetap bunyi."),
+                    t("Berlaku untuk lagu berikutnya. Bila jaringan terlalu lambat, kualitas diturunkan otomatis supaya musik tetap berjalan."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -4939,7 +5405,7 @@ fun SettingsScreen(
                     t("File lebih kecil = unduhan lebih cepat selesai"),
                 )
                 val options: List<Pair<StreamQuality?, String>> = listOf(
-                    null to t("Ikuti kualitas stream di atas."),
+                    null to t("Ikuti kualitas putar online di atas."),
                     StreamQuality.HIGH to t("Kualitas terbaik, file paling besar."),
                     StreamQuality.SAVER to
                         t("File kira-kira separuh — unduhan ±2x lebih cepat, suara sedikit di bawah Tinggi."),
@@ -4960,7 +5426,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Column {
                             Text(
-                                option?.label ?: t("Sama dengan stream"),
+                                option?.label ?: t("Sama dengan putar online"),
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
@@ -4975,7 +5441,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsHeader(t("Sleep timer"), t("Berhenti sendiri sesudah durasi / akhir lagu"))
+                SettingsHeader(t("Timer tidur"), t("Berhenti sendiri sesudah durasi / akhir lagu"))
                 Row(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(onClick = onSleepTimer)
@@ -4990,11 +5456,11 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             if (sleepLabel != null) tf("Aktif — %s lagi", sleepLabel)
-                            else t("Atur sleep timer"),
+                            else t("Atur timer tidur"),
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            t("5–60 menit atau akhir lagu ini, dengan fade volume."),
+                            t("5–60 menit atau akhir lagu ini, dengan volume memudar."),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -5003,12 +5469,12 @@ fun SettingsScreen(
                 }
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        t("Durasi fade-out sebelum berhenti"),
+                        t("Durasi memudar sebelum berhenti"),
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        t("Volume memudar halus selama durasi ini, juga pada mode akhir lagu. Hitung mundur tampil di bar atas dan player (mm:ss)."),
+                        t("Volume memudar halus selama durasi ini, juga pada mode akhir lagu. Hitung mundur tampil di bar atas dan pemutar (mm:ss)."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -5054,7 +5520,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            t("Saat layar lirik terbuka, layar tidak mati kena batas waktu nyala HP — juga saat lagu dijeda. Hanya di layar lirik, bukan di tab/player biasa. Layar yang terus menyala memakai baterai lebih banyak."),
+                            t("Saat layar lirik terbuka, layar tidak mati kena batas waktu nyala HP — juga saat lagu dijeda. Hanya di layar lirik, bukan di tab atau pemutar biasa. Layar yang terus menyala memakai baterai lebih banyak."),
                             style = MaterialTheme.typography.bodySmall,
                             color = muted,
                         )
@@ -5069,16 +5535,16 @@ fun SettingsScreen(
 
             item {
                 SettingsHeader(
-                    "Crossfade & gapless",
+                    t("Peralihan antarlagu"),
                     t("Tumpang-tindih halus antar-lagu, atau tanpa jeda"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (crossfadeSeconds == 0) {
-                                t("Crossfade mati — lagu berganti tanpa jeda (gapless)")
+                                t("Peralihan antarlagu mati — lagu berganti tanpa jeda")
                             } else {
-                                tf("Crossfade %d detik", crossfadeSeconds)
+                                tf("Peralihan antarlagu %d detik", crossfadeSeconds)
                             },
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
@@ -5094,10 +5560,12 @@ fun SettingsScreen(
                         onValueChange = { onCrossfadeChange(it.toInt()) },
                         valueRange = 0f..12f,
                         steps = 11,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = t("Peralihan antarlagu")
+                        },
                     )
                     Text(
-                        t("0 detik = perilaku lama: lagu berikutnya yang sudah di-prefetch langsung menyambung tanpa jeda (gapless, selama buffer siap). Di atas 0, akhir lagu memudar sementara awal lagu berikutnya masuk bersamaan. Berlaku untuk antrean berurutan/acak/radio dan Android Auto; tidak berlaku saat ulangi-satu-lagu atau sleep timer aktif. Selama detik tumpang-tindih, lagu yang masuk belum kena equalizer/bass boost — sesudahnya berlaku penuh lagi."),
+                        t("0 detik: lagu berikutnya langsung menyambung tanpa jeda. Di atas 0, akhir lagu memudar sementara awal lagu berikutnya masuk bersamaan. Berlaku untuk antrean berurutan, acak, radio, dan Android Auto; tidak berlaku saat mengulangi satu lagu atau timer tidur aktif. Selama detik tumpang-tindih, lagu yang masuk belum dipengaruhi equalizer dan bass boost — sesudahnya berlaku penuh lagi."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -5119,10 +5587,10 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = onOpenStats,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text(t("Statistik dengar")) }
+                    ) { Text(t("Statistik dengarmu")) }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        t("Cadangan berisi playlist (termasuk Lagu Disukai), riwayat putar, dan pengaturan penting dalam satu file JSON. File unduhan TIDAK ikut — lagunya bisa diunduh lagi dari playlist sesudah cadangan dipulihkan. Impor menggabung tanpa duplikat; pengaturan dari cadangan diterapkan."),
+                        t("Cadangan berisi playlist (termasuk Lagu Disukai), riwayat putar, dan pengaturan penting dalam satu file cadangan. File unduhan TIDAK ikut — lagunya bisa diunduh lagi dari playlist sesudah cadangan dipulihkan. Impor menggabung tanpa duplikat; pengaturan dari cadangan diterapkan."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -5143,7 +5611,7 @@ fun SettingsScreen(
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
-                        t("Layar khusus berkendara: prev/play/next, hati, dan stop berukuran besar dengan teks kontras tinggi, plus lagu berikutnya. Layar tetap menyala hanya selama mode mobil terbuka. Juga bisa dibuka dari ikon mobil di player."),
+                        t("Layar khusus berkendara: tombol sebelumnya, putar/jeda, berikutnya, hati, dan berhenti berukuran besar dengan teks kontras tinggi, plus lagu berikutnya. Layar tetap menyala hanya selama mode mobil terbuka. Juga bisa dibuka dari ikon mobil di pemutar."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
@@ -5166,28 +5634,28 @@ fun SettingsScreen(
             item {
                 SettingsHeader(
                     t("Bagikan aplikasi"),
-                    t("Kirim APK WaveList ke HP lain, tanpa internet"),
+                    t("Kirim file aplikasi (APK) WaveList ke HP lain, tanpa internet"),
                 )
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Text(
                         if (apkInfo != null) {
-                            tf("WaveList v%s · %s — APK yang sedang terpasang di HP Bos, dikirim lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.", apkInfo.versionName, fmtBytes(apkInfo.sizeBytes))
+                            tf("WaveList v%s · %s — file aplikasi (APK) yang sedang terpasang di HP ini, dikirim lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.", apkInfo.versionName, fmtBytes(apkInfo.sizeBytes))
                         } else {
-                            t("Kirim APK WaveList yang sedang terpasang di HP Bos lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.")
+                            t("Kirim file aplikasi (APK) WaveList yang sedang terpasang di HP ini lewat Quick Share, Bluetooth, WhatsApp, dan sejenisnya.")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        t("Penerima mungkin perlu mengizinkan instal dari sumber ini (aplikasi pengirim file) di HP-nya. APK ini untuk arsitektur HP Bos; HP dengan arsitektur berbeda ambil rilis resmi di GitHub."),
+                        t("Penerima mungkin perlu mengizinkan pemasangan dari sumber ini (aplikasi pengirim file) di HP-nya. File aplikasi (APK) ini untuk jenis HP ini; HP lain sebaiknya mengambil rilis resmi di GitHub."),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
                     )
                     if (apkInfo?.hasSplits == true) {
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            t("Catatan: instalasi ini punya komponen split tambahan, jadi APK yang dikirim mungkin tidak lengkap di HP penerima — rilis resmi di GitHub lebih aman."),
+                            t("Catatan: file aplikasi (APK) yang dikirim mungkin tidak lengkap untuk HP penerima — mengambil rilis resmi di GitHub lebih aman."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                         )
@@ -5224,7 +5692,7 @@ fun SettingsScreen(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(t("Menyiapkan APK…"))
+                            Text(t("Menyiapkan file aplikasi (APK)…"))
                         } else {
                             Text(t("Bagikan WaveList"))
                         }
@@ -5329,7 +5797,10 @@ fun SettingsScreen(
                                     },
                                     onValueChangeFinished = { updateEq(eq) },
                                     valueRange = info.minLevelMb.toFloat()..info.maxLevelMb.toFloat(),
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).semantics {
+                                        contentDescription =
+                                            tf("Equalizer %s", fmtFreqHz(freq))
+                                    },
                                 )
                                 Text(
                                     "%+d dB".format(level / 100),
@@ -5363,7 +5834,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Kekuatan",
+                                t("Kekuatan"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = muted,
                                 modifier = Modifier.width(64.dp),
@@ -5378,7 +5849,9 @@ fun SettingsScreen(
                                 },
                                 onValueChangeFinished = { updateEq(eq) },
                                 valueRange = 0f..1000f,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics {
+                                    contentDescription = t("Kekuatan bass boost")
+                                },
                             )
                             Text(
                                 "${eq.bassStrength / 10}%",
@@ -5395,9 +5868,185 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item {
+                StorageSettingsSection(
+                    onClearCache = onClearCache,
+                    onWipeAllData = onWipeAllData,
+                )
+            }
+
+            item { NotificationSettingsSection() }
+
+            item {
+                SettingsHeader(
+                    t("Bantuan"),
+                    t("Jawaban cepat untuk hal yang paling sering ditanyakan"),
+                )
+                OutlinedButton(
+                    onClick = onOpenHelp,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                ) { Text(t("Bantuan")) }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            item { AboutSettingsSection() }
+        }
+    }
+}
+
+/**
+ * Bagian Notifikasi pemutar di Pengaturan: status izin + jalur minta
+ * ulang bila penjelasan sesudah lagu pertama dulu ditolak. Bila
+ * penolakan sudah permanen (dialog sistem tidak muncul lagi), jalan
+ * keluarnya Pengaturan HP — pola yang sama dengan izin audio lokal.
+ */
+@Composable
+fun NotificationSettingsSection() {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    fun hasPermission(): Boolean =
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+    var granted by remember { mutableStateOf(hasPermission()) }
+    var askedOnce by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { ok ->
+        askedOnce = true
+        granted = ok
+    }
+    val activity = context as? android.app.Activity
+    val permanentlyDenied = askedOnce && !granted && activity != null &&
+        Build.VERSION.SDK_INT >= 33 &&
+        !ActivityCompat.shouldShowRequestPermissionRationale(
+            activity, Manifest.permission.POST_NOTIFICATIONS,
+        )
+    SettingsHeader(
+        t("Notifikasi pemutar"),
+        t("Kontrol lagu dari layar kunci dan panel notifikasi"),
+    )
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Text(
+            when {
+                granted -> t("Notifikasi pemutar sudah aktif.")
+                permanentlyDenied ->
+                    t("Izin notifikasi pernah ditolak, jadi dialog sistem tidak muncul lagi. Aktifkan notifikasi WaveList di Pengaturan HP.")
+                else ->
+                    t("Notifikasi pemutar belum diizinkan. Tanpa izin ini musik tetap jalan, tetapi kontrol dari layar kunci tidak tampil.")
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = muted,
+        )
+        if (!granted) {
+            Spacer(Modifier.height(10.dp))
+            if (permanentlyDenied) {
+                Button(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                android.provider.Settings
+                                    .ACTION_APP_NOTIFICATION_SETTINGS,
+                            ).putExtra(
+                                android.provider.Settings.EXTRA_APP_PACKAGE,
+                                context.packageName,
+                            )
+                        )
+                    }
+                }) { Text(t("Buka Pengaturan HP")) }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = { granted = hasPermission() }) {
+                    Text(t("Sudah diberikan, periksa lagi"))
+                }
+            } else {
+                Button(onClick = {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }) { Text(t("Izinkan notifikasi")) }
             }
         }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+/**
+ * Kartu Tentang di akhir Pengaturan: versi aplikasi + versi komponen
+ * inti, lisensi, privasi (aliran data keluar diungkap apa adanya),
+ * penafian sumber musik, dan tautan kontak/repo resmi.
+ */
+@Composable
+fun AboutSettingsSection() {
+    val context = LocalContext.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    fun openUrl(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+    }
+    SettingsHeader(
+        t("Tentang WaveList"),
+        t("Versi, lisensi, privasi, dan sumber musik"),
+    )
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Text(
+            t("WaveList adalah pemutar musik ringan tanpa iklan dan tanpa akun. Cari dan putar lagu, buat playlist, unduh untuk didengar tanpa internet, dan baca lirik — semuanya dari satu aplikasi kecil."),
+            style = MaterialTheme.typography.bodyMedium,
+            color = muted,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            tf(
+                "Versi aplikasi: %s",
+                remember { UpdateManager.currentVersionName(context) },
+            ),
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            tf("Versi komponen inti: %s", remember { coreVersion() }),
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(t("Lisensi"), fontWeight = FontWeight.Bold)
+        Text(
+            t("© IlwanLabs. WaveList gratis untuk penggunaan pribadi. Nama dan logo WaveList adalah milik IlwanLabs; jangan mengaku sebagai pembuatnya atau menjual ulang aplikasi ini."),
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(t("Privasi"), fontWeight = FontWeight.Bold)
+        Text(
+            t("WaveList tidak punya akun, iklan, atau pelacakan analitik. Playlist, Lagu Disukai, riwayat putar, unduhan, dan pengaturan tersimpan di HP ini dan tidak dicadangkan ke cloud oleh WaveList.\n\nAgar fitur online bekerja, sebagian permintaan memang dikirim keluar:\n• Pencarian dan pemutaran lagu dikirim ke YouTube Music.\n• Judul dan artis lagu dikirim ke LRCLIB untuk mencari lirik.\n• Baris lirik dikirim ke layanan terjemahan hanya saat kamu meminta terjemahan.\n• Pemeriksaan pembaruan menanyakan rilis terbaru ke GitHub.\n\nSaat pindah ke HP baru lewat transfer perangkat Android, playlist, riwayat, dan pengaturan bisa ikut bila kamu memilihnya; file unduhan tidak ikut. Kamu juga bisa membuat file cadangan sendiri di Pengaturan dan menyimpannya di tempat yang kamu pilih."),
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(t("Sumber musik"), fontWeight = FontWeight.Bold)
+        Text(
+            t("WaveList adalah pemutar, bukan layanan musik: lagu dan lirik berasal dari layanan pihak ketiga dan haknya milik pemilik masing-masing. WaveList tidak berafiliasi dengan YouTube, Google, Spotify, atau LRCLIB. Gunakan WaveList sesuai hukum dan ketentuan layanan yang berlaku di tempatmu."),
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                openUrl("https://github.com/iluser/WaveList")
+            }) { Text(t("Halaman resmi WaveList")) }
+            OutlinedButton(onClick = {
+                openUrl("https://github.com/iluser/WaveList/issues")
+            }) { Text(t("Laporkan masalah")) }
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = { openUrl("mailto:ini.ilwan@gmail.com") }) {
+            Text(t("Kirim email"))
+        }
+        Spacer(Modifier.height(28.dp))
     }
 }
 
@@ -5472,17 +6121,17 @@ fun UpdateActions(info: UpdateInfo, compact: Boolean = false) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (!canInstall) {
                     Text(
-                        t("Unduhan selesai dan terverifikasi. Android perlu izin sekali: izinkan WaveList memasang aplikasi, lalu kembali ke sini."),
+                        t("Unduhan selesai dan lolos pemeriksaan keamanan. Android perlu izin sekali: izinkan WaveList memasang aplikasi, lalu kembali ke sini."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
                     Button(
                         onClick = { UpdateManager.openInstallPermissionSettings(context) },
-                    ) { Text(t("Izinkan instal dari WaveList")) }
+                    ) { Text(t("Izinkan WaveList memasang aplikasi")) }
                 } else {
                     Text(
-                        t("Unduhan selesai dan terverifikasi. Ketuk untuk membuka installer — Android tetap meminta konfirmasi pasang."),
+                        t("Unduhan selesai dan lolos pemeriksaan keamanan. Ketuk untuk membuka pemasang — Android tetap meminta konfirmasi pemasangan."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -5641,7 +6290,7 @@ fun UpdateSettingsSection() {
                     color = muted,
                 )
                 else -> Text(
-                    t("Belum diperiksa. Cek otomatis berjalan maks 1x/6 jam bila diaktifkan di bawah."),
+                    t("Belum diperiksa. Pemeriksaan otomatis berjalan paling sering 1x/6 jam bila diaktifkan di bawah."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                 )
@@ -5651,7 +6300,7 @@ fun UpdateSettingsSection() {
                 onClick = { UpdateManager.check(manual = true) },
                 enabled = state !is UpdateState.Checking &&
                     state !is UpdateState.Downloading,
-            ) { Text(t("Cek pembaruan")) }
+            ) { Text(t("Periksa pembaruan")) }
         }
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -5660,9 +6309,9 @@ fun UpdateSettingsSection() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(t("Cek pembaruan otomatis"), fontWeight = FontWeight.Bold)
+                Text(t("Periksa pembaruan otomatis"), fontWeight = FontWeight.Bold)
                 Text(
-                    t("Maks 1x/6 jam ke GitHub, hemat kuota. Pemberitahuan hanya di dalam aplikasi, tidak ada notifikasi spam."),
+                    t("Pemeriksaan ke GitHub paling sering 1x/6 jam agar hemat kuota. Pemberitahuan hanya di dalam aplikasi."),
                     style = MaterialTheme.typography.bodySmall,
                     color = muted,
                 )

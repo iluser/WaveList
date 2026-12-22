@@ -55,6 +55,11 @@ import com.ilwanlabs.wavelist.core.Song
  * layar lirik: flag dipasang saat masuk, dilepas saat keluar/dispose).
  * Tidak menyentuh antrean/radio/shuffle — hanya kontrol putar yang sama
  * dengan player.
+ *
+ * SENGAJA selalu gelap di semua tema (Tahap C): layar terang
+ * menyilaukan saat berkendara malam dan menurunkan kontras lirik
+ * sekilas. Aksennya pun diambil dari skema gelap, bukan tema aktif
+ * (primary tema terang terlalu gelap di atas latar mobil).
  */
 @Composable
 fun CarModeScreen(
@@ -72,7 +77,7 @@ fun CarModeScreen(
     onStop: () -> Unit,
 ) {
     val context = LocalContext.current
-    val primary = MaterialTheme.colorScheme.primary
+    val primary = WaveListDarkColors.primary
 
     // Layar tetap menyala HANYA di mode mobil.
     DisposableEffect(Unit) {
@@ -248,14 +253,14 @@ fun CarModeScreen(
                     if (buffering) {
                         CircularProgressIndicator(
                             Modifier.size(56.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = WaveListDarkColors.onPrimary,
                             strokeWidth = 5.dp,
                         )
                     } else {
                         GlyphIcon(
                             if (isPlaying) Glyph.Pause else Glyph.Play,
                             Modifier.size(68.dp),
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = WaveListDarkColors.onPrimary,
                         )
                     }
                 }

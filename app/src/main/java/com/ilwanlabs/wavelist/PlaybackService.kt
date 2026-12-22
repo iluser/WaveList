@@ -372,7 +372,7 @@ class PlaybackService : MediaLibraryService() {
                 }
                 else -> {
                     // Fade halus di detik-detik terakhir, durasinya
-                    // pilihan Bos di Pengaturan (5/10/20 dtk, default 5).
+                    // pilihan pengguna di Pengaturan (5/10/20 dtk, default 5).
                     // Berlaku juga mode akhir lagu: fade di ujung lagu.
                     val fadeWindow = settings.sleepFadeSeconds * 1_000L
                     p.volume = if (remainingMs < fadeWindow) {
@@ -880,7 +880,7 @@ class PlaybackService : MediaLibraryService() {
     private fun childrenOf(parentId: String): List<MediaItem>? = when {
         parentId == ID_ROOT -> listOf(
             browsableItem(ID_RECENT, t("Terakhir diputar"), t("Riwayat putar")),
-            browsableItem(ID_LIKED, t("Lagu Disukai"), t("Lagu favorit Bos")),
+            browsableItem(ID_LIKED, t("Lagu Disukai"), t("Lagu yang kamu sukai")),
             browsableItem(ID_PLAYLISTS, t("Playlist"), t("Semua playlist lokal")),
             browsableItem(ID_DOWNLOADS, t("Unduhan"), t("Bisa diputar offline")),
         ) + if (hasLocalAudioPermission(this)) {

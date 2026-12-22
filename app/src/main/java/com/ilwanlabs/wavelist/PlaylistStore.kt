@@ -19,7 +19,7 @@ const val LIKED_PLAYLIST_NAME = "Lagu Disukai"
 
 /**
  * Nama playlist untuk ditampilkan: playlist Disukai diterjemahkan
- * sesuai bahasa UI; nama playlist buatan Bos tidak diterjemahkan.
+ * sesuai bahasa UI; nama playlist buatan pengguna tidak diterjemahkan.
  * Nama tersimpan tetap [LIKED_PLAYLIST_NAME] (data, bukan teks UI).
  */
 fun Playlist.displayName(): String =

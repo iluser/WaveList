@@ -138,7 +138,7 @@ fun shouldCountPlay(listenedMs: Long, durationMs: Long): Boolean =
     listenedMs >= HISTORY_MIN_LISTEN_MS ||
         (durationMs > 0 && listenedMs * 2 >= durationMs)
 
-/** True bila Bos melewati lagu sebelum 10 detik didengar. */
+/** True bila pengguna melewati lagu sebelum 10 detik didengar. */
 fun isQuickSkip(listenedMs: Long): Boolean =
     listenedMs in 1 until QUICK_SKIP_MAX_LISTEN_MS
 

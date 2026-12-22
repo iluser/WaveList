@@ -58,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +81,43 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/**
+ * Palet layar lirik mengikuti tema (Tahap C): tema gelap = imersif
+ * gelap seperti sebelumnya (teks putih di atas gradasi artwork +
+ * scrim hitam); tema terang = gradasi artwork dicampur ke latar
+ * terang, teks gelap, scrim berwarna latar. [fg] adalah warna teks/
+ * ikon utama, [onFg] teks di atas pill/tombol berwarna [fg].
+ */
+private data class LyricsPalette(
+    val dark: Boolean,
+    val fg: Color,
+    val onFg: Color,
+    val scrim: Color,
+    val warning: Color,
+)
+
+@Composable
+private fun lyricsPalette(): LyricsPalette {
+    val scheme = MaterialTheme.colorScheme
+    return if (scheme.isDark) {
+        LyricsPalette(
+            dark = true,
+            fg = Color.White,
+            onFg = Color(0xFF0B2E2A),
+            scrim = Color.Black,
+            warning = Color(0xFFFFD9A0),
+        )
+    } else {
+        LyricsPalette(
+            dark = false,
+            fg = scheme.onSurface,
+            onFg = Color.White,
+            scrim = scheme.background,
+            warning = Color(0xFF7A4D00),
+        )
+    }
+}
 
 /**
  * Layar lirik imersif ala Spotify/Apple Music: layar penuh di atas semua
@@ -113,6 +151,7 @@ fun LyricsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val palette = lyricsPalette()
 
     // Layar tetap menyala HANYA selama layar lirik ini terbuka dan opsi
     // aktif: flag window dipasang saat masuk, dilepas saat opsi dimatikan
@@ -307,7 +346,7 @@ fun LyricsScreen(
     }
 
     // Lompat langsung saat lirik baru termuat / lagu berganti, lalu animasi
-    // halus tiap baris aktif berganti (kecuali Bos sedang scroll manual).
+    // halus tiap baris aktif berganti (kecuali pengguna sedang scroll manual).
     var positionedFor by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(song.videoId, lyrics) {
         if (lyrics != null) {
@@ -323,14 +362,22 @@ fun LyricsScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Latar: gradasi warna dominan + artwork redup + scrim gelap.
+        // Latar: gradasi warna dominan + artwork redup + scrim.
+        // Tema terang: warna dominan (dipaksa gelap) dicampur ke
+        // latar terang dan scrimnya berwarna latar, bukan hitam.
+        val lyricsBackground = MaterialTheme.colorScheme.background
+        val gradientTop = if (palette.dark) {
+            animatedDominant
+        } else {
+            lerp(animatedDominant, lyricsBackground, 0.80f)
+        }
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        animatedDominant,
-                        animatedDominant.copy(alpha = 0.82f),
-                        Color(0xFF050807),
+                        gradientTop,
+                        gradientTop.copy(alpha = 0.82f),
+                        if (palette.dark) Color(0xFF050807) else lyricsBackground,
                     ),
                 )
             )
@@ -339,16 +386,26 @@ fun LyricsScreen(
             model = thumbAt(song.thumbnailUrl, 540),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().graphicsLayer { alpha = 0.26f },
+            modifier = Modifier.fillMaxSize().graphicsLayer {
+                alpha = if (palette.dark) 0.26f else 0.16f
+            },
         )
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = 0.34f),
-                        Color.Black.copy(alpha = 0.52f),
-                        Color.Black.copy(alpha = 0.86f),
-                    ),
+                    colors = if (palette.dark) {
+                        listOf(
+                            palette.scrim.copy(alpha = 0.34f),
+                            palette.scrim.copy(alpha = 0.52f),
+                            palette.scrim.copy(alpha = 0.86f),
+                        )
+                    } else {
+                        listOf(
+                            palette.scrim.copy(alpha = 0.18f),
+                            palette.scrim.copy(alpha = 0.38f),
+                            palette.scrim.copy(alpha = 0.72f),
+                        )
+                    },
                 )
             )
         )
@@ -359,14 +416,19 @@ fun LyricsScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onClose) {
-                    GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = Color.White)
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.semantics {
+                        contentDescription = t("Tutup lirik")
+                    },
+                ) {
+                    GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = palette.fg)
                 }
                 Text(
                     t("Lirik"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = palette.fg,
                     modifier = Modifier.weight(1f),
                 )
                 // Toggle layar tetap menyala: pill berlabel di header,
@@ -375,8 +437,8 @@ fun LyricsScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(
-                            if (keepScreenOn) Color.White.copy(alpha = 0.92f)
-                            else Color.Black.copy(alpha = 0.38f),
+                            if (keepScreenOn) palette.fg.copy(alpha = 0.92f)
+                            else palette.scrim.copy(alpha = 0.38f),
                         )
                         .clickable(onClick = onToggleKeepScreenOn)
                         .semantics {
@@ -391,16 +453,16 @@ fun LyricsScreen(
                 ) {
                     GlyphIcon(
                         Glyph.Sun, Modifier.size(17.dp),
-                        tint = if (keepScreenOn) Color(0xFF0B2E2A)
-                        else Color.White.copy(alpha = 0.75f),
+                        tint = if (keepScreenOn) palette.onFg
+                        else palette.fg.copy(alpha = 0.75f),
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
                         if (keepScreenOn) t("Tetap menyala") else t("Layar normal"),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = if (keepScreenOn) Color(0xFF0B2E2A)
-                        else Color.White.copy(alpha = 0.85f),
+                        color = if (keepScreenOn) palette.onFg
+                        else palette.fg.copy(alpha = 0.85f),
                         maxLines = 1,
                     )
                 }
@@ -408,7 +470,7 @@ fun LyricsScreen(
                     Text(
                         if (synced) tf("Sinkron · %s", lyrics.source) else lyrics.source,
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.65f),
+                        color = palette.fg.copy(alpha = 0.65f),
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 10.dp, end = 12.dp),
                     )
@@ -433,7 +495,7 @@ fun LyricsScreen(
                     )
                     if (scripts.isNotEmpty()) {
                         LyricsTogglePill(
-                            label = t("Romanisasi"),
+                            label = t("Huruf Latin"),
                             active = romanizeOn,
                             onClick = {
                                 romanizeOn = !romanizeOn
@@ -445,20 +507,20 @@ fun LyricsScreen(
                         translateOn && translationLoading -> Text(
                             translationProgress.ifBlank { t("Menerjemahkan…") },
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = palette.fg.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         translateOn && effectiveTarget == "id" && translationLooksIndonesian -> Text(
                             t("Lirik tampaknya sudah Bahasa Indonesia"),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = palette.fg.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         romanizeOn && !romanizable &&
                             LyricsScript.HANZI in scripts -> Text(
-                            t("Romanisasi aksara Hanzi belum didukung"),
+                            t("Cara baca huruf Latin untuk aksara Hanzi belum didukung"),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = palette.fg.copy(alpha = 0.75f),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -467,7 +529,7 @@ fun LyricsScreen(
                     Text(
                         translationError!! + " " + t("Ketuk di sini untuk coba lagi."),
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFFFD9A0),
+                        color = palette.warning,
                         modifier = Modifier.fillMaxWidth()
                             .clickable {
                                 translation = null
@@ -487,16 +549,19 @@ fun LyricsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (synced) {
-                    LyricsTogglePill(label = "-0,5 dtk", active = false,
+                    LyricsTogglePill(label = t("-0,5 dtk"), active = false,
                         onClick = { setOffset(offsetMs - 500L) })
                     Text(
                         if (offsetMs == 0L) t("Sinkron pas")
-                        else "Geser ${if (offsetMs > 0) "+" else ""}${offsetMs / 1000.0} dtk",
+                        else tf(
+                            "Geser %s dtk",
+                            (if (offsetMs > 0) "+" else "") + (offsetMs / 1000.0),
+                        ),
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.8f), maxLines = 1,
+                        color = palette.fg.copy(alpha = 0.8f), maxLines = 1,
                         modifier = Modifier.clickable { setOffset(0L) },
                     )
-                    LyricsTogglePill(label = "+0,5 dtk", active = false,
+                    LyricsTogglePill(label = t("+0,5 dtk"), active = false,
                         onClick = { setOffset(offsetMs + 500L) })
                 }
                 LyricsTogglePill(label = t("Cari lirik lagi"), active = false,
@@ -510,11 +575,11 @@ fun LyricsScreen(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        CircularProgressIndicator(color = Color.White)
+                        CircularProgressIndicator(color = palette.fg)
                         Spacer(Modifier.height(14.dp))
                         Text(
                             t("Memuat lirik…"),
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = palette.fg.copy(alpha = 0.85f),
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
@@ -525,18 +590,18 @@ fun LyricsScreen(
                     ) {
                         GlyphIcon(
                             Glyph.Lyrics, Modifier.size(44.dp),
-                            tint = Color.White.copy(alpha = 0.55f),
+                            tint = palette.fg.copy(alpha = 0.55f),
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
                             lyricsError ?: t("Lirik tidak tersedia untuk lagu ini."),
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = palette.fg.copy(alpha = 0.9f),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            t("Musik tetap jalan — tutup layar ini untuk kembali ke player."),
-                            color = Color.White.copy(alpha = 0.6f),
+                            t("Musik tetap berjalan — tutup layar ini untuk kembali ke pemutar."),
+                            color = palette.fg.copy(alpha = 0.6f),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(top = 6.dp),
                         )
@@ -593,13 +658,13 @@ fun LyricsScreen(
                     }
                 }
 
-                // Tombol sinkronkan lagi saat Bos scroll manual.
+                // Tombol sinkronkan lagi saat pengguna scroll manual.
                 if (browsing && synced) {
                     Row(
                         modifier = Modifier.align(Alignment.BottomCenter)
                             .padding(bottom = 14.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(Color.Black.copy(alpha = 0.55f))
+                            .background(palette.fg.copy(alpha = 0.88f))
                             .clickable {
                                 browsing = false
                                 resumeJob?.cancel()
@@ -608,11 +673,11 @@ fun LyricsScreen(
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        GlyphIcon(Glyph.Lyrics, Modifier.size(17.dp), tint = Color.White)
+                        GlyphIcon(Glyph.Lyrics, Modifier.size(17.dp), tint = palette.onFg)
                         Spacer(Modifier.width(7.dp))
                         Text(
                             t("Kembali ke baris aktif"),
-                            color = Color.White,
+                            color = palette.onFg,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                         )
@@ -650,6 +715,7 @@ private fun LyricLineRow(
     positionProvider: () -> Long,
     onClick: (() -> Unit)?,
 ) {
+    val palette = lyricsPalette()
     // Baris kosong di data lirik = jeda instrumental: tampilkan titik redup.
     if (text.isBlank()) {
         Box(
@@ -661,7 +727,7 @@ private fun LyricLineRow(
                 "•••",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White.copy(alpha = if (active) 0.95f else 0.3f),
+                color = palette.fg.copy(alpha = if (active) 0.95f else 0.3f),
             )
         }
         return
@@ -704,17 +770,17 @@ private fun LyricLineRow(
         fontSize = 28.sp,
         lineHeight = 36.sp,
         fontWeight = if (active || !synced) FontWeight.ExtraBold else FontWeight.Bold,
-        color = Color.White,
+        color = palette.fg,
     )
     val style = if (active) {
         baseStyle.copy(
             brush = Brush.horizontalGradient(
                 colorStops = arrayOf(
-                    0f to Color.White,
-                    (animatedFraction - 0.12f).coerceIn(0f, 1f) to Color.White,
+                    0f to palette.fg,
+                    (animatedFraction - 0.12f).coerceIn(0f, 1f) to palette.fg,
                     (animatedFraction + 0.12f).coerceIn(0f, 1f) to
-                        Color.White.copy(alpha = 0.62f),
-                    1f to Color.White.copy(alpha = 0.62f),
+                        palette.fg.copy(alpha = 0.62f),
+                    1f to palette.fg.copy(alpha = 0.62f),
                 ),
             ),
         )
@@ -741,7 +807,7 @@ private fun LyricLineRow(
                 fontSize = 17.sp,
                 lineHeight = 23.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = if (active) 0.88f else 0.72f),
+                color = palette.fg.copy(alpha = if (active) 0.88f else 0.72f),
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
@@ -750,12 +816,13 @@ private fun LyricLineRow(
 
 @Composable
 private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit) {
+    val palette = lyricsPalette()
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(
-                if (active) Color.White.copy(alpha = 0.92f)
-                else Color.Black.copy(alpha = 0.38f),
+                if (active) palette.fg.copy(alpha = 0.92f)
+                else palette.scrim.copy(alpha = 0.38f),
             )
             .clickable(onClick = onClick)
             .semantics {
@@ -772,8 +839,8 @@ private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit
             label,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
-            color = if (active) Color(0xFF0B2E2A)
-            else Color.White.copy(alpha = 0.85f),
+            color = if (active) palette.onFg
+            else palette.fg.copy(alpha = 0.85f),
             maxLines = 1,
         )
     }
@@ -785,6 +852,7 @@ private fun IntroDots(
     positionProvider: () -> Long,
     firstStartMs: Long,
 ) {
+    val palette = lyricsPalette()
     var fraction by remember(firstStartMs) { mutableStateOf(0f) }
     LaunchedEffect(active, firstStartMs) {
         if (!active) return@LaunchedEffect
@@ -810,7 +878,7 @@ private fun IntroDots(
             val filled = fraction >= (i + 1) / 3f
             Box(
                 modifier = Modifier.size(13.dp).clip(CircleShape).background(
-                    Color.White.copy(
+                    palette.fg.copy(
                         alpha = when {
                             !active -> 0.22f
                             filled -> 0.95f
@@ -844,6 +912,7 @@ private fun LyricsControls(
     var dragging by remember { mutableStateOf<Float?>(null) }
     val shownPosition = dragging?.let { (it * durationMs).toLong() } ?: positionMs
     val accent = MaterialTheme.colorScheme.primary
+    val palette = lyricsPalette()
 
     Column(
         modifier = Modifier.fillMaxWidth()
@@ -854,14 +923,14 @@ private fun LyricsControls(
             ArtworkImage(
                 song.thumbnailUrl, 168,
                 Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.12f)),
+                    .background(palette.fg.copy(alpha = 0.12f)),
                 contentDescription = song.title,
             )
             Spacer(Modifier.width(13.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     song.title,
-                    color = Color.White,
+                    color = palette.fg,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -869,14 +938,14 @@ private fun LyricsControls(
                 Text(
                     listOf(song.artist, song.album)
                         .filter { !it.isNullOrBlank() }.joinToString(" • "),
-                    color = Color.White.copy(alpha = 0.68f),
+                    color = palette.fg.copy(alpha = 0.68f),
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             HeartButton(
                 liked = liked, onToggle = onToggleLike, iconSize = 27.dp,
-                likedTint = accent, unlikedTint = Color.White.copy(alpha = 0.85f),
+                likedTint = accent, unlikedTint = palette.fg.copy(alpha = 0.85f),
             )
         }
         Spacer(Modifier.height(6.dp))
@@ -891,11 +960,17 @@ private fun LyricsControls(
             },
             enabled = durationMs > 0,
             colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color.White,
-                inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                thumbColor = palette.fg,
+                activeTrackColor = palette.fg,
+                inactiveTrackColor = palette.fg.copy(alpha = 0.3f),
             ),
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            modifier = Modifier.fillMaxWidth().height(28.dp).semantics {
+                contentDescription = tf(
+                    "Posisi lagu, %s dari %s",
+                    fmtTime(shownPosition / 1000),
+                    fmtTime(durationMs / 1000),
+                )
+            },
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -903,12 +978,12 @@ private fun LyricsControls(
         ) {
             Text(
                 fmtTime(shownPosition / 1000),
-                color = Color.White.copy(alpha = 0.72f),
+                color = palette.fg.copy(alpha = 0.72f),
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
                 "-" + fmtTime(((durationMs - shownPosition).coerceAtLeast(0)) / 1000),
-                color = Color.White.copy(alpha = 0.72f),
+                color = palette.fg.copy(alpha = 0.72f),
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -917,29 +992,46 @@ private fun LyricsControls(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            IconButton(onClick = onPrev, modifier = Modifier.size(60.dp)) {
-                GlyphIcon(Glyph.Prev, Modifier.size(36.dp), tint = Color.White)
+            IconButton(
+                onClick = onPrev,
+                modifier = Modifier.size(60.dp).semantics {
+                    contentDescription = t("Lagu sebelumnya")
+                },
+            ) {
+                GlyphIcon(Glyph.Prev, Modifier.size(36.dp), tint = palette.fg)
             }
             Spacer(Modifier.width(18.dp))
             Box(
                 modifier = Modifier.size(68.dp).clip(CircleShape)
-                    .background(Color.White)
-                    .clickable(onClick = onToggle),
+                    .background(palette.fg)
+                    .clickable(onClick = onToggle)
+                    .semantics {
+                        contentDescription = if (isPlaying) {
+                            t("Jeda")
+                        } else {
+                            t("Putar")
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 if (buffering) {
                     CircularProgressIndicator(
-                        Modifier.size(30.dp), strokeWidth = 3.dp, color = Color.Black,
+                        Modifier.size(30.dp), strokeWidth = 3.dp, color = palette.onFg,
                     )
                 } else {
                     AnimatedPlayPauseIcon(
-                        isPlaying, Modifier.size(36.dp), tint = Color.Black,
+                        isPlaying, Modifier.size(36.dp), tint = palette.onFg,
                     )
                 }
             }
             Spacer(Modifier.width(18.dp))
-            IconButton(onClick = onNext, modifier = Modifier.size(60.dp)) {
-                GlyphIcon(Glyph.Next, Modifier.size(36.dp), tint = Color.White)
+            IconButton(
+                onClick = onNext,
+                modifier = Modifier.size(60.dp).semantics {
+                    contentDescription = t("Lagu berikutnya")
+                },
+            ) {
+                GlyphIcon(Glyph.Next, Modifier.size(36.dp), tint = palette.fg)
             }
         }
     }

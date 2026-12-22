@@ -215,7 +215,7 @@ object LyricsTranslator {
                     t("Terjemahan gagal dimuat. Lirik asli tetap tampil — ketuk untuk coba lagi nanti.") +
                         (lastError?.let { " ($it)" } ?: "")
                 else ->
-                    t("Sebagian baris belum terterjemahkan (kuota/jaringan). Ketuk untuk melengkapi nanti.")
+                    t("Sebagian baris belum diterjemahkan. Ketuk untuk melengkapi nanti saat koneksi tersedia.")
             },
         )
     }

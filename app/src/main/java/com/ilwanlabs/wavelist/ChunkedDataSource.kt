@@ -16,10 +16,10 @@ import java.io.IOException
  * wkmserver 16 Des 2026 (Beautiful As You, itag 251, 3,54 MB):
  * GET penuh satu koneksi 101,9 dtk (35 KB/s, ±separuh durasi lagu —
  * pacing proporsional bitrate), sedangkan chunk Range 512 KB
- * berurutan 3,5 dtk (1,00 MB/s). Di jaringan Bos yang lambat,
+ * berurutan 3,5 dtk (1,00 MB/s). Di jaringan pengguna yang lambat,
  * throttle ini menumpuk dengan batas jaringan: buffer tidak pernah
  * terisi cukup dan lagu terasa tidak bisa diputar. Dengan chunk,
- * buffer terisi secepat jaringan Bos mengizinkan.
+ * buffer terisi secepat jaringan mengizinkan.
  *
  * Transparan untuk ExoPlayer/extractor: seek dan panjang total
  * berperilaku seperti DataSource biasa; potongan berikutnya dibuka

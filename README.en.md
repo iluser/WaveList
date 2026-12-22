@@ -11,44 +11,126 @@
   <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Download_for_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows/Linux"></a>
 </p>
 
-**Which file?** Android: `arm64` for most phones, `armeabi-v7a` only for old 32-bit phones. Windows: the `.exe` file. Linux: `.deb` is lightest (Debian/Ubuntu), AppImage for other distros.
+**Which file?** Android: the file ending in `-arm64.apk` for most phones
+(about 6 MB), `-armeabi-v7a.apk` only for old 32-bit phones. Windows: the
+`.exe` file. Linux: `.deb` for Debian/Ubuntu, AppImage for other distros.
+The desktop installers are small too, just a few MB.
 
-A fast, lightweight Android music player with a thin Kotlin UI and a Rust core.
-A desktop companion for Linux and Windows lives in `desktop/` (see
-*Desktop (Linux & Windows)* below).
+**Listen to music without the fuss — free, no ads, no account.** WaveList
+is a lightweight music player for Android, Windows, and Linux: search for
+songs, play them instantly, make playlists, download songs to listen
+without internet, follow lyrics that move with the song, and import public
+playlists from Spotify or YouTube. Your playlists and history stay on your
+own device. It's small and stays comfortable on older phones (Android 7.0
+and up).
 
-WaveList searches and streams music, builds an endless queue of related songs
-while you listen, imports public playlists from Spotify and
-YouTube/YouTube Music, plays the music files already on your phone, and
-keeps your playlists on-device — no account required.
-The interface follows familiar streaming-app patterns (search, playlists,
-liked songs, queue, shuffle, repeat, offline downloads, synced lyrics,
-a home screen with listening history, a home-screen widget, equalizer,
-sleep timer, Android Auto, and a data-saver mode), while the networking and
-parsing work lives in a native Rust library so the UI stays responsive.
+WaveList is an independent, unofficial app, not affiliated with YouTube,
+YouTube Music, Spotify, or Google. The latest version is always on the
+[Releases page](https://github.com/iluser/WaveList/releases) (this
+release: Android 0.10.0, Desktop 0.4.0).
 
-The logo — three waveform bars flowing into a play triangle on a deep
-indigo-to-teal gradient — is defined once in `assets/logo.svg` and reused
-as the Android adaptive icon (with a monochrome layer for themed icons)
-and inside the app.
+## How to install
 
-> **Status:** early development — Android `v0.8.1` is the latest release; Desktop `v0.2.1` is in preparation.
-> Android 7.0+ (API 24+), `arm64-v8a` and `armeabi-v7a` split APKs — older phones such as the Redmi 6A (Android 8.1/9/10, arm64) and 32-bit devices (armeabi-v7a build) can install it. Low-RAM devices automatically get a smaller image cache.
-> Debug and signed release (R8) builds; see *Release build* below.
+### Android
 
-## Table of contents
+1. Tap the **Download for Android** button above, then download the file
+   ending in `-arm64.apk` (old 32-bit phones: `-armeabi-v7a.apk`).
+2. Open the downloaded file, then tap **Install**. If your phone asks for
+   permission to install from your browser or file manager, allow it for
+   that app.
+3. If a **Play Protect** warning appears, tap **Install anyway**. This
+   warning is normal for apps installed from outside the Play Store —
+   Google hasn't reviewed WaveList. What matters: only install the file
+   from this official page. If you got the file from somewhere else, don't
+   continue.
 
-- [Features](#features)
-- [Architecture](#architecture)
-- [Project structure](#project-structure)
-- [Core API](#core-api)
-- [How playback works](#how-playback-works)
-- [Desktop (Linux & Windows)](#desktop-linux--windows)
-- [Getting started](#getting-started)
-- [Development](#development)
-- [Design decisions and hard-won lessons](#design-decisions-and-hard-won-lessons)
-- [Roadmap](#roadmap)
-- [Disclaimer](#disclaimer)
+### Windows
+
+1. Tap the **Download for Windows/Linux** button above, then download the
+   Windows `.exe` file.
+2. Open the file. If the blue **SmartScreen** screen appears ("Windows
+   protected your PC"), click **More info** → **Run anyway**. This warning
+   appears because the WaveList installer doesn't use a paid digital
+   signature yet, not because a virus was detected. Still, only download
+   from this official page.
+
+### Linux
+
+- **Debian/Ubuntu:** download the `.deb` file, then open it with your
+  package installer, or run `sudo apt install ./WaveList-Desktop-*.deb`.
+- **Other distros:** download the `.AppImage` file, make it executable
+  (`chmod +x WaveList-Desktop-*.AppImage`), then open it.
+
+## Frequently asked questions
+
+**Is WaveList safe?**
+Only download from the official Releases page above. WaveList is free,
+with no ads, no account, and no analytics or tracking collection; in-app
+Android updates are verified before they're installed. The Play
+Protect/SmartScreen warnings appear because WaveList is installed from
+outside the official app stores and its installer isn't digitally signed
+with a paid certificate yet. No app can honestly be promised 100% safe,
+so stay careful and don't install WaveList files from other sources.
+
+**Why isn't it on the Play Store?**
+WaveList is an unofficial client for a third-party music service, and
+Play Store policy doesn't allow apps like this. That's why WaveList is
+distributed directly through the Releases page.
+
+**Does it work on iPhone?**
+Not yet. WaveList is available for Android, Windows, and Linux.
+
+**The APK won't install — why?**
+It's almost always the wrong file: most phones use `-arm64.apk`;
+`-armeabi-v7a.apk` is only for old 32-bit phones. Also make sure your
+phone runs Android 7.0 or newer. If the download was interrupted, delete
+the file and download it again, and allow installs from your
+browser/file manager if asked.
+
+**A song won't play — what should I do?**
+Check your internet connection, then try another song — sometimes a
+specific song is restricted by the music service. If every song fails,
+update WaveList to the latest version. Downloaded songs still play
+without internet.
+
+**I'm changing phones — will I lose my playlists?**
+You don't have to. On the old phone open Settings → Export backup, then
+import that backup file on the new phone (or in WaveList Desktop).
+Playlists, liked songs, and history move with you; downloaded files
+don't, but they can be downloaded again from their playlists.
+
+**Where does my data go?**
+Playlists, history, downloads, and settings are stored on your device.
+To work, the app sends search words and song requests to YouTube Music,
+song titles and artist names to LRCLIB to find lyrics, lyric lines to a
+translation service when you tap Translation, and checks GitHub for
+updates.
+
+**How do I update?**
+Android: WaveList tells you when a new version exists and can download it
+in-app; or download the latest APK from Releases and install it over the
+old one — your data stays. Desktop: check in Settings → Updates, or
+download the latest installer and install it over the old one. The latest
+version is always on the Releases page.
+
+**Found a problem?**
+Report it in [Issues](https://github.com/iluser/WaveList/issues) — mention
+your device and WaveList version, and the steps that make the problem
+appear.
+
+## For developers
+
+All the technical content — detailed features, architecture, project
+structure, build instructions, and design decisions — is below.
+
+[Features](#features) · [Architecture](#architecture) ·
+[Project structure](#project-structure) · [Core API](#core-api) ·
+[How playback works](#how-playback-works) ·
+[Desktop (Linux & Windows)](#desktop-linux--windows) ·
+[Build from source (Android)](#build-from-source-android) ·
+[Development](#development) ·
+[Design decisions](#design-decisions-and-hard-won-lessons) ·
+[Roadmap](#roadmap) · [Disclaimer](#disclaimer) · [License](#license)
 
 ## Features
 
@@ -558,8 +640,9 @@ The builds are **unsigned**, so expect first-run warnings:
 
 - **Linux .deb:** `sudo apt install ./WaveList-Desktop-<version>-linux-x64.deb`
 
-Desktop updates are manual for now: download the newer `desktop-v*`
-release and install it over the old one. The Android in-app updater is
+Desktop updates can be checked in Settings → Updates inside the app, or
+manually: download the newer `desktop-v*` release and install it over the
+old one. The Android in-app updater is
 unaffected by desktop releases — it reads the release list and picks the
 highest Android `vX.Y.Z` release that ships a matching APK, ignoring
 `desktop-v*` tags entirely.
@@ -594,7 +677,7 @@ Linux (ubuntu-22.04) and Windows installers and attaches them to that
 tag's GitHub Release; the workflow can also be run manually
 (`workflow_dispatch`) to get test installers as run artifacts.
 
-## Getting started
+## Build from source (Android)
 
 ### Prerequisites
 
@@ -808,8 +891,8 @@ public YouTube playlist.
 - [x] Local library (MediaStore files mixed with online tracks)
 - [x] Desktop app (Tauri v2, Linux + Windows) with `desktop-v*` releases
       built by GitHub Actions; Android updater ignores desktop tags
-- [ ] Signed desktop builds (Windows code signing) and desktop
-      auto-update — builds are unsigned for now, updates are manual
+- [ ] Signed desktop builds (Windows code signing) — builds are unsigned
+      for now; in-app update checks already exist
 - [ ] Chromecast / DLNA — evaluated in `0.7.2-local-cast`, deliberately
   **not** shipped half-working. Findings: the Default Media Receiver
   needs no developer-console registration (custom/styled receivers do,
@@ -841,4 +924,6 @@ Service — use at your own risk, for personal use.
 
 ## License
 
-Private project. No license is granted for redistribution at this time.
+© IlwanLabs. WaveList is free for personal use. Redistribution (sharing
+the app or its code onward) is not permitted without written permission
+from IlwanLabs.

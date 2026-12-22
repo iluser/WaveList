@@ -1,0 +1,15 @@
+<resources>
+    <!-- Android 12+: splash sistem memakai latar brand gelap yang
+         sama + mark WaveList, lalu menyerahkan ke tema dasar
+         (window background splash yang sama) supaya peralihannya
+         mulus tanpa kedip putih/tema salah. -->
+    <style name="Theme.WaveList" parent="Theme.WaveList.Base">
+        <item name="android:windowSplashScreenBackground">#0C1210</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <!-- postSplashScreenTheme bukan atribut framework (itu milik
+             androidx core-splashscreen yang tidak dipakai di sini);
+             Theme.WaveList mewarisi Base, jadi sesudah splash tema
+             dasar yang sama langsung berlaku tanpa atribut itu. -->
+    </style>
+</resources>

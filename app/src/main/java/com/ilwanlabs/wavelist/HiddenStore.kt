@@ -8,7 +8,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Lagu/artis yang disembunyikan Bos (0.9.0): umpan balik negatif eksplisit
+ * Lagu/artis yang disembunyikan pengguna (0.9.0): umpan balik negatif eksplisit
  * untuk Mix Harian + radio. Persisten (JSON atomik + .bak, pola store
  * lain), dikelola dari menu baris lagu/player dan daftar di Pengaturan.
  * Menyembunyikan tidak menghapus lagu dari playlist/unduhan/riwayat —

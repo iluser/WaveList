@@ -8,7 +8,8 @@
 //    beraksara Han (kecuali daftar putih), nilai ID = kuncinya;
 // 5) audit hardcoded: string UI Indonesia di main.ts di luar
 //    t()/kunci kamus ditolak; atribut teks index.html wajib netral
-//    (label sebenarnya dipasang dari main.ts per bahasa aktif).
+//    (label sebenarnya dipasang dari main.ts per bahasa aktif);
+// 6) tombol ikon wajib aria-label (bukan hanya tooltip).
 // Nama lagu/artis/playlist pengguna tidak diterjemahkan dan tidak
 // diaudit. Pakai: node scripts/check-i18n.mjs (exit 1 bila gagal)
 import { readFileSync } from "node:fs";
@@ -95,9 +96,8 @@ for (const key of varKeys) {
 }
 console.log(`kunci lewat variabel: ${varKeys.size} kunci unik`);
 
-// 5) Kemurnian bahasa kamus. "Bos" adalah sapaan/nama, bukan kata
-// Indonesia yang bocor; sisanya kata fungsi/kata UI Indonesia
-// tidak boleh muncul di nilai EN.
+// 5) Kemurnian bahasa kamus: kata fungsi/kata UI Indonesia tidak
+// boleh muncul di nilai EN.
 const ID_WORDS = /\b(yang|untuk|lagu|tidak|dari|dengan|putar|unduh|riwayat|pengaturan|kamu|gagal|coba|sudah|belum|atau|akan|bisa|juga|ini|itu|pada|dalam|tanpa|semua|lagi|dulu|nanti|sekarang|baru|lama|besar|kecil)\b/i;
 for (const [key, value] of dicts.en) {
   if (ID_WORDS.test(value)) fail(`nilai EN masih Indonesia: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
@@ -108,6 +108,23 @@ const ZH_ALLOW = new Set(["Jam {hour}.00"]);
 for (const [key, value] of dicts.zh) {
   if (!ZH_ALLOW.has(key) && !/[\u4e00-\u9fff]/.test(value)) {
     fail(`nilai ZH tanpa aksara Han: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+  }
+}
+// Sapaan personal & jargon teknis tidak boleh tampil ke pengguna
+// umum (Tahap A): tanpa "Bos", tanpa placeholder error mentah,
+// tanpa digest/backend/proxy/JSON/HTTP/SHA-256 di string UI mana pun.
+const JARGON = /\b(Bos|digest|backend|proxy|JSON|HTTP|SHA-256)\b|\{(error|detail)\}/i;
+for (const lang of langs) {
+  for (const [key, value] of dicts[lang]) {
+    if (JARGON.test(key) || JARGON.test(value)) {
+      fail(`string UI ${lang} mengandung sapaan/jargon: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
+    }
+  }
+}
+// Istilah ZH baku: playlist = 歌单, Daily Mix = 每日 Mix.
+for (const [key, value] of dicts.zh) {
+  if (/播放列表|混搭|混音/.test(value)) {
+    fail(`istilah ZH tidak baku: ${JSON.stringify(key)} -> ${JSON.stringify(value)}`);
   }
 }
 // Nilai ID adalah kuncinya sendiri (konvensi kamus ini).
@@ -160,7 +177,22 @@ for (const m of indexHtml.matchAll(/>([^<]+)</g)) {
   }
 }
 
-// 8) Peringatan: kunci kamus yang tidak dirujuk di mana pun.
+// 8) Aksesibilitas (Tahap B): setiap tombol ikon (tanpa teks
+// terlihat) wajib punya aria-label, bukan hanya tooltip title.
+// Label dinamis (putar/jeda, hati, bisukan) diperbarui di
+// updatePlayerBar/refreshHearts; audit ini menjaga label awalnya.
+let iconButtons = 0;
+for (const [lineno, line] of mainSrc.split("\n").entries()) {
+  if (!line.includes("<button")) continue;
+  if (!/class="[^"]*\b(icon-btn|play-btn|row-play|card-art)\b/.test(line)) continue;
+  iconButtons += 1;
+  if (!line.includes("aria-label=")) {
+    fail(`tombol ikon tanpa aria-label main.ts:${lineno + 1}: ${line.trim().slice(0, 120)}`);
+  }
+}
+console.log(`audit tombol ikon ber-aria-label: ${iconButtons} tombol`);
+
+// 9) Peringatan: kunci kamus yang tidak dirujuk di mana pun.
 const unused = [...allKeys].filter(
   (k) => !usedKeys.has(k) && !varKeys.has(k) && !mainSrc.includes(JSON.stringify(k)),
 );

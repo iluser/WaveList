@@ -274,6 +274,23 @@ object UpdateManager {
         }
     }
 
+    /**
+     * Hapus semua data (Pengaturan): hentikan cek/unduh pembaruan
+     * dan kembalikan keadaan ke seperti baru. File APK + prefs
+     * dihapus pemanggil (wipeAppDataFiles); hasil cek yang datang
+     * terlambat sesudah ini hanya menulis cache rilis kecil lagi,
+     * sama seperti cek pertama aplikasi baru.
+     */
+    fun resetForWipe() {
+        cancelDownload = true
+        checkJob?.cancel()
+        downloadJob?.cancel()
+        state = UpdateState.Idle
+        latestKnown = null
+        autoCheck = true
+        bannerVisible = false
+    }
+
     fun updateAutoCheck(value: Boolean) {
         autoCheck = value
         appContext?.let { prefs(it).edit().putBoolean(KEY_AUTO_CHECK, value).apply() }
@@ -388,14 +405,14 @@ object UpdateManager {
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
                     parseReleaseList(body)
                         ?: throw IllegalStateException(
-                            t("Tidak ada rilis Android (tag vX.Y.Z ber-APK) di 20 rilis terakhir GitHub.")
+                            t("Belum ada pembaruan Android yang tersedia untuk perangkat ini.")
                         )
                 }
                 403, 429 -> throw IllegalStateException(
-                    t("GitHub membatasi permintaan sementara (rate limit). Coba lagi beberapa saat lagi.")
+                    t("Terlalu banyak permintaan pemeriksaan saat ini. Coba lagi beberapa saat lagi.")
                 )
                 else -> throw IllegalStateException(
-                    tf("GitHub menjawab HTTP %d saat cek pembaruan.", conn.responseCode)
+                    t("Pemeriksaan pembaruan belum berhasil. Periksa koneksi, lalu coba lagi.")
                 )
             }
         } finally {
@@ -455,7 +472,7 @@ object UpdateManager {
         val asset = info.asset
         if (asset == null) {
             state = UpdateState.Failed(
-                tf("Rilis %s tidak punya APK untuk perangkat ini.", info.tag), info,
+                tf("Pembaruan %s belum tersedia untuk perangkat ini.", info.tag), info,
             )
             return
         }
@@ -473,9 +490,13 @@ object UpdateManager {
                 }
             }
             result.onSuccess { file ->
+                // Sesudah hapus-semua-data latestKnown kosong: jangan
+                // pasang APK dari unduhan sebelum penghapusan.
+                if (latestKnown == null) return@onSuccess
                 state = UpdateState.Downloaded(info, file)
                 install(ctx, file)
             }.onFailure { error ->
+                if (latestKnown == null) return@onFailure
                 state = if (cancelDownload) {
                     UpdateState.Available(info)
                 } else {
@@ -529,7 +550,7 @@ object UpdateManager {
                     HttpURLConnection.HTTP_OK -> downloaded = 0L // server abaikan Range
                     HttpURLConnection.HTTP_PARTIAL -> Unit // lanjut dari .part
                     else -> throw IllegalStateException(
-                        tf("Unduhan gagal: server menjawab HTTP %d.", conn.responseCode)
+                        t("Unduhan pembaruan belum berhasil. Periksa koneksi, lalu coba lagi.")
                     )
                 }
                 onProgress(downloaded, asset.sizeBytes)
@@ -560,7 +581,7 @@ object UpdateManager {
         onProgress(downloaded, asset.sizeBytes)
         if (part.length() != asset.sizeBytes) {
             throw IllegalStateException(
-                tf("Unduhan belum utuh (%d dari %d byte). Ketuk coba lagi untuk melanjutkan.", part.length(), asset.sizeBytes)
+                t("Unduhan pembaruan belum selesai. Ketuk Coba lagi untuk melanjutkan.")
             )
         }
         if (!part.renameTo(finalFile)) {
@@ -581,28 +602,28 @@ object UpdateManager {
      */
     private fun verifyApk(ctx: Context, file: File, asset: UpdateAsset): String? {
         if (file.length() != asset.sizeBytes) {
-            return t("Ukuran APK tidak cocok dengan rilis resmi — unduhan ditolak.")
+            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
         }
         val expectedSha = asset.digest
             ?.removePrefix("sha256:")?.lowercase()?.takeIf { it.length == 64 }
         if (expectedSha != null && sha256Hex(file) != expectedSha) {
-            return t("Checksum SHA-256 APK tidak cocok dengan rilis resmi — unduhan ditolak.")
+            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
         }
         val pm = ctx.packageManager
         val archive = archivePackageInfo(pm, file)
-            ?: return t("File unduhan bukan APK yang terbaca — ditolak.")
+            ?: return t("File pembaruan tidak bisa dibaca, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
         if (archive.packageName != ctx.packageName) {
-            return "Package APK (${archive.packageName}) bukan WaveList — ditolak."
+            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
         }
         val installed = runCatching { installedPackageInfo(pm, ctx.packageName) }.getOrNull()
-            ?: return t("Tidak bisa membaca aplikasi terpasang untuk verifikasi.")
+            ?: return t("WaveList yang terpasang tidak bisa diperiksa, jadi pembaruan tidak dipasang. Coba lagi nanti.")
         if (versionCodeOf(archive) <= versionCodeOf(installed)) {
-            return t("APK unduhan bukan versi lebih baru dari yang terpasang.")
+            return t("File pembaruan bukan versi yang lebih baru dari yang terpasang, jadi tidak dipasang.")
         }
         val archiveCerts = signingCertHashes(archive)
         val installedCerts = signingCertHashes(installed)
         if (archiveCerts.isEmpty() || archiveCerts != installedCerts) {
-            return t("Sertifikat penandatangan APK beda dengan WaveList terpasang — ditolak demi keamanan.")
+            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
         }
         return null
     }
@@ -692,7 +713,7 @@ object UpdateManager {
         }
         runCatching { ctx.startActivity(intent) }.onFailure {
             state = UpdateState.Failed(
-                tf("Installer sistem tidak bisa dibuka: %s", localizedError(it, "Installer sistem tidak bisa dibuka.")), latestKnown,
+                tf("Pemasang sistem tidak bisa dibuka: %s", localizedError(it, "Pemasang sistem tidak bisa dibuka.")), latestKnown,
             )
         }
     }

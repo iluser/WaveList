@@ -153,6 +153,104 @@ impl Store {
         }
     }
 
+    // --- penyimpanan & data (Pengaturan, Tahap C) ---------------------
+    //
+    // Tiga angka yang ditampilkan ke pengguna:
+    // - unduhan: seluruh folder downloads/ (audio + lirik offline +
+    //   index + file .part yang belum selesai);
+    // - cache: cache terjemahan lirik + file .part basi (bukan yang
+    //   sedang diunduh) — aman dihapus, dibuat lagi saat dibutuhkan;
+    // - total: seluruh folder data aplikasi.
+    // Cache webview bawaan OS tidak dikelola aplikasi dan tidak
+    // ikut dihitung/dihapus di sini.
+
+    fn dir_size(dir: &Path) -> u64 {
+        let mut total: u64 = 0;
+        let Ok(entries) = fs::read_dir(dir) else {
+            return 0;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                total += Self::dir_size(&entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+        total
+    }
+
+    /// File .part di folder unduhan yang TIDAK sedang diunduh.
+    fn stale_part_files(&self, active: &std::collections::HashSet<String>) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.downloads_dir()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if let Some(video_id) = name.strip_suffix(".audio.part") {
+                    if !active.contains(video_id) {
+                        out.push(entry.path());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn cache_bytes(&self, active: &std::collections::HashSet<String>) -> u64 {
+        let parts: u64 = self
+            .stale_part_files(active)
+            .iter()
+            .filter_map(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum();
+        Self::dir_size(&self.translation_cache_dir()) + parts
+    }
+
+    pub fn storage_info(&self, active: &std::collections::HashSet<String>) -> Value {
+        json!({
+            "downloadsBytes": Self::dir_size(&self.downloads_dir()),
+            "downloadsCount": self.list_downloads().len(),
+            "cacheBytes": self.cache_bytes(active),
+            "totalBytes": Self::dir_size(&self.data_dir),
+        })
+    }
+
+    /// Hapus cache saja (terjemahan lirik + .part basi). Playlist,
+    /// riwayat, pengaturan, dan unduhan selesai tidak disentuh.
+    /// Mengembalikan info penyimpanan sesudahnya.
+    pub fn clear_cache(&self, active: &std::collections::HashSet<String>) -> Result<Value, String> {
+        let cache_dir = self.translation_cache_dir();
+        if cache_dir.exists() {
+            fs::remove_dir_all(&cache_dir).map_err(|_| err_code("file_write"))?;
+        }
+        let _ = fs::create_dir_all(&cache_dir);
+        for part in self.stale_part_files(active) {
+            let _ = fs::remove_file(part);
+        }
+        Ok(self.storage_info(active))
+    }
+
+    /// Hapus SEMUA data aplikasi di folder data: unduhan, cache,
+    /// state (playlist/riwayat/pengaturan), geometri jendela.
+    /// Folder-nya sendiri dipertahankan (aplikasi tetap jalan dan
+    /// mulai dari kosong). Pemanggil wajib memastikan tidak ada
+    /// unduhan berjalan. File cadangan di luar folder data dan
+    /// installer di folder Downloads pengguna tidak disentuh.
+    pub fn clear_all_data(&self) -> Result<Value, String> {
+        for dir in [self.downloads_dir(), self.translation_cache_dir()] {
+            if dir.exists() {
+                fs::remove_dir_all(&dir).map_err(|_| err_code("file_write"))?;
+            }
+            let _ = fs::create_dir_all(&dir);
+        }
+        for name in ["state.json", "state.json.bak", "window.json"] {
+            let _ = fs::remove_file(self.data_dir.join(name));
+        }
+        Ok(self.storage_info(&std::collections::HashSet::new()))
+    }
+
     /// Hapus audio + .part + lirik + entri index. true bila ada yang
     /// terhapus.
     pub fn delete_download(&self, video_id: &str) -> Result<bool, String> {
@@ -288,6 +386,47 @@ mod tests {
         assert!(validate_backup_path(&dir.join("cadangan.json"), &data, false).is_ok());
         // Induk tidak ada: ditolak.
         assert!(validate_backup_path(&dir.join("tidak-ada/x.json"), &data, false).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_info_cache_and_clear_all() {
+        let dir = std::env::temp_dir().join(format!("wl-storage-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::new(dir.clone());
+        fs::write(store.audio_path("abc123"), vec![0u8; 1000]).unwrap();
+        fs::write(store.part_path("basi456"), vec![0u8; 300]).unwrap();
+        fs::write(store.part_path("aktif789"), vec![0u8; 200]).unwrap();
+        fs::write(
+            store.translation_cache_dir().join("x.id.json"),
+            vec![0u8; 50],
+        )
+        .unwrap();
+        store.save_state(&json!({"settings": {}})).unwrap();
+
+        let active: std::collections::HashSet<String> =
+            ["aktif789".to_string()].into_iter().collect();
+        let info = store.storage_info(&active);
+        assert_eq!(info["downloadsBytes"].as_u64(), Some(1500));
+        // Cache = terjemahan 50 + .part basi 300; .part aktif tidak ikut.
+        assert_eq!(info["cacheBytes"].as_u64(), Some(350));
+        assert!(info["totalBytes"].as_u64().unwrap() >= 1550);
+
+        let after = store.clear_cache(&active).unwrap();
+        assert_eq!(after["cacheBytes"].as_u64(), Some(0));
+        assert!(store.audio_path("abc123").exists(), "unduhan selesai utuh");
+        assert!(store.part_path("aktif789").exists(), ".part aktif utuh");
+        assert!(!store.part_path("basi456").exists(), ".part basi terhapus");
+        assert!(
+            store.state_path().exists(),
+            "state utuh sesudah hapus cache"
+        );
+
+        let wiped = store.clear_all_data().unwrap();
+        assert_eq!(wiped["downloadsBytes"].as_u64(), Some(0));
+        assert_eq!(wiped["cacheBytes"].as_u64(), Some(0));
+        assert!(!store.state_path().exists());
+        assert!(store.downloads_dir().exists(), "folder dipertahankan");
         let _ = fs::remove_dir_all(&dir);
     }
 }

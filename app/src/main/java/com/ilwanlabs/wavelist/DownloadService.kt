@@ -25,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Mesin unduhan WaveList. Dulu unduhan jalan di coroutine UI: mati saat
@@ -74,6 +75,14 @@ object DownloadEngine {
     @Volatile
     private var cancelCurrentId: String? = null
 
+    /**
+     * Sedang hapus-semua-data: persist/emit/lirik latar ditahan
+     * supaya data lama tidak ditulis lagi sesudah file dihapus.
+     * Dilepas finishWipe() sesudah penghapusan file selesai.
+     */
+    @Volatile
+    private var wiping = false
+
     @Volatile
     var currentSong: Song? = null
         private set
@@ -118,17 +127,20 @@ object DownloadEngine {
     }
 
     private fun emit(message: String) {
+        if (wiping) return
         event = System.currentTimeMillis() to message
     }
 
     private fun persistQueue() {
+        if (wiping) return
         val snapshot = items.toList()
-        scope.launch(Dispatchers.IO) { queueStore?.save(snapshot) }
+        scope.launch(Dispatchers.IO) { if (!wiping) queueStore?.save(snapshot) }
     }
 
     private fun persistRecords() {
+        if (wiping) return
         val snapshot = records
-        scope.launch(Dispatchers.IO) { store?.save(snapshot) }
+        scope.launch(Dispatchers.IO) { if (!wiping) store?.save(snapshot) }
     }
 
     fun localFileFor(song: Song): java.io.File? =
@@ -247,6 +259,43 @@ object DownloadEngine {
         )
     }
 
+    /**
+     * Hapus semua data (Pengaturan): batalkan unduhan berjalan lewat
+     * mekanisme cancel yang sama dengan tombol batal (worker
+     * memeriksa isCancelled per potongan), kosongkan antrean +
+     * catatan di memori, dan tahan semua penulisan sampai
+     * finishWipe(). File-nya sendiri dihapus pemanggil
+     * (wipeAppDataFiles) sesudah fungsi ini kembali.
+     *
+     * Worker TIDAK di-cancel coroutine-nya: catch Exception di
+     * runWorker akan menelan CancellationException dan menandai
+     * lagu gagal. Menunggu worker selesai dibatasi waktu supaya
+     * jaringan macet tidak menggantung penghapusan; .part yang
+     * masih terbuka sesudah file dihapus tidak berbahaya (handle
+     * ke file ter-unlink) dan persist ditahan selama wiping.
+     */
+    suspend fun wipeAll() {
+        wiping = true
+        currentSong?.let { cancelCurrentId = it.videoId }
+        items.clear()
+        states.clear()
+        records = emptyMap()
+        lyricsSavedIds = emptySet()
+        event = null
+        backfillJob?.cancel()
+        withTimeoutOrNull(15_000) { workerJob?.join() }
+        withTimeoutOrNull(5_000) { backfillJob?.join() }
+        currentSong = null
+        currentProgress = null
+        cancelCurrentId = null
+        DownloadService.instance?.stopIfIdle()
+    }
+
+    /** Penghapusan file selesai: mesin boleh menulis lagi. */
+    fun finishWipe() {
+        wiping = false
+    }
+
     private fun startService(context: Context) {
         val intent = Intent(context, DownloadService::class.java)
             .setAction(DownloadService.ACTION_START)
@@ -357,12 +406,13 @@ object DownloadEngine {
 
     /** Ambil lirik (cache -> jaringan) dan simpan permanen untuk unduhan. */
     private suspend fun fetchAndSaveLyrics(song: Song) {
+        if (wiping) return
         if (lyricsStore?.has(song.videoId) == true) return
         try {
             val lyrics = lyricsCache?.get(song.videoId) ?: fetchLyrics(
                 song.videoId, song.title, song.artist, song.durationSeconds,
             ).also { lyricsCache?.put(song.videoId, it) }
-            if (lyrics.lines.isNotEmpty()) {
+            if (lyrics.lines.isNotEmpty() && !wiping) {
                 lyricsStore?.save(song.videoId, lyrics)
                 withContext(Dispatchers.Main) {
                     lyricsSavedIds = lyricsSavedIds + song.videoId

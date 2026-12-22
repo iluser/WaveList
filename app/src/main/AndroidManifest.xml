@@ -20,12 +20,19 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- allowBackup tetap true supaya transfer perangkat (pindah HP
+         langsung) bisa membawa playlist/riwayat/pengaturan, tetapi
+         aturan di res/xml mengecualikan SEMUA dari cloud backup:
+         riwayat tidak pernah ikut Google Drive. Lihat
+         data_extraction_rules.xml + backup_rules.xml. -->
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.WaveList"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false">
         <activity

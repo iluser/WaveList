@@ -63,6 +63,12 @@ object WidgetState {
         )
     }
 
+    /** Hapus semua data (Pengaturan): lupakan lagu terakhir widget. */
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+    }
+
     data class Saved(
         val title: String?,
         val artist: String?,
@@ -107,6 +113,12 @@ object WaveListWidgetUpdater {
                 }
             }
         }
+    }
+
+    /** Hapus semua data: buang artwork widget yang ter-cache di memori. */
+    fun clearCachedArtwork() {
+        cachedArtworkUrl = null
+        cachedArtwork = null
     }
 
     private fun artworkFor(url: String?): Bitmap? =
