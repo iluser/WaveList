@@ -141,4 +141,63 @@ class PureLogicTest {
         assertEquals(lyricsLinesHash(lines), lyricsLinesHash(lines.toList()))
         assertTrue(lyricsLinesHash(lines) != lyricsLinesHash(listOf("satu", "tiga")))
     }
+
+    // --- Updater: identitas .part, vonis penandatangan, unduh ulang ---
+
+    private fun asset(name: String = "WaveList-v0.10.1-arm64.apk", size: Long = 100L,
+                      digest: String? = "sha256:abc") =
+        UpdateAsset(name, "https://github.com/iluser/WaveList/releases/download/v0.10.1/$name", size, digest)
+
+    @Test
+    fun `part hanya dilanjutkan untuk asset yang sama persis`() {
+        val a = asset()
+        assertTrue(isReusableUpdatePart(updatePartIdentity(a), a))
+        assertFalse(isReusableUpdatePart(null, a))
+        assertFalse(isReusableUpdatePart("", a))
+        // Asset diganti di rilis (ukuran/digest beda) -> jangan sambung.
+        assertFalse(isReusableUpdatePart(updatePartIdentity(a), asset(size = 101L)))
+        assertFalse(isReusableUpdatePart(updatePartIdentity(a), asset(digest = "sha256:xyz")))
+        assertFalse(isReusableUpdatePart(
+            updatePartIdentity(asset("WaveList-v0.10.0-arm64.apk")), a))
+    }
+
+    @Test
+    fun `file sisa versi lain dikenali basi`() {
+        val a = asset()
+        assertFalse(isStaleUpdateFile(a.name, a))
+        assertFalse(isStaleUpdateFile(a.name + ".part", a))
+        assertFalse(isStaleUpdateFile(a.name + ".part.meta", a))
+        assertTrue(isStaleUpdateFile("WaveList-v0.9.0-arm64.apk", a))
+        assertTrue(isStaleUpdateFile("WaveList-algo-release.apk.part", a))
+    }
+
+    @Test
+    fun `vonis penandatangan kosong bukan beda`() {
+        assertEquals(CertVerdict.MATCH, certVerdict(setOf("aa"), setOf("aa")))
+        // Riwayat rotasi: archive memuat kunci lama+baru, terpasang lama.
+        assertEquals(CertVerdict.MATCH, certVerdict(setOf("lama", "baru"), setOf("lama")))
+        assertEquals(CertVerdict.MISMATCH, certVerdict(setOf("aa"), setOf("bb")))
+        assertEquals(CertVerdict.UNKNOWN, certVerdict(emptySet(), setOf("aa")))
+        assertEquals(CertVerdict.UNKNOWN, certVerdict(setOf("aa"), emptySet()))
+        assertEquals(CertVerdict.UNKNOWN, certVerdict(emptySet(), emptySet()))
+    }
+
+    @Test
+    fun `unduh ulang segar hanya untuk file rusak`() {
+        assertTrue(shouldRedownloadFresh(VerifyProblem.SIZE))
+        assertTrue(shouldRedownloadFresh(VerifyProblem.DIGEST))
+        assertTrue(shouldRedownloadFresh(VerifyProblem.UNREADABLE))
+        assertTrue(shouldRedownloadFresh(VerifyProblem.CERT_UNKNOWN))
+        assertFalse(shouldRedownloadFresh(VerifyProblem.CERT_MISMATCH))
+        assertFalse(shouldRedownloadFresh(VerifyProblem.WRONG_PACKAGE))
+        assertFalse(shouldRedownloadFresh(VerifyProblem.NOT_NEWER))
+    }
+
+    @Test
+    fun `parse content-range`() {
+        assertEquals(512L, parseContentRangeStart("bytes 512-1023/2048"))
+        assertEquals(0L, parseContentRangeStart("bytes 0-99/*"))
+        assertNull(parseContentRangeStart(null))
+        assertNull(parseContentRangeStart("garbage"))
+    }
 }

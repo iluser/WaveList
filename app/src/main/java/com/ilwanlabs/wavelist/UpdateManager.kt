@@ -201,6 +201,54 @@ fun extractWhatsNew(body: String?): String {
         .take(600)
 }
 
+
+/** Identitas unduhan pembaruan: .part hanya boleh dilanjutkan untuk asset yang sama persis. */
+fun updatePartIdentity(asset: UpdateAsset): String =
+    listOf(asset.name, asset.sizeBytes.toString(), asset.digest ?: "", asset.url)
+        .joinToString("\n")
+
+/** True hanya bila meta .part cocok nama+ukuran+digest+URL asset sekarang. */
+fun isReusableUpdatePart(meta: String?, asset: UpdateAsset): Boolean =
+    meta != null && meta.trim() == updatePartIdentity(asset)
+
+/** Nama file di folder updates yang bukan milik asset sekarang = sisa basi, buang. */
+fun isStaleUpdateFile(fileName: String, asset: UpdateAsset): Boolean =
+    fileName != asset.name && fileName != asset.name + ".part" &&
+        fileName != asset.name + ".part.meta"
+
+enum class CertVerdict { MATCH, MISMATCH, UNKNOWN }
+
+/**
+ * Bandingkan himpunan hash penandatangan archive vs terpasang.
+ * Irisan tidak kosong = cocok (termasuk riwayat rotasi kunci).
+ * Kosong di sisi mana pun = UNKNOWN, BUKAN vonis beda: sebagian
+ * perangkat mengembalikan signingInfo kosong untuk archive.
+ */
+fun certVerdict(archiveCerts: Set<String>, installedCerts: Set<String>): CertVerdict = when {
+    archiveCerts.isEmpty() || installedCerts.isEmpty() -> CertVerdict.UNKNOWN
+    archiveCerts.intersect(installedCerts).isNotEmpty() -> CertVerdict.MATCH
+    else -> CertVerdict.MISMATCH
+}
+
+enum class VerifyProblem {
+    SIZE, DIGEST, UNREADABLE, WRONG_PACKAGE, NOT_NEWER,
+    CERT_MISMATCH, CERT_UNKNOWN, INSTALLED_UNREADABLE,
+}
+
+/** Masalah yang layak dicoba ulang sekali dengan unduhan segar dari nol. */
+fun shouldRedownloadFresh(problem: VerifyProblem): Boolean = when (problem) {
+    VerifyProblem.SIZE, VerifyProblem.DIGEST,
+    VerifyProblem.UNREADABLE, VerifyProblem.CERT_UNKNOWN -> true
+    else -> false
+}
+
+/** Parse header Content-Range "bytes start-end/total"; null bila tidak terbaca. */
+fun parseContentRangeStart(header: String?): Long? {
+    if (header == null) return null
+    val m = Regex("""bytes\s+(\d+)-\d+/(?:\d+|\*)""").find(header.trim()) ?: return null
+    return m.groupValues[1].toLongOrNull()
+}
+
 // === PROBE-EXTRACT-END ===
 
 // ---------------------------------------------------------------------------
@@ -523,109 +571,172 @@ object UpdateManager {
         onProgress: (Long, Long) -> Unit,
     ): Result<File> = runCatching {
         val dir = updateDir(ctx)
-        val finalFile = File(dir, asset.name)
-        // File final dari unduhan sebelumnya yang masih valid: pakai lagi.
-        if (finalFile.exists() && finalFile.length() == asset.sizeBytes &&
-            verifyApk(ctx, finalFile, asset) == null
-        ) {
-            onProgress(asset.sizeBytes, asset.sizeBytes)
-            return@runCatching finalFile
+        // Buang sisa unduhan versi/asset lain: tidak pernah di-resume silang.
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && isStaleUpdateFile(f.name, asset)) f.delete()
         }
+        val finalFile = File(dir, asset.name)
         val part = File(dir, asset.name + ".part")
+        val meta = File(dir, asset.name + ".part.meta")
+
+        // File final dari unduhan sebelumnya yang masih valid: pakai lagi.
+        if (finalFile.exists() && finalFile.length() == asset.sizeBytes) {
+            if (verifyApk(ctx, finalFile, asset) == null) {
+                onProgress(asset.sizeBytes, asset.sizeBytes)
+                return@runCatching finalFile
+            }
+            finalFile.delete()
+        }
+
+        // Maksimal dua percobaan: bila hasil verifikasi menunjukkan file
+        // rusak/tidak terbaca, buang semuanya dan unduh segar sekali.
+        var lastProblem: VerifyProblem? = null
+        for (attempt in 0..1) {
+            fetchApkPart(ctx, asset, part, meta, fresh = attempt > 0, onProgress)
+            onProgress(part.length(), asset.sizeBytes)
+            if (part.length() != asset.sizeBytes) {
+                throw IllegalStateException(
+                    t("Unduhan pembaruan belum selesai. Ketuk Coba lagi untuk melanjutkan.")
+                )
+            }
+            if (!part.renameTo(finalFile)) {
+                part.copyTo(finalFile, overwrite = true)
+                part.delete()
+            }
+            meta.delete()
+            val problem = verifyApk(ctx, finalFile, asset)
+            if (problem == null) return@runCatching finalFile
+            lastProblem = problem
+            finalFile.delete()
+            if (attempt == 0 && shouldRedownloadFresh(problem)) continue
+            break
+        }
+        throw IllegalStateException(verifyProblemText(lastProblem!!))
+    }
+
+    /** Unduh/resume .part yang terikat identitas asset (nama+ukuran+digest+URL). */
+    private fun fetchApkPart(
+        ctx: Context,
+        asset: UpdateAsset,
+        part: File,
+        meta: File,
+        fresh: Boolean,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        if (fresh) {
+            part.delete()
+            meta.delete()
+        }
         var downloaded = if (part.exists()) part.length() else 0L
+        val savedMeta = runCatching { meta.readText() }.getOrNull()
+        if (downloaded > 0 && !isReusableUpdatePart(savedMeta, asset)) {
+            // .part tanpa identitas cocok = sisa asset/versi lain, jangan sambung.
+            part.delete()
+            downloaded = 0L
+        }
         if (downloaded > asset.sizeBytes) {
             part.delete()
             downloaded = 0L
         }
-        if (downloaded < asset.sizeBytes) {
-            val conn = (URL(asset.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "WaveList/${currentVersionName(ctx)} (Android)")
-                if (downloaded > 0) setRequestProperty("Range", "bytes=$downloaded-")
-            }
-            try {
-                when (conn.responseCode) {
-                    HttpURLConnection.HTTP_OK -> downloaded = 0L // server abaikan Range
-                    HttpURLConnection.HTTP_PARTIAL -> Unit // lanjut dari .part
-                    else -> throw IllegalStateException(
-                        t("Unduhan pembaruan belum berhasil. Periksa koneksi, lalu coba lagi.")
-                    )
-                }
-                onProgress(downloaded, asset.sizeBytes)
-                conn.inputStream.use { input ->
-                    FileOutputStream(part, downloaded > 0).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var lastReport = 0L
-                        while (true) {
-                            if (cancelDownload) {
-                                throw IllegalStateException(t("Unduhan dibatalkan."))
-                            }
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport >= 200) {
-                                lastReport = now
-                                onProgress(downloaded, asset.sizeBytes)
-                            }
-                        }
+        runCatching { meta.writeText(updatePartIdentity(asset)) }
+        if (downloaded >= asset.sizeBytes) return
+        val conn = (URL(asset.url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "WaveList/${currentVersionName(ctx)} (Android)")
+            if (downloaded > 0) setRequestProperty("Range", "bytes=$downloaded-")
+        }
+        try {
+            when (conn.responseCode) {
+                HttpURLConnection.HTTP_OK -> downloaded = 0L // server abaikan Range
+                HttpURLConnection.HTTP_PARTIAL -> {
+                    val start = parseContentRangeStart(conn.getHeaderField("Content-Range"))
+                    if (start != null && start != downloaded) {
+                        // Sambungan tidak sejajar: mulai dari nol, jangan jahit.
+                        conn.disconnect()
+                        part.delete()
+                        meta.delete()
+                        fetchApkPart(ctx, asset, part, meta, fresh = true, onProgress)
+                        return
                     }
                 }
-            } finally {
-                conn.disconnect()
+                else -> throw IllegalStateException(
+                    t("Unduhan pembaruan belum berhasil. Periksa koneksi, lalu coba lagi.")
+                )
             }
+            onProgress(downloaded, asset.sizeBytes)
+            conn.inputStream.use { input ->
+                FileOutputStream(part, downloaded > 0).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var lastReport = 0L
+                    while (true) {
+                        if (cancelDownload) {
+                            throw IllegalStateException(t("Unduhan dibatalkan."))
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        val room = asset.sizeBytes - downloaded
+                        if (room <= 0) break
+                        val write = minOf(read.toLong(), room).toInt()
+                        output.write(buffer, 0, write)
+                        downloaded += write
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 200) {
+                            lastReport = now
+                            onProgress(downloaded, asset.sizeBytes)
+                        }
+                    }
+                    output.flush()
+                    runCatching { output.fd.sync() }
+                }
+            }
+        } finally {
+            conn.disconnect()
         }
-        onProgress(downloaded, asset.sizeBytes)
-        if (part.length() != asset.sizeBytes) {
-            throw IllegalStateException(
-                t("Unduhan pembaruan belum selesai. Ketuk Coba lagi untuk melanjutkan.")
-            )
-        }
-        if (!part.renameTo(finalFile)) {
-            part.copyTo(finalFile, overwrite = true)
-            part.delete()
-        }
-        verifyApk(ctx, finalFile, asset)?.let { problem ->
-            finalFile.delete()
-            throw IllegalStateException(problem)
-        }
-        finalFile
+    }
+
+    /** Pesan manusiawi per sebab verifikasi, tanpa jargon. */
+    private fun verifyProblemText(problem: VerifyProblem): String = when (problem) {
+        VerifyProblem.SIZE, VerifyProblem.DIGEST, VerifyProblem.UNREADABLE ->
+            t("File pembaruan rusak saat diunduh, jadi tidak dipasang. Ketuk Coba lagi untuk mengunduh ulang dari awal.")
+        VerifyProblem.WRONG_PACKAGE ->
+            t("File pembaruan bukan WaveList, jadi tidak dipasang. Unduh hanya dari halaman resmi WaveList.")
+        VerifyProblem.NOT_NEWER ->
+            t("File pembaruan bukan versi yang lebih baru dari yang terpasang, jadi tidak dipasang.")
+        VerifyProblem.CERT_MISMATCH ->
+            t("WaveList yang terpasang berasal dari sumber berbeda, jadi pembaruan resmi tidak bisa menimpanya. Cadangkan data di Pengaturan, hapus aplikasi ini, lalu pasang WaveList dari halaman resmi.")
+        VerifyProblem.CERT_UNKNOWN ->
+            t("Keaslian file pembaruan belum bisa dipastikan di perangkat ini, jadi tidak dipasang. Pasang file pembaruan resmi secara manual dari halaman WaveList.")
+        VerifyProblem.INSTALLED_UNREADABLE ->
+            t("WaveList yang terpasang tidak bisa diperiksa, jadi pembaruan tidak dipasang. Coba lagi nanti.")
     }
 
     /**
-     * Verifikasi APK unduhan. Return null bila lolos, pesan masalah bila
-     * tidak: ukuran, SHA-256 vs digest GitHub, package name, versi lebih
-     * baru, dan sertifikat penandatangan sama dengan aplikasi terpasang.
+     * Verifikasi APK unduhan. Return null bila lolos; selain itu sebab
+     * spesifiknya: ukuran, digest GitHub, package, versi lebih baru,
+     * dan penandatangan sama dengan aplikasi terpasang.
      */
-    private fun verifyApk(ctx: Context, file: File, asset: UpdateAsset): String? {
-        if (file.length() != asset.sizeBytes) {
-            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
-        }
+    private fun verifyApk(ctx: Context, file: File, asset: UpdateAsset): VerifyProblem? {
+        if (file.length() != asset.sizeBytes) return VerifyProblem.SIZE
         val expectedSha = asset.digest
             ?.removePrefix("sha256:")?.lowercase()?.takeIf { it.length == 64 }
         if (expectedSha != null && sha256Hex(file) != expectedSha) {
-            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
+            return VerifyProblem.DIGEST
         }
         val pm = ctx.packageManager
-        val archive = archivePackageInfo(pm, file)
-            ?: return t("File pembaruan tidak bisa dibaca, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
-        if (archive.packageName != ctx.packageName) {
-            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
-        }
+        val archive = archivePackageInfo(pm, file) ?: return VerifyProblem.UNREADABLE
+        if (archive.packageName != ctx.packageName) return VerifyProblem.WRONG_PACKAGE
         val installed = runCatching { installedPackageInfo(pm, ctx.packageName) }.getOrNull()
-            ?: return t("WaveList yang terpasang tidak bisa diperiksa, jadi pembaruan tidak dipasang. Coba lagi nanti.")
+            ?: return VerifyProblem.INSTALLED_UNREADABLE
         if (versionCodeOf(archive) <= versionCodeOf(installed)) {
-            return t("File pembaruan bukan versi yang lebih baru dari yang terpasang, jadi tidak dipasang.")
+            return VerifyProblem.NOT_NEWER
         }
-        val archiveCerts = signingCertHashes(archive)
-        val installedCerts = signingCertHashes(installed)
-        if (archiveCerts.isEmpty() || archiveCerts != installedCerts) {
-            return t("File pembaruan tidak lolos pemeriksaan keamanan, jadi tidak dipasang. Coba unduh lagi dari halaman resmi WaveList.")
+        return when (certVerdict(signingCertHashes(pm, archive, file), signingCertHashes(pm, installed, null))) {
+            CertVerdict.MATCH -> null
+            CertVerdict.MISMATCH -> VerifyProblem.CERT_MISMATCH
+            CertVerdict.UNKNOWN -> VerifyProblem.CERT_UNKNOWN
         }
-        return null
     }
 
     private fun sha256Hex(file: File): String {
@@ -649,6 +760,7 @@ object UpdateManager {
             PackageManager.GET_SIGNATURES
         }
         return pm.getPackageArchiveInfo(file.absolutePath, flags)
+            ?: pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)
     }
 
     @Suppress("DEPRECATION")
@@ -666,12 +778,39 @@ object UpdateManager {
         if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
         else info.versionCode.toLong()
 
+    /**
+     * Himpunan hash penandatangan dari SEMUA jalur yang tersedia:
+     * apkContentsSigners + signingCertificateHistory (rotasi kunci),
+     * dan bila kosong, baca ulang dengan GET_SIGNATURES lama — sebagian
+     * perangkat mengembalikan signingInfo kosong untuk file archive,
+     * dan kosong tidak boleh langsung divonis beda.
+     */
     @Suppress("DEPRECATION")
-    private fun signingCertHashes(info: PackageInfo): Set<String> {
-        val certs: List<ByteArray> = if (Build.VERSION.SDK_INT >= 28) {
-            info.signingInfo?.apkContentsSigners?.map { it.toByteArray() } ?: emptyList()
-        } else {
-            info.signatures?.map { it.toByteArray() } ?: emptyList()
+    private fun signingCertHashes(
+        pm: PackageManager,
+        info: PackageInfo,
+        archiveFile: File?,
+    ): Set<String> {
+        val certs = mutableListOf<ByteArray>()
+        if (Build.VERSION.SDK_INT >= 28) {
+            info.signingInfo?.let { si ->
+                si.apkContentsSigners?.forEach { certs += it.toByteArray() }
+                runCatching { si.signingCertificateHistory }
+                    .getOrNull()?.forEach { certs += it.toByteArray() }
+            }
+        }
+        info.signatures?.forEach { certs += it.toByteArray() }
+        if (certs.isEmpty()) {
+            val legacy = runCatching {
+                if (archiveFile != null) {
+                    pm.getPackageArchiveInfo(
+                        archiveFile.absolutePath, PackageManager.GET_SIGNATURES,
+                    )
+                } else {
+                    pm.getPackageInfo(info.packageName, PackageManager.GET_SIGNATURES)
+                }
+            }.getOrNull()
+            legacy?.signatures?.forEach { certs += it.toByteArray() }
         }
         return certs.map { bytes ->
             MessageDigest.getInstance("SHA-256").digest(bytes)
