@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WaveList</title>
+<meta name="description" content="WaveList Web — dengarkan lagu, antrean terkait, dan lirik sinkron.">
+<meta name="theme-color" content="#0b1020">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-256.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <img src="/logo.svg" alt="" width="34" height="34">
+  <strong>WaveList</strong>
+  <span class="sp"></span>
+  <button id="installBtn" hidden></button>
+  <a href="/tentang" id="aboutLink"></a>
+</header>
+<main>
+  <form id="searchForm"><input id="q" type="search" autocomplete="off"><button type="submit">⌕</button></form>
+  <section id="home"></section>
+  <section id="results"></section>
+  <section id="about" hidden>
+    <h2 id="aboutTitle"></h2>
+    <p id="aboutText"></p>
+  </section>
+</main>
+<div id="player" hidden>
+  <div id="lyrics" hidden></div>
+  <div class="now">
+    <img id="art" alt="">
+    <div class="meta"><div id="title"></div><div id="artist"></div></div>
+    <button id="likeBtn" aria-label="like">♡</button>
+  </div>
+  <input id="seek" type="range" min="0" max="1000" value="0">
+  <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+  <div class="controls">
+    <button id="prevBtn">⏮</button>
+    <button id="playBtn">▶</button>
+    <button id="nextBtn">⏭</button>
+    <button id="lyricsBtn">♪</button>
+  </div>
+  <div id="queue"></div>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script src="/app.js"></script>
+</body>
+</html>
