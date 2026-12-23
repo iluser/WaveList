@@ -5,47 +5,100 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>WaveList</title>
 <meta name="description" content="WaveList Web — dengarkan lagu, antrean terkait, dan lirik sinkron.">
-<meta name="theme-color" content="#0b1020">
+<meta name="theme-color" content="#0c1210">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/icon-256.png">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
-<header>
-  <img src="/logo.svg" alt="" width="34" height="34">
+<header id="topbar">
+  <img src="/logo.svg" alt="" width="32" height="32">
   <strong>WaveList</strong>
   <span class="sp"></span>
-  <button id="installBtn" hidden></button>
-  <a href="/tentang" id="aboutLink"></a>
+  <button id="installBtn" class="chip" hidden></button>
+  <button id="aboutBtn" class="chip ghost"></button>
 </header>
-<main>
-  <form id="searchForm"><input id="q" type="search" autocomplete="off"><button type="submit">⌕</button></form>
-  <section id="home"></section>
-  <section id="results"></section>
-  <section id="about" hidden>
-    <h2 id="aboutTitle"></h2>
-    <p id="aboutText"></p>
+
+<main id="views">
+  <section class="view on" id="view-home"></section>
+
+  <section class="view" id="view-search">
+    <form id="searchForm" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 3a7.5 7.5 0 1 0 4.6 13.3l4.7 4.7 1.4-1.4-4.7-4.7A7.5 7.5 0 0 0 10.5 3Zm0 2a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11Z"/></svg>
+      <input id="q" type="search" autocomplete="off" enterkeyhint="search">
+    </form>
+    <div id="results"></div>
   </section>
+
+  <section class="view" id="view-playlist"></section>
+  <section class="view" id="view-downloads"></section>
 </main>
-<div id="player" hidden>
-  <div id="lyrics" hidden></div>
-  <div class="now">
-    <img id="art" alt="">
-    <div class="meta"><div id="title"></div><div id="artist"></div></div>
-    <button id="likeBtn" aria-label="like">♡</button>
-  </div>
-  <input id="seek" type="range" min="0" max="1000" value="0">
-  <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
-  <div class="controls">
-    <button id="prevBtn">⏮</button>
-    <button id="playBtn">▶</button>
-    <button id="nextBtn">⏭</button>
-    <button id="lyricsBtn">♪</button>
-  </div>
-  <div id="queue"></div>
+
+<div id="mini" hidden>
+  <div id="miniProg"><i></i></div>
+  <button id="miniMain" aria-label="Buka pemutar">
+    <img id="miniArt" alt="">
+    <span class="meta"><span id="miniTitle"></span><span id="miniArtist"></span></span>
+  </button>
+  <button id="miniPlay" class="iconbtn" aria-label="Putar/Jeda"></button>
+  <button id="miniNext" class="iconbtn" aria-label="Berikutnya"></button>
 </div>
+
+<nav id="bottomnav" aria-label="Navigasi">
+  <button data-tab="home" class="on"></button>
+  <button data-tab="search"></button>
+  <button data-tab="playlist"></button>
+  <button data-tab="downloads"></button>
+</nav>
+
+<div id="player" aria-hidden="true">
+  <div id="playerBg"></div>
+  <div id="playerScroll">
+    <div class="player-grid">
+      <div class="player-main">
+        <div class="player-top">
+          <button id="closePlayer" class="iconbtn" aria-label="Tutup"></button>
+          <span id="nowLabel"></span>
+          <button id="addToPlaylistBtn" class="iconbtn" aria-label="Tambah ke playlist"></button>
+        </div>
+        <div id="artWrap"><img id="art" alt=""></div>
+        <div class="now-meta">
+          <div class="meta"><div id="title"></div><div id="artist"></div></div>
+          <button id="likeBtn" class="iconbtn" aria-label="Suka"></button>
+        </div>
+        <div id="seekWrap" role="slider" aria-label="Posisi lagu" tabindex="0">
+          <div id="seekBar"><i id="seekFill"></i><b id="seekKnob"></b></div>
+        </div>
+        <div class="times"><span id="cur">0:00</span><span id="dur">0:00</span></div>
+        <div class="controls">
+          <button id="shuffleBtn" class="iconbtn small" aria-label="Acak"></button>
+          <button id="prevBtn" class="iconbtn big" aria-label="Sebelumnya"></button>
+          <button id="playBtn" aria-label="Putar/Jeda"></button>
+          <button id="nextBtn" class="iconbtn big" aria-label="Berikutnya"></button>
+          <button id="repeatBtn" class="iconbtn small" aria-label="Ulang"></button>
+        </div>
+        <div class="player-actions">
+          <button id="lyricsBtn" class="chip"></button>
+        </div>
+      </div>
+      <div class="player-side">
+        <div id="queue"></div>
+      </div>
+    </div>
+  </div>
+  <div id="lyricsView" aria-hidden="true">
+    <div class="player-top">
+      <button id="closeLyrics" class="iconbtn" aria-label="Kembali"></button>
+      <span id="lyricsTitle"></span>
+      <span class="iconbtn spacer"></span>
+    </div>
+    <div id="lyrics"></div>
+    <button id="lyricsPill" hidden></button>
+  </div>
+</div>
+
 <audio id="audio" preload="auto"></audio>
-<script src="/app.js"></script>
+<script src="/app.js?v=2"></script>
 </body>
 </html>
