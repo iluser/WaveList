@@ -24,16 +24,16 @@
   --accent-grad: linear-gradient(120deg, var(--cyan), var(--teal) 55%, var(--green));
   --on-accent: #052e2b;
   --sidebar-bg: linear-gradient(180deg, rgba(16, 24, 52, 0.9), rgba(8, 36, 44, 0.85));
-  --player-bg: var(--player-bg);
+  --player-bg: linear-gradient(180deg, rgba(17, 26, 48, 0.96), rgba(10, 15, 30, 0.98));
   --drawer-bg: rgba(13, 21, 38, 0.96);
   --toast-bg: rgba(17, 26, 48, 0.97);
   --cover-bg: linear-gradient(135deg, #1b2a4d, #0a2430);
   --cover-fg: color-mix(in srgb, var(--mint) 70%, transparent);
-  --tint-08: var(--tint-08);
-  --tint-10: var(--tint-10);
-  --tint-14: var(--tint-14);
-  --tint-22: var(--tint-22);
-  --tint-30: var(--tint-30);
+  --tint-08: rgba(148, 180, 230, 0.08);
+  --tint-10: rgba(148, 180, 230, 0.1);
+  --tint-14: rgba(148, 180, 230, 0.14);
+  --tint-22: rgba(148, 180, 230, 0.22);
+  --tint-30: rgba(148, 180, 230, 0.3);
   --scroll-thumb: color-mix(in srgb, var(--mint) 28%, transparent);
   --range-thumb: #fff;
   --radius: 14px;
@@ -1961,4 +1961,558 @@ input.switch:focus-visible {
 .storage-row:last-child {
   border-bottom: none;
   font-weight: 600;
+}
+
+/* ---------- 0.5.0: pencarian cepat sidebar ---------- */
+
+#quick-search {
+  position: relative;
+  margin: 2px 0 10px;
+}
+.quick-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--tint-08);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  transition: border-color 0.15s, background 0.15s;
+}
+.quick-box:focus-within {
+  border-color: color-mix(in srgb, var(--mint) 55%, transparent);
+  background: var(--tint-10);
+  color: var(--text);
+}
+.quick-box input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.quick-box input::placeholder {
+  color: var(--muted);
+}
+.quick-kbd {
+  flex: none;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+#quick-results {
+  position: absolute;
+  left: 0;
+  right: -14px;
+  top: calc(100% + 6px);
+  z-index: 70;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--drawer-bg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(16px);
+  animation: rise-in 0.22s var(--ease-out) both;
+}
+.quick-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 10px;
+  text-align: left;
+  transition: background 0.13s;
+}
+.quick-row:hover {
+  background: var(--tint-10);
+}
+.quick-thumb {
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+  display: block;
+}
+.quick-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 10px;
+  font-size: 13.5px;
+}
+
+/* ---------- 0.5.0: menu konteks klik kanan ---------- */
+
+#ctx-menu {
+  position: fixed;
+  z-index: 120;
+  width: 264px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--drawer-bg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px);
+}
+.ctx-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.ctx-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex: none;
+  display: block;
+}
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 9px;
+  font-size: 14px;
+  text-align: left;
+  color: var(--text);
+  transition: background 0.12s;
+}
+.ctx-item:hover,
+.ctx-item:focus-visible {
+  background: var(--tint-10);
+}
+.ctx-item .ic {
+  color: var(--muted);
+}
+.ctx-item.danger {
+  color: var(--danger);
+}
+.ctx-item.danger .ic {
+  color: var(--danger);
+}
+
+/* ---------- 0.5.0: player bar bisa diklik + scrub pratinjau ---------- */
+
+.player-open {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  flex: 1;
+  padding: 4px 6px;
+  margin: -4px -6px;
+  border-radius: 12px;
+  text-align: left;
+  transition: background 0.15s;
+}
+.player-open:hover {
+  background: var(--tint-08);
+}
+.player-open .player-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.player-title,
+.player-artist {
+  display: block;
+}
+.player-open-hint {
+  flex: none;
+  color: var(--muted);
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 0.16s, transform 0.16s var(--spring);
+}
+.player-open:hover .player-open-hint,
+.player-open:focus-visible .player-open-hint {
+  opacity: 1;
+  transform: none;
+}
+.seek-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+.seek-wrap input[type="range"] {
+  flex: 1;
+  width: 100%;
+}
+.seek-tip {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--drawer-bg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 5;
+}
+
+/* ---------- 0.5.0: hero Mix Harian Beranda ---------- */
+
+.mix-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 30px 32px;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: linear-gradient(120deg, #101834, #0a2430 60%, #06302c);
+  color: #eef3fb;
+  --mint: #5eead4;
+  --green: #9be15d;
+  margin-bottom: 34px;
+}
+.mix-hero-bg {
+  position: absolute;
+  inset: -70px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(64px) saturate(1.6);
+  opacity: 0.6;
+}
+.mix-hero-shade {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(700px 340px at 88% -10%, rgba(45, 212, 191, 0.3), transparent 62%),
+    linear-gradient(100deg, rgba(8, 13, 28, 0.82) 30%, rgba(8, 13, 28, 0.35));
+}
+.mix-hero-body {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.mix-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  color: var(--mint);
+}
+.mix-hero-body h2 {
+  font-size: 30px;
+  margin: 10px 0 6px;
+  letter-spacing: -0.4px;
+}
+.mix-hero-sub {
+  color: #b9c8e2;
+  margin: 0 0 20px;
+  font-size: 14.5px;
+}
+.mix-hero .hero-soft {
+  background: rgba(238, 243, 251, 0.14);
+  color: #eef3fb;
+}
+.mix-hero .hero-soft:hover {
+  background: rgba(238, 243, 251, 0.22);
+}
+.mix-hero .hero-ghost {
+  color: #cfe0f5;
+}
+.mix-hero-art {
+  position: relative;
+  flex: none;
+  width: 168px;
+  height: 168px;
+  padding: 0;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.55);
+  transition: transform 0.3s var(--spring);
+}
+.mix-hero-art:hover {
+  transform: translateY(-4px) scale(1.02);
+}
+.mix-hero-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.mix-hero-art .card-play {
+  width: 52px;
+  height: 52px;
+  right: 12px;
+  bottom: 12px;
+}
+.mix-hero-art:hover .card-play {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---------- 0.5.0: baris playlist Beranda + alat playlist ---------- */
+
+.playlist-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+  gap: 16px;
+}
+.home-playlist-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  text-align: left;
+  min-width: 0;
+  transition: background 0.15s, border-color 0.15s, transform 0.28s var(--spring), box-shadow 0.28s;
+}
+.home-playlist-card:hover {
+  background: var(--panel-hover);
+  border-color: color-mix(in srgb, var(--mint) 40%, transparent);
+  transform: translateY(-4px);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.35);
+}
+.home-playlist-card .playlist-cover {
+  margin-bottom: 10px;
+}
+.home-playlist-card .new-cover {
+  border: 1.5px dashed color-mix(in srgb, var(--mint) 45%, transparent);
+  background: transparent;
+  color: var(--mint);
+}
+.playlist-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 18px;
+  margin-top: 36px;
+  align-items: start;
+}
+.playlist-tools .settings-card {
+  margin: 0;
+}
+
+/* ---------- 0.5.0: pemutar layar penuh ---------- */
+
+.np-content {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 20px 36px 28px;
+}
+.np-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 42px;
+}
+.np-head-label {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.np-main {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(340px, 460px) minmax(0, 1fr);
+  gap: 44px;
+  min-height: 0;
+  padding-top: 10px;
+}
+.np-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  min-height: 0;
+}
+.np-art {
+  width: min(400px, 100%, 46vh);
+  aspect-ratio: 1;
+  border-radius: 22px;
+  overflow: hidden;
+  box-shadow: 0 34px 80px rgba(0, 0, 0, 0.6);
+  flex: none;
+  transform: scale(0.97);
+  transition: transform 0.7s var(--ease-io);
+}
+.np-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+/* Sampul bernapas halus saat lagu jalan; berhenti saat jeda.
+   Hanya transform (GPU), mati di reduced-motion/mode hemat. */
+@keyframes np-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.028); }
+}
+.np-art.playing {
+  animation: np-breathe 5.2s ease-in-out infinite;
+}
+.np-meta {
+  text-align: center;
+  max-width: 100%;
+}
+.np-title {
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.np-artist {
+  color: rgba(220, 235, 255, 0.78);
+  font-size: 15px;
+  margin-top: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.np-progress {
+  width: 100%;
+  max-width: 440px;
+}
+.np-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.np-controls .icon-btn {
+  color: rgba(238, 243, 251, 0.88);
+  width: 48px;
+  height: 48px;
+}
+.np-controls .play-btn.big {
+  width: 72px;
+  height: 72px;
+}
+.np-sub-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.np-sub-controls .icon-btn {
+  color: rgba(238, 243, 251, 0.82);
+}
+.np-volume-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+#np-volume {
+  width: 104px;
+}
+.np-right {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.np-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  margin: 0 auto 8px;
+  border-radius: 999px;
+  background: rgba(238, 243, 251, 0.08);
+  border: 1px solid rgba(160, 195, 240, 0.16);
+}
+.np-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 20px;
+  border-radius: 999px;
+  font-weight: 650;
+  font-size: 14.5px;
+  color: rgba(220, 235, 255, 0.75);
+  transition: background 0.18s, color 0.18s, transform 0.18s var(--spring);
+}
+.np-tab:hover {
+  color: #fff;
+}
+.np-tab.active {
+  background: rgba(238, 243, 251, 0.16);
+  color: #fff;
+}
+.np-right .lyrics-lines {
+  padding: 30vh 10px;
+}
+.np-right .lyric-text {
+  font-size: 26px;
+}
+.np-right .lyric-line.active .lyric-text {
+  font-size: 32px;
+}
+.np-queue {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 6px 4px 20px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  mask-image: linear-gradient(180deg, transparent, #000 3%, #000 97%, transparent);
+}
+.np-queue .queue-row:hover {
+  background: rgba(238, 243, 251, 0.07);
+}
+.np-queue .queue-row.current {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.2), rgba(155, 225, 93, 0.1));
+}
+.np-queue .empty {
+  color: rgba(220, 235, 255, 0.85);
+}
+
+@media (max-width: 980px) {
+  .np-main {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    overflow-y: auto;
+  }
+  .np-art {
+    width: min(300px, 80vw, 38vh);
+  }
+  .np-right {
+    min-height: 320px;
+  }
+  .mix-hero-art {
+    display: none;
+  }
 }

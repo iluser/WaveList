@@ -79,7 +79,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 save_window_geometry(window.app_handle(), true);
                 let close_to_tray = window
                     .app_handle()
@@ -93,7 +93,7 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
-            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) if window.label() == "main" => {
                 save_window_geometry(window.app_handle(), false);
             }
             _ => {}
@@ -120,6 +120,8 @@ pub fn run() {
             commands::open_url,
             commands::set_tray_labels,
             commands::set_close_to_tray,
+            commands::set_mini_player,
+            commands::show_main_window,
             commands::storage_info,
             commands::clear_cache,
             commands::clear_all_data,
@@ -144,7 +146,7 @@ pub fn run() {
 }
 
 /// Munculkan + fokuskan jendela utama (tray, single-instance).
-fn show_main_window(app: &AppHandle) {
+pub fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

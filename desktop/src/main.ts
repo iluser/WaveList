@@ -2,7 +2,7 @@
 // Semua data & jaringan lewat command Tauri (src-tauri); file ini murni UI,
 // antrean/radio, riwayat, dan pemutaran HTMLAudioElement.
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import "./style.css";
 import {
@@ -59,6 +59,8 @@ interface Settings {
   theme: ThemePref;
   closeToTray: boolean;
   autoUpdateCheck: boolean;
+  // Volume terakhir (0..1), diingat antar sesi (0.5.0).
+  volume: number;
 }
 
 interface DailyMixEntry {
@@ -212,7 +214,9 @@ const ICONS: Record<string, string> = {
   heartFill:
     '<path d="M12 20.7C6.4 17 3 13.6 3 9.9 3 7.2 5 5 7.6 5c1.7 0 3.4.9 4.4 2.4C13 5.9 14.7 5 16.4 5 19 5 21 7.2 21 9.9c0 3.7-3.4 7.1-9 10.8z" fill="currentColor" stroke="none"/>',
   queue: '<path d="M4 6h16M4 11h16M4 16h10"/>',
-  lyrics: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+  // Lirik = balon teks berisi baris teks (ala Apple Music), BUKAN
+  // mikrofon — ikon mic dikira karaoke (keluhan Bos 0.5.0).
+  lyrics: '<path d="M21 11.5a8.4 8.4 0 0 1-8.4 8.4c-1.5 0-3-.4-4.2-1.1L3 20l1.3-5.2A8.4 8.4 0 1 1 21 11.5z"/><path d="M8 9.2h8M8 12.8h5.2"/>',
   x: '<path d="m5 5 14 14M19 5 5 19"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/>',
@@ -236,6 +240,10 @@ const ICONS: Record<string, string> = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4A2.6 2.6 0 1 1 12 12.2v1"/><path d="M12 16.8v.2"/>',
   shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6z"/><path d="m9 11.5 2.2 2.2L15.5 9.5"/>',
   keyboard: '<rect x="3" y="7" width="18" height="11" rx="2"/><path d="M7 11h.2M11 11h.2M15 11h.2M7 14.8h10"/>',
+  mini: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="12.5" y="11.5" width="6" height="4.5" rx="1" fill="currentColor" stroke="none"/>',
+  expand: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>',
+  listPlus: '<path d="M4 6h12M4 11h12M4 16h7"/><path d="M17.5 14v6M14.5 17h6"/>',
+  playNext: '<path d="M4 5v14l8-7z" fill="currentColor" stroke="none"/><path d="M15 6h6M15 11h6M15 16h4"/>',
   eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.9A9.8 9.8 0 0 1 12 5.5c5 0 8.5 4.5 9.5 6.5a17.6 17.6 0 0 1-3 3.7M6.6 6.9A16.9 16.9 0 0 0 2.5 12c1 2 4.5 6.5 9.5 6.5 1.4 0 2.7-.3 3.9-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
 };
 
@@ -505,6 +513,9 @@ const api = {
     yesterdayIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
   ) => inv<unknown>("daily_mix_blend", { groups, yesterdayIds, hiddenIds, hiddenArtists, limit }),
   romanizeLines: (lines: string[]) => inv<string[]>("romanize_lines", { lines }),
+  // Mini-player (0.5.0): jendela kedua selalu-di-atas dari backend.
+  setMiniPlayer: (show: boolean) => inv<unknown>("set_mini_player", { show }),
+  showMainWindow: () => inv<unknown>("show_main_window").catch(() => undefined),
 };
 
 // check_update: bentuk persisnya milik backend; baca defensif dari field umum.
@@ -558,6 +569,7 @@ function defaultState(): AppState {
       theme: "dark",
       closeToTray: true,
       autoUpdateCheck: true,
+      volume: 0.9,
     },
     dailyMix: null,
     hiddenSongs: [],
@@ -580,6 +592,10 @@ const lists: Record<string, Song[]> = {};
 // Mix Harian Beranda (0.2.0, cermin Android 0.8.0): stabil sepanjang
 // hari, cache persisten di state.dailyMix.
 let mixLoading = false;
+// Mix jangan dibuat sebelum state tersimpan termuat: render pertama
+// (state kosong) akan memicu cold-start dan menimpa/mengotori Mix
+// asli pengguna + meninggalkan pesan error basi di hero Beranda.
+let stateLoaded = false;
 let mixError: StoredError | null = null;
 let mixAttemptedFor = ""; // kunci tanggal yang sudah dicoba dibuat sesi ini
 
@@ -747,6 +763,10 @@ function normState(raw: unknown): AppState {
       // Bawaan aktif: hanya false eksplisit yang mematikan.
       closeToTray: s.closeToTray !== false,
       autoUpdateCheck: s.autoUpdateCheck !== false,
+      volume:
+        typeof s.volume === "number" && Number.isFinite(s.volume)
+          ? Math.min(1, Math.max(0, s.volume))
+          : 0.9,
     },
     dailyMix,
     hiddenSongs: strList(o.hiddenSongs),
@@ -1110,6 +1130,26 @@ let sleepTick: number | undefined;
 let sleepFading = false;
 let muted = false;
 audio.volume = volume;
+
+// Volume satu pintu (slider bilah, layar penuh, panah keyboard):
+// terapkan ke audio, ingat di pengaturan, sinkronkan semua slider.
+function setVolume(next: number, save = true): void {
+  volume = Math.min(1, Math.max(0, next));
+  if (volume > 0) muted = false;
+  sleepFading = false;
+  audio.volume = volume;
+  audio.muted = muted || volume === 0;
+  if (save) {
+    state.settings.volume = volume;
+    persist();
+  }
+  for (const id of ["#volume", "#np-volume"]) {
+    const slider = $<HTMLInputElement>(id);
+    if (slider && document.activeElement !== slider) slider.value = String(Math.round(volume * 100));
+    slider?.style.setProperty("--fill", `${Math.round(volume * 100)}%`);
+  }
+  updatePlayerBar();
+}
 
 function currentSong(): Song | null {
   return queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
@@ -1875,16 +1915,62 @@ function refreshPlayingRows(): void {
 // Player bar
 // ---------------------------------------------------------------------------
 
+// Scrub bar progres (0.5.0): hover/seret menampilkan pratinjau
+// waktu tujuan; posisi lagu baru dipindah saat seret (input),
+// label waktu mengikuti pratinjau selama scrub.
+let scrubbing = false;
+function setupSeek(seek: HTMLInputElement | null, tip: HTMLElement | null): void {
+  if (!seek) return;
+  const durOf = () =>
+    Number.isFinite(audio.duration) && audio.duration > 0
+      ? audio.duration
+      : (currentSong()?.durationSeconds ?? 0);
+  const showTip = (clientX: number) => {
+    if (!tip) return;
+    const rect = seek.getBoundingClientRect();
+    if (rect.width === 0) return;
+    const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    tip.textContent = fmtDur(frac * durOf());
+    tip.style.left = `${frac * 100}%`;
+    tip.classList.remove("hidden");
+  };
+  seek.addEventListener("pointermove", (e) => showTip(e.clientX));
+  seek.addEventListener("pointerdown", (e) => {
+    scrubbing = true;
+    showTip(e.clientX);
+  });
+  const endScrub = () => {
+    scrubbing = false;
+    tip?.classList.add("hidden");
+    updateProgress();
+  };
+  seek.addEventListener("pointerup", endScrub);
+  seek.addEventListener("pointerleave", () => {
+    if (!scrubbing) tip?.classList.add("hidden");
+  });
+  seek.addEventListener("input", () => {
+    const dur = durOf();
+    if (dur > 0) {
+      audio.currentTime = (Number(seek.value) / 1000) * dur;
+      seek.style.setProperty("--fill", `${Number(seek.value) / 10}%`);
+      updateProgress(true);
+    }
+  });
+}
+
 function renderPlayerBar(): void {
   const bar = $("#player-bar");
   if (!bar) return;
   bar.innerHTML = `
     <div class="player-left">
-      <div id="player-art"></div>
-      <div class="player-meta">
-        <div id="player-title" class="player-title">${t("Belum ada lagu")}</div>
-        <div id="player-artist" class="player-artist muted">${t("Pilih lagu untuk mulai mendengar")}</div>
-      </div>
+      <button class="player-open" data-action="open-player" title="${esc(t("Buka pemutar layar penuh"))}" aria-label="${esc(t("Buka pemutar layar penuh"))}">
+        <span id="player-art"></span>
+        <span class="player-meta">
+          <span id="player-title" class="player-title">${t("Belum ada lagu")}</span>
+          <span id="player-artist" class="player-artist muted">${t("Pilih lagu untuk mulai mendengar")}</span>
+        </span>
+        <span class="player-open-hint">${icon("expand", 15)}</span>
+      </button>
       <button class="icon-btn" id="player-like" data-action="like-current" title="${esc(t("Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-label="${esc(t("Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-pressed="false" disabled>${icon("heart", 20)}</button>
     </div>
     <div class="player-center">
@@ -1898,7 +1984,10 @@ function renderPlayerBar(): void {
       </div>
       <div class="player-progress">
         <span id="time-current" class="time muted">0:00</span>
-        <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="${esc(t("Posisi lagu"))}" />
+        <span class="seek-wrap">
+          <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="${esc(t("Posisi lagu"))}" />
+          <span class="seek-tip hidden" id="seek-tip">0:00</span>
+        </span>
         <span id="time-total" class="time muted">0:00</span>
       </div>
     </div>
@@ -1906,28 +1995,14 @@ function renderPlayerBar(): void {
       <span id="sleep-chip" class="sleep-chip hidden"></span>
       <button class="icon-btn toggle" id="btn-sleep" data-action="sleep-open" title="${esc(t("Timer tidur"))}" aria-label="${esc(t("Timer tidur"))}">${icon("moon", 20)}</button>
       <button class="icon-btn" data-action="open-lyrics" title="${esc(t("Lirik"))}" aria-label="${esc(t("Lirik"))}">${icon("lyrics", 20)}</button>
+      <button class="icon-btn toggle" id="btn-mini" data-action="toggle-mini" title="${esc(t("Pemutar mini selalu di atas"))}" aria-label="${esc(t("Pemutar mini selalu di atas"))}">${icon("mini", 20)}</button>
       <button class="icon-btn toggle" id="btn-queue" data-action="toggle-queue" title="${esc(t("Antrean"))}" aria-label="${esc(t("Antrean"))}">${icon("queue", 20)}</button>
       <button class="icon-btn" id="btn-mute" data-action="mute" title="${esc(t("Suara"))}" aria-label="${esc(t("Suara"))}">${icon("volume", 20)}</button>
-      <input id="volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" aria-label="${esc(t("Volume"))}" />
+      <input id="volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" style="--fill:${Math.round(volume * 100)}%" aria-label="${esc(t("Volume"))}" />
     </div>`;
-  const seek = $<HTMLInputElement>("#seek");
-  seek?.addEventListener("input", () => {
-    const dur = audio.duration;
-    if (Number.isFinite(dur) && dur > 0) {
-      audio.currentTime = (Number(seek.value) / 1000) * dur;
-      updateProgress(true);
-    }
-  });
+  setupSeek($<HTMLInputElement>("#seek"), $("#seek-tip"));
   const vol = $<HTMLInputElement>("#volume");
-  vol?.addEventListener("input", () => {
-    volume = Number(vol.value) / 100;
-    vol.style.setProperty("--fill", `${vol.value}%`);
-    muted = volume === 0;
-    sleepFading = false;
-    audio.volume = volume;
-    audio.muted = muted;
-    updatePlayerBar();
-  });
+  vol?.addEventListener("input", () => setVolume(Number(vol.value) / 100));
   updatePlayerBar();
 }
 
@@ -2002,13 +2077,6 @@ function updatePlayerBar(): void {
   const queueBtn = $("#btn-queue");
   queueBtn?.classList.toggle("on", queueOpen);
   queueBtn?.setAttribute("aria-expanded", String(queueOpen));
-  const lyricsFootPlay = $(".lyrics-foot .play-btn");
-  if (lyricsFootPlay) {
-    lyricsFootPlay.innerHTML = icon(isPlaying ? "pause" : "play", 28);
-    const label = t(isPlaying ? "Jeda" : "Putar");
-    lyricsFootPlay.setAttribute("title", label);
-    lyricsFootPlay.setAttribute("aria-label", label);
-  }
   const muteBtn = $("#btn-mute");
   if (muteBtn) {
     const isMuted = muted || volume === 0;
@@ -2020,6 +2088,8 @@ function updatePlayerBar(): void {
   }
   updateProgress();
   updateSleepUi();
+  updateNowPlaying();
+  emitMiniState();
 }
 
 function updateProgress(fromSeek = false): void {
@@ -2031,12 +2101,27 @@ function updateProgress(fromSeek = false): void {
     ? audio.duration
     : (currentSong()?.durationSeconds ?? 0);
   const pos = audio.currentTime || 0;
-  if (!fromSeek && document.activeElement !== seek) {
+  if (!scrubbing && !fromSeek && document.activeElement !== seek) {
     seek.value = dur > 0 ? String(Math.round((pos / dur) * 1000)) : "0";
   }
-  seek.style.setProperty("--fill", `${dur > 0 ? (pos / dur) * 100 : 0}%`);
+  if (!scrubbing) {
+    seek.style.setProperty("--fill", `${dur > 0 ? (pos / dur) * 100 : 0}%`);
+  }
   cur.textContent = fmtDur(pos);
   tot.textContent = fmtDur(dur);
+  // Cermin di pemutar layar penuh (bila terbuka).
+  const npSeek = $<HTMLInputElement>("#np-seek");
+  if (npSeek) {
+    if (!scrubbing && document.activeElement !== npSeek) {
+      npSeek.value = dur > 0 ? String(Math.round((pos / dur) * 1000)) : "0";
+      npSeek.style.setProperty("--fill", `${dur > 0 ? (pos / dur) * 100 : 0}%`);
+    }
+    const npCur = $("#np-time-current");
+    const npTot = $("#np-time-total");
+    if (npCur) npCur.textContent = fmtDur(pos);
+    if (npTot) npTot.textContent = fmtDur(dur);
+  }
+  emitMiniProgress();
   if ("mediaSession" in navigator && dur > 0) {
     try {
       navigator.mediaSession.setPositionState({
@@ -2275,7 +2360,9 @@ async function coldStartGroup(): Promise<{ songs: Song[]; reasonKey: string; rea
 }
 
 async function generateDailyMix(force: boolean): Promise<void> {
+  if (!stateLoaded) return;
   const today = mixDateKey();
+  if (!force && state.dailyMix?.date === today) mixError = null;
   if (!force && state.dailyMix?.date === today) return;
   if (!force && mixAttemptedFor === today) return;
   mixAttemptedFor = today;
@@ -2332,18 +2419,71 @@ async function generateDailyMix(force: boolean): Promise<void> {
   }
 }
 
+// Beranda berlapis (0.5.0) ala Apple Music/Spotify: hero Mix
+// Harian bergradasi sampul, Lanjut dengarkan, Sering diputar,
+// Karena kamu suka {artis}, kartu playlist, ringkasan unduhan.
+// Semua dari data lokal; keadaan kosong tetap ramah.
 function homeView(): string {
   const recent = [...state.history].sort((a, b) => b.lastPlayedAt - a.lastPlayedAt).slice(0, 12);
   const frequent = [...state.history]
     .filter((e) => e.playCount > 1)
     .sort((a, b) => b.playCount - a.playCount || b.lastPlayedAt - a.lastPlayedAt)
     .slice(0, 12);
+  const mix = state.dailyMix;
+  const mixFresh = mix?.date === mixDateKey();
   lists["home-recent"] = recent.map((e) => e.song);
+  lists["home-continue"] = recent.map((e) => e.song);
   lists["home-frequent"] = frequent.map((e) => e.song);
-  lists["home-reco"] = (state.dailyMix?.entries ?? []).map((e) => e.song);
+  lists["home-reco"] = (mix?.entries ?? []).map((e) => e.song);
+  lists["home-mix"] = lists["home-reco"];
+
+  // "Karena kamu suka X": artis teratas dari riwayat+disukai,
+  // lagunya dari Mix yang alasannya artis itu; bila Mix belum
+  // punya, pakai lagu artis itu dari riwayat/disukai.
+  const artistScore = new Map<string, { name: string; score: number }>();
+  for (const e of state.history) {
+    const name = e.song.artist.split(",")[0].trim();
+    if (!name) continue;
+    const cur = artistScore.get(name.toLowerCase()) ?? { name, score: 0 };
+    cur.score += e.playCount;
+    artistScore.set(name.toLowerCase(), cur);
+  }
+  for (const song of likedPlaylist().songs) {
+    const name = song.artist.split(",")[0].trim();
+    if (!name) continue;
+    const cur = artistScore.get(name.toLowerCase()) ?? { name, score: 0 };
+    cur.score += 3;
+    artistScore.set(name.toLowerCase(), cur);
+  }
+  const topArtist = [...artistScore.values()].sort((a, b) => b.score - a.score)[0];
+  let becauseSongs: Song[] = [];
+  let becauseReasons: string[] = [];
+  if (topArtist && mix) {
+    const entries = mix.entries.filter(
+      (e) => e.reasonArtist.split(",")[0].trim().toLowerCase() === topArtist.name.toLowerCase(),
+    );
+    becauseSongs = entries.map((e) => e.song);
+    becauseReasons = entries.map((e) => mixReasonLabel(e));
+  }
+  if (topArtist && becauseSongs.length < 4) {
+    const own = [
+      ...state.history.map((e) => e.song),
+      ...likedPlaylist().songs,
+    ].filter(
+      (song, i, arr) =>
+        song.artist.split(",")[0].trim().toLowerCase() === topArtist.name.toLowerCase() &&
+        arr.findIndex((x) => x.videoId === song.videoId) === i &&
+        !becauseSongs.some((x) => x.videoId === song.videoId),
+    );
+    becauseSongs = [...becauseSongs, ...own].slice(0, 12);
+    becauseReasons = becauseSongs.map((_, i) => becauseReasons[i] ?? "");
+  }
+  lists["home-because"] = becauseSongs;
 
   const totalDownloadBytes = downloads.reduce((n, d) => n + d.sizeBytes, 0);
-  const userPlaylists = state.playlists.filter((p) => !p.liked);
+  const userPlaylists = state.playlists.filter((pl) => !pl.liked);
+  const isColdStart = state.history.length === 0 && likedPlaylist().songs.length === 0;
+  const heroSong = mix?.entries[0]?.song ?? recent[0]?.song ?? null;
 
   let html = `<div class="page">
     <header class="page-head">
@@ -2351,8 +2491,8 @@ function homeView(): string {
       <p class="muted">${t("Mau dengar apa hari ini?")}</p>
     </header>`;
 
-  const isColdStart = state.history.length === 0 && likedPlaylist().songs.length === 0;
-  if (isColdStart) {
+  // --- Hero: Mix Harian (atau sambutan pengguna baru) ---
+  if (isColdStart && !mix) {
     html += `<section class="hero-card">
       <img src="/logo.svg" alt="" class="hero-logo" />
       <div>
@@ -2361,55 +2501,109 @@ function homeView(): string {
         <button class="btn btn-primary" data-action="nav" data-view="search">${icon("search", 16)} ${t("Cari lagu")}</button>
       </div>
     </section>`;
-  }
-  {
-    if (recent.length > 0) html += `<section>
-      <div class="section-head"><h2>${t("Terakhir diputar")}</h2></div>
-      <div class="card-row">${recent.map((e, i) => songCard(e.song, "home-recent", i, e.song.artist)).join("")}</div>
-    </section>`;
-    if (frequent.length > 0) {
-      html += `<section>
-        <div class="section-head"><h2>${t("Sering diputar")}</h2></div>
-        <div class="card-row">${frequent.map((e, i) => songCard(e.song, "home-frequent", i, `${e.song.artist} · ${e.playCount}×`)).join("")}</div>
-      </section>`;
-    }
-    const mix = state.dailyMix;
-    const mixFresh = mix?.date === mixDateKey();
-    html += `<section>
-      <div class="section-head"><h2>${t("Mix Harian untukmu")}</h2>
-        <span class="muted small">${esc(t(mix ? (mixFresh ? "diperbarui besok" : "Mix terakhir — memperbarui…") : "dari lagu disukai & sering diputar"))}</span>
-        <button class="btn btn-ghost small section-refresh" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="${esc(t("Buat Mix baru sekarang"))}">${icon("refresh", 15)} ${t("Muat ulang")}</button>
+  } else {
+    html += `<section class="mix-hero">
+      ${heroSong?.thumbnailUrl ? `<div class="mix-hero-bg" style="background-image:url('${esc(heroSong.thumbnailUrl)}')"></div>` : ""}
+      <div class="mix-hero-shade"></div>
+      <div class="mix-hero-body">
+        <div class="mix-hero-kicker">${icon("music", 15)} ${t("Mix Harian untukmu")}</div>
+        <h2>${mix && mix.entries.length > 0 ? esc(t("{n} lagu pilihan hari ini", { n: mix.entries.length })) : t("Mix Harian sedang disiapkan…")}</h2>
+        <p class="mix-hero-sub">${esc(
+          mixError && mix
+            ? t("Mix baru belum bisa diambil — menampilkan Mix terakhir.")
+            : mix
+              ? (mixFresh ? t("diperbarui besok") : t("Mix terakhir — memperbarui…"))
+              : t("dari lagu disukai & sering diputar"),
+        )}</p>
+        <div class="head-actions">
+          <button class="btn btn-primary" data-action="mix-play" ${mix && mix.entries.length > 0 ? "" : "disabled"}>${icon("play", 16)} ${t("Putar Mix")}</button>
+          <button class="btn btn-soft hero-soft" data-action="mix-shuffle" ${mix && mix.entries.length > 0 ? "" : "disabled"}>${icon("shuffle", 16)} ${t("Acak")}</button>
+          <button class="btn btn-ghost hero-ghost" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="${esc(t("Buat Mix baru sekarang"))}">${icon("refresh", 15)} ${t("Muat ulang")}</button>
+        </div>
       </div>
-      ${
-        mixLoading && !mix
-          ? `<div class="skeleton-row">${"<div class=\"skeleton-card\"><div class=\"skeleton-art shimmer\"></div><div class=\"skeleton-line shimmer\"></div><div class=\"skeleton-line short shimmer\"></div></div>".repeat(6)}</div>`
-          : mix && mix.entries.length > 0
-            ? `${mixError ? `<p class="muted small">${esc(`${t("Mix baru belum bisa diambil — menampilkan Mix terakhir.")} ${storedErrText(mixError)}`)}</p>` : ""}
-               <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, mixReasonLabel(e), true)).join("")}</div>`
-            : mixError
-              ? `<p class="error-line">${icon("alert", 16)} ${esc(`${t("Mix Harian belum bisa dibuat.")} ${storedErrText(mixError)}`)} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
-              : `<p class="muted">${t("Mix Harian sedang disiapkan…")}</p>`
-      }
-    </section>`
+      ${heroSong ? `<button class="mix-hero-art" data-action="play-song" data-list="home-mix" data-i="0" title="${esc(t("Putar {title}", { title: heroSong.title }))}" aria-label="${esc(t("Putar {title}", { title: heroSong.title }))}">${thumb(heroSong, "mix-hero-thumb")}<span class="card-play">${icon("play", 24)}</span></button>` : ""}
+    </section>`;
   }
 
+  // --- Lanjut dengarkan ---
+  if (recent.length > 0) {
+    html += `<section>
+      <div class="section-head"><h2>${t("Lanjut dengarkan")}</h2></div>
+      <div class="card-row">${recent.map((e, i) => songCard(e.song, "home-continue", i, e.song.artist)).join("")}</div>
+    </section>`;
+  }
+
+  // --- Sering diputar ---
+  if (frequent.length > 0) {
+    html += `<section>
+      <div class="section-head"><h2>${t("Sering diputar")}</h2></div>
+      <div class="card-row">${frequent.map((e, i) => songCard(e.song, "home-frequent", i, `${e.song.artist} · ${e.playCount}×`)).join("")}</div>
+    </section>`;
+  }
+
+  // --- Karena kamu suka X ---
+  if (topArtist && becauseSongs.length > 0) {
+    html += `<section>
+      <div class="section-head"><h2>${esc(t("Karena kamu suka {who}", { who: topArtist.name }))}</h2></div>
+      <div class="card-row">${becauseSongs.map((song, i) => songCard(song, "home-because", i, song.artist, becauseReasons[i] ?? "", true)).join("")}</div>
+    </section>`;
+  }
+
+  // --- Mix Harian (daftar lengkap) ---
+  html += `<section>
+    <div class="section-head"><h2>${t("Mix Harian untukmu")}</h2>
+      <button class="btn btn-ghost small section-refresh" data-action="mix-refresh" ${mixLoading ? "disabled" : ""} title="${esc(t("Buat Mix baru sekarang"))}">${icon("refresh", 15)} ${t("Muat ulang")}</button>
+    </div>
+    ${
+      mixLoading && !mix
+        ? `<div class="skeleton-row">${"<div class=\"skeleton-card\"><div class=\"skeleton-art shimmer\"></div><div class=\"skeleton-line shimmer\"></div><div class=\"skeleton-line short shimmer\"></div></div>".repeat(6)}</div>`
+        : mix && mix.entries.length > 0
+          ? `${mixError ? `<p class="muted small">${esc(`${t("Mix baru belum bisa diambil — menampilkan Mix terakhir.")} ${storedErrText(mixError)}`)}</p>` : ""}
+             <div class="card-row">${mix.entries.map((e, i) => songCard(e.song, "home-reco", i, e.song.artist, mixReasonLabel(e), true)).join("")}</div>`
+          : mixError
+            ? `<p class="error-line">${icon("alert", 16)} ${esc(`${t("Mix Harian belum bisa dibuat.")} ${storedErrText(mixError)}`)} <button class="btn btn-ghost small" data-action="mix-refresh">${t("Coba lagi")}</button></p>`
+            : `<p class="muted">${t("Mix Harian sedang disiapkan…")}</p>`
+    }
+  </section>`;
+
+  // --- Playlist kamu ---
+  html += `<section>
+    <div class="section-head"><h2>${t("Playlist kamu")}</h2>
+      <button class="btn btn-ghost small section-refresh" data-action="nav" data-view="playlists">${t("Lihat semua")}</button>
+    </div>
+    <div class="playlist-row">
+      <button class="home-playlist-card" data-action="open-playlist" data-playlist="${LIKED_ID}">
+        <span class="playlist-cover liked-cover">${icon("heartFill", 36)}</span>
+        <span class="playlist-card-title">${esc(t(LIKED_NAME))}</span>
+        <span class="muted small">${esc(t("{n} lagu", { n: likedPlaylist().songs.length }))}</span>
+      </button>
+      ${userPlaylists.slice(0, 7).map((pl) => `
+      <button class="home-playlist-card" data-action="open-playlist" data-playlist="${esc(pl.id)}">
+        <span class="playlist-cover">${pl.songs[0] ? thumb(pl.songs[0], "playlist-thumb") : icon("playlist", 36)}</span>
+        <span class="playlist-card-title">${esc(playlistDisplayName(pl))}</span>
+        <span class="muted small">${esc(t("{n} lagu", { n: pl.songs.length }))}</span>
+      </button>`).join("")}
+      <button class="home-playlist-card new" data-action="create-playlist">
+        <span class="playlist-cover new-cover">${icon("plus", 32)}</span>
+        <span class="playlist-card-title">${t("Playlist baru")}</span>
+        <span class="muted small">${t("Buat playlistmu sendiri")}</span>
+      </button>
+    </div>
+  </section>`;
+
+  // --- Koleksi & unduhan ---
   html += `<section>
     <div class="section-head"><h2>${t("Koleksimu")}</h2></div>
     <div class="summary-grid">
-      <button class="summary-card" data-action="open-playlist" data-playlist="${LIKED_ID}">
-        <span class="summary-icon liked-icon">${icon("heartFill", 24)}</span>
-        <span class="summary-main"><span class="summary-title">${esc(t(LIKED_NAME))}</span>
-        <span class="muted small">${esc(t("{n} lagu", { n: likedPlaylist().songs.length }))}</span></span>
+      <button class="summary-card" data-action="nav" data-view="downloads">
+        <span class="summary-icon">${icon("download", 24)}</span>
+        <span class="summary-main"><span class="summary-title">${t("Unduhan")}</span>
+        <span class="muted small">${esc(downloadsLoaded ? `${t("{n} lagu", { n: downloads.length })} · ${fmtBytes(totalDownloadBytes)} · ${t("putar tanpa internet")}` : t("putar tanpa internet"))}</span></span>
       </button>
       <button class="summary-card" data-action="nav" data-view="playlists">
         <span class="summary-icon">${icon("playlist", 24)}</span>
         <span class="summary-main"><span class="summary-title">${t("Playlist")}</span>
-        <span class="muted small">${esc(t("{n} playlist · {m} lagu", { n: userPlaylists.length, m: userPlaylists.reduce((n, p) => n + p.songs.length, 0) }))}</span></span>
-      </button>
-      <button class="summary-card" data-action="nav" data-view="downloads">
-        <span class="summary-icon">${icon("download", 24)}</span>
-        <span class="summary-main"><span class="summary-title">${t("Unduhan")}</span>
-        <span class="muted small">${esc(downloadsLoaded ? `${t("{n} lagu", { n: downloads.length })} · ${fmtBytes(totalDownloadBytes)}` : t("putar tanpa internet"))}</span></span>
+        <span class="muted small">${esc(t("{n} playlist · {m} lagu", { n: userPlaylists.length, m: userPlaylists.reduce((n, pl) => n + pl.songs.length, 0) }))}</span></span>
       </button>
       <button class="summary-card" data-action="nav" data-view="stats">
         <span class="summary-icon">${icon("chart", 24)}</span>
@@ -2537,6 +2731,7 @@ function playlistsView(): string {
       <button class="btn btn-primary" data-action="create-playlist">${icon("plus", 16)} ${t("Playlist baru")}</button>
     </header>
     <div class="playlist-grid">${cards}</div>
+    ${playlistToolsHtml()}
   </div>`;
 }
 
@@ -2974,9 +3169,74 @@ function importStatusLabel(row: ImportRow): { text: string; cls: string } {
   }
 }
 
-function settingsView(): string {
+// Impor playlist + cadangan (0.5.0): pindah dari Pengaturan ke
+// tab Playlist — urusan playlist tinggal bersama playlist-nya.
+function playlistToolsHtml(): string {
   const matched = importRows.filter((r) => r.status === "matched").length;
   const doneCount = importRows.filter((r) => r.status !== "pending" && r.status !== "searching").length;
+  return `<div class="playlist-tools">
+    <section class="settings-card">
+      <h2>${t("Impor playlist dari tautan")}</h2>
+      <p class="muted">${t("Tempel tautan playlist Spotify atau YouTube. Tiap lagu dicocokkan satu per satu; yang tidak ketemu akan ditandai dengan jelas.")}</p>
+      <div class="import-link-row">
+        <input id="import-link" class="text-input" type="text" aria-label="${esc(t("Tautan playlist"))}" placeholder="${esc(t("https://open.spotify.com/playlist/… atau https://youtube.com/playlist?list=…"))}" autocomplete="off" spellcheck="false" ${importPhase === "fetching" || importPhase === "matching" ? "disabled" : ""} />
+        ${
+          importPhase === "matching"
+            ? `<button class="btn btn-soft danger" data-action="import-cancel">${t("Batalkan")}</button>`
+            : `<button class="btn btn-primary" data-action="import-start" ${importPhase === "fetching" ? "disabled" : ""}>
+                 ${importPhase === "fetching" ? `<span class="spinner"></span> ${esc(t("Mengambil…"))}` : `${icon("link", 16)} ${t("Impor")}`}
+               </button>`
+        }
+      </div>
+      ${importError ? `<p class="error-line">${icon("alert", 16)} ${esc(storedErrText(importError))}</p>` : ""}
+      ${
+        importRows.length > 0
+          ? `<div class="import-progress">
+               <div class="progress-track"><div class="progress-fill" style="width:${importRows.length ? (doneCount / importRows.length) * 100 : 0}%"></div></div>
+               <span class="muted small">${esc(t("{done}/{total} lagu diproses · {matched} cocok", { done: doneCount, total: importRows.length, matched }))}${importSource ? ` · ${esc(t("sumber {source}", { source: importSource }))}` : ""}${importTruncated ? ` · ${esc(t("playlist mungkin terpotong di sumbernya"))}` : ""}</span>
+             </div>
+             <div class="import-rows">${importRows
+               .map((row) => {
+                 const label = importStatusLabel(row);
+                 return `<div class="import-row">
+                   ${row.track.thumbnailUrl ? `<img class="queue-thumb" src="${esc(row.track.thumbnailUrl)}" alt="" width="48" height="48" loading="lazy" decoding="async" />` : `<div class="queue-thumb thumb-fallback">${icon("music", 16)}</div>`}
+                   <span class="queue-meta">
+                     <span class="queue-title">${esc(row.track.title)}</span>
+                     <span class="queue-sub ${label.cls}">${esc(label.text)}</span>
+                   </span>
+                   <span class="muted small">${fmtDur(row.track.durationSeconds)}</span>
+                 </div>`;
+               })
+               .join("")}</div>
+             ${
+               importPhase === "done"
+                 ? `<label class="field"><span>${t("Nama playlist")}</span>
+                      <input id="import-name" class="text-input" type="text" value="${esc(importName)}" maxlength="80" />
+                    </label>
+                    <div class="head-actions">
+                      <button class="btn btn-primary" data-action="import-save" ${matched === 0 ? "disabled" : ""}>${icon("check", 16)} ${esc(t("Simpan {n} lagu sebagai playlist", { n: matched }))}</button>
+                      <button class="btn btn-ghost" data-action="import-reset">${t("Buang hasil impor")}</button>
+                    </div>`
+                 : ""
+             }`
+          : ""
+      }
+    </section>
+
+    <section class="settings-card">
+      <h2>${t("Cadangan")}</h2>
+      <p class="muted">${esc(t("Satu file cadangan berisi playlist (termasuk {name}), riwayat putar, dan pengaturan — formatnya sama dengan WaveList Android, bisa saling impor. Unduhan tidak ikut; file audio bisa diunduh lagi dari playlist-nya.", { name: t(LIKED_NAME) }))}</p>
+      <div class="head-actions">
+        <button class="btn btn-soft" data-action="export-backup">${icon("upload", 16)} ${t("Ekspor cadangan")}</button>
+        <button class="btn btn-soft" data-action="import-backup">${icon("download", 16)} ${t("Impor cadangan")}</button>
+      </div>
+      <p class="muted small">${t("Impor menggabung, bukan menimpa: playlist se-nama digabung tanpa duplikat, riwayat diambil hitungan terbesarnya.")}</p>
+    </section>
+
+  </div>`;
+}
+
+function settingsView(): string {
   return `<div class="page narrow">
     <header class="page-head"><h1>${t("Pengaturan")}</h1></header>
 
@@ -3139,70 +3399,12 @@ function settingsView(): string {
       }
     </section>
 
-    <section class="settings-card">
-      <h2>${t("Cadangan")}</h2>
-      <p class="muted">${esc(t("Satu file cadangan berisi playlist (termasuk {name}), riwayat putar, dan pengaturan — formatnya sama dengan WaveList Android, bisa saling impor. Unduhan tidak ikut; file audio bisa diunduh lagi dari playlist-nya.", { name: t(LIKED_NAME) }))}</p>
-      <div class="head-actions">
-        <button class="btn btn-soft" data-action="export-backup">${icon("upload", 16)} ${t("Ekspor cadangan")}</button>
-        <button class="btn btn-soft" data-action="import-backup">${icon("download", 16)} ${t("Impor cadangan")}</button>
-      </div>
-      <p class="muted small">${t("Impor menggabung, bukan menimpa: playlist se-nama digabung tanpa duplikat, riwayat diambil hitungan terbesarnya.")}</p>
-    </section>
-
-    <section class="settings-card">
-      <h2>${t("Impor playlist dari tautan")}</h2>
-      <p class="muted">${t("Tempel tautan playlist Spotify atau YouTube. Tiap lagu dicocokkan satu per satu; yang tidak ketemu akan ditandai dengan jelas.")}</p>
-      <div class="import-link-row">
-        <input id="import-link" class="text-input" type="text" aria-label="${esc(t("Tautan playlist"))}" placeholder="${esc(t("https://open.spotify.com/playlist/… atau https://youtube.com/playlist?list=…"))}" autocomplete="off" spellcheck="false" ${importPhase === "fetching" || importPhase === "matching" ? "disabled" : ""} />
-        ${
-          importPhase === "matching"
-            ? `<button class="btn btn-soft danger" data-action="import-cancel">${t("Batalkan")}</button>`
-            : `<button class="btn btn-primary" data-action="import-start" ${importPhase === "fetching" ? "disabled" : ""}>
-                 ${importPhase === "fetching" ? `<span class="spinner"></span> ${esc(t("Mengambil…"))}` : `${icon("link", 16)} ${t("Impor")}`}
-               </button>`
-        }
-      </div>
-      ${importError ? `<p class="error-line">${icon("alert", 16)} ${esc(storedErrText(importError))}</p>` : ""}
-      ${
-        importRows.length > 0
-          ? `<div class="import-progress">
-               <div class="progress-track"><div class="progress-fill" style="width:${importRows.length ? (doneCount / importRows.length) * 100 : 0}%"></div></div>
-               <span class="muted small">${esc(t("{done}/{total} lagu diproses · {matched} cocok", { done: doneCount, total: importRows.length, matched }))}${importSource ? ` · ${esc(t("sumber {source}", { source: importSource }))}` : ""}${importTruncated ? ` · ${esc(t("playlist mungkin terpotong di sumbernya"))}` : ""}</span>
-             </div>
-             <div class="import-rows">${importRows
-               .map((row) => {
-                 const label = importStatusLabel(row);
-                 return `<div class="import-row">
-                   ${row.track.thumbnailUrl ? `<img class="queue-thumb" src="${esc(row.track.thumbnailUrl)}" alt="" width="48" height="48" loading="lazy" decoding="async" />` : `<div class="queue-thumb thumb-fallback">${icon("music", 16)}</div>`}
-                   <span class="queue-meta">
-                     <span class="queue-title">${esc(row.track.title)}</span>
-                     <span class="queue-sub ${label.cls}">${esc(label.text)}</span>
-                   </span>
-                   <span class="muted small">${fmtDur(row.track.durationSeconds)}</span>
-                 </div>`;
-               })
-               .join("")}</div>
-             ${
-               importPhase === "done"
-                 ? `<label class="field"><span>${t("Nama playlist")}</span>
-                      <input id="import-name" class="text-input" type="text" value="${esc(importName)}" maxlength="80" />
-                    </label>
-                    <div class="head-actions">
-                      <button class="btn btn-primary" data-action="import-save" ${matched === 0 ? "disabled" : ""}>${icon("check", 16)} ${esc(t("Simpan {n} lagu sebagai playlist", { n: matched }))}</button>
-                      <button class="btn btn-ghost" data-action="import-reset">${t("Buang hasil impor")}</button>
-                    </div>`
-                 : ""
-             }`
-          : ""
-      }
-    </section>
-
     <section class="settings-card about">
       <img src="/logo.svg" alt="${esc(t("Logo WaveList"))}" class="about-logo" />
       <div>
         <h2>${t("Tentang WaveList")}</h2>
         <p class="muted">${t("Pemutar musik ringan untuk Windows dan Linux, pasangan WaveList Android. Cari, putar, unduh untuk didengar tanpa internet, dan ikuti lirik tersinkron — gratis, tanpa iklan, tanpa akun.")}</p>
-        <p class="muted small">${esc(t("Dibuat oleh IlwanLabs · Versi {version}", { version: appVersion || "0.4.0" }))}</p>
+        <p class="muted small">${esc(t("Dibuat oleh IlwanLabs · Versi {version}", { version: appVersion || "0.5.0" }))}</p>
         <p class="muted small">${t("© IlwanLabs. Gratis untuk penggunaan pribadi.")}</p>
         <div class="head-actions">
           <button class="btn btn-soft" data-action="about-open-repo">${icon("globe", 16)} ${t("Buka halaman proyek")}</button>
@@ -3241,9 +3443,9 @@ function helpView(): string {
     ["Bagaimana cara mendengar tanpa internet?",
      "Tekan ikon unduh pada lagu, tunggu sampai selesai, lalu buka menu Unduhan. Lagu di sana bisa diputar offline, termasuk liriknya bila tersedia."],
     ["Bisakah playlist Spotify atau YouTube saya dipindahkan?",
-     "Bisa. Buka Pengaturan → Impor playlist dari tautan, tempel tautannya, lalu simpan hasil yang cocok sebagai playlist baru. Lagu yang tidak ketemu ditandai dengan jelas."],
+     "Bisa. Buka Playlist → Impor playlist dari tautan, tempel tautannya, lalu simpan hasil yang cocok sebagai playlist baru. Lagu yang tidak ketemu ditandai dengan jelas."],
     ["Kalau ganti komputer, playlist saya hilang?",
-     "Tidak harus. Di Pengaturan → Cadangan, ekspor file cadangan lalu impor di komputer baru — formatnya sama dengan WaveList Android. File audio unduhan tidak ikut, tetapi bisa diunduh lagi dari playlist-nya."],
+     "Tidak harus. Di Playlist → Cadangan, ekspor file cadangan lalu impor di komputer baru — formatnya sama dengan WaveList Android. File audio unduhan tidak ikut, tetapi bisa diunduh lagi dari playlist-nya."],
     ["Bagaimana cara memperbarui WaveList?",
      "WaveList memeriksa pembaruan secara otomatis paling sering 1x/6 jam dan memberi tahu bila ada versi baru; pemeriksaan otomatis bisa dimatikan di Pengaturan → Pembaruan. Kamu juga bisa memeriksanya sendiri di sana, lalu mengunduh installer resminya."],
     ["Bisakah mengontrol musik dari tray atau keyboard?",
@@ -3278,7 +3480,13 @@ function helpView(): string {
       <ul class="shortcut-list muted">
         <li>${t("Spasi — Putar/Jeda (saat fokus tidak berada di tombol atau kolom isian)")}</li>
         <li>${t("Panah kiri/kanan — mundur/maju 10 detik")}</li>
-        <li>${t("Esc — tutup dialog, lirik, atau antrean")}</li>
+        <li>${t("Panah atas/bawah — volume naik/turun")}</li>
+        <li>${t("Ctrl+F — cari cepat di bilah samping")}</li>
+        <li>${t("L — buka/tutup pemutar layar penuh")}</li>
+        <li>${t("M — bisukan/bunyikan suara")}</li>
+        <li>${t("N — lagu berikutnya · P — lagu sebelumnya")}</li>
+        <li>${t("Klik kanan lagu — menu putar berikutnya, antrean, playlist, unduh, dan lainnya")}</li>
+        <li>${t("Esc — tutup dialog, pemutar, atau antrean")}</li>
       </ul>
     </section>
   </div>`;
@@ -3330,7 +3538,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     if (importCancelled) break;
     const row = importRows[i];
     row.status = "searching";
-    if (view === "settings") renderContent();
+    if (view === "playlists") renderContent();
     const directId = row.track.videoId;
     if (directId) {
       // YouTube: lagunya memang itu, tanpa pencarian ulang.
@@ -3384,7 +3592,7 @@ async function startPlaylistImport(link: string): Promise<void> {
     }
   }
   importPhase = "done";
-  if (view === "settings") renderContent();
+  if (view === "playlists") renderContent();
   const matched = importRows.filter((r) => r.status === "matched").length;
   toast(
     t("Impor selesai: {matched} dari {total} lagu cocok.", { matched, total: importRows.length }),
@@ -3813,6 +4021,9 @@ async function performClearAllData(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 let lyricsOpen = false;
+// Pemutar layar penuh (0.5.0): overlay yang sama kini dua tab —
+// lirik imersif dan antrean — di samping sampul besar + kontrol.
+let npTab: "lyrics" | "queue" = "lyrics";
 let lyricsFor: string | null = null;
 let lyricsData: LyricsResult | null = null;
 let lyricsLoading = false;
@@ -3873,17 +4084,18 @@ function lyricsOffsetStepLabel(sign: 1 | -1): string {
   return `${sign > 0 ? "+" : "-"}${num}${unit}`;
 }
 
-async function openLyrics(): Promise<void> {
+async function openLyrics(tab: "lyrics" | "queue" = "lyrics"): Promise<void> {
   const song = currentSong();
   if (!song) {
     toast(t("Putar lagu dulu untuk melihat liriknya."), "info");
     return;
   }
+  npTab = tab;
   const fromRect = $("#player-art .player-thumb")?.getBoundingClientRect() ?? null;
   const wasOpen = lyricsOpen;
   lyricsOpen = true;
   renderLyricsOverlay();
-  if (!wasOpen) flipArtwork(fromRect, song.thumbnailUrl, $(".lyrics-thumb"));
+  if (!wasOpen) flipArtwork(fromRect, song.thumbnailUrl, $(".np-art-img"));
   if (lyricsFor !== song.videoId) {
     lyricsFor = song.videoId;
     lyricsOffsetMs = loadLyricsOffset(song.videoId);
@@ -3925,7 +4137,7 @@ function closeLyrics(): void {
   lyricsOpen = false;
   const overlay = $("#lyrics-overlay");
   const song = currentSong();
-  const fromRect = $(".lyrics-thumb")?.getBoundingClientRect() ?? null;
+  const fromRect = $(".np-art-img")?.getBoundingClientRect() ?? null;
   if (overlay && motionOk()) {
     overlay.classList.add("lyrics-closing");
     window.setTimeout(() => {
@@ -3947,6 +4159,32 @@ function updateLyricsHeader(): void {
   else if (lyricsOpen && !song) closeLyrics();
 }
 
+function npQueueHtml(): string {
+  if (queue.length === 0) {
+    return emptyState("queue", t("Antrean kosong"), t("Putar lagu dari Beranda, Cari, atau Playlist — lagu terkait akan terus mengisi antrean secara otomatis."));
+  }
+  return `<div class="np-queue-list">${queue
+    .map((song, i) => {
+      const isCurrent = i === queueIndex;
+      return `<div class="queue-row ${isCurrent ? "current" : ""}" data-row-for="${esc(song.videoId)}">
+        <button class="queue-main" data-action="queue-jump" data-i="${i}">
+          ${thumb(song, "queue-thumb")}
+          <span class="queue-meta">
+            <span class="queue-title">${esc(song.title)}</span>
+            <span class="queue-sub muted">${esc(song.artist)}${isCurrent ? ` · ${esc(t(isPlaying ? "sedang diputar" : "dijeda"))}` : ""}</span>
+          </span>
+          <span class="muted small">${fmtDur(song.durationSeconds)}</span>
+        </button>
+        ${isCurrent ? "" : `<button class="icon-btn small" data-action="queue-remove" data-i="${i}" title="${esc(t("Hapus dari antrean"))}" aria-label="${esc(t("Hapus dari antrean"))}">${icon("x", 15)}</button>`}
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+// Pemutar layar penuh (0.5.0) ala Apple Music/Spotify: sampul besar
+// bernapas halus saat bunyi, judul/artis, scrub berpratinjau,
+// kontrol lengkap (acak/sebelumnya/putar/berikutnya/ulangi, hati,
+// timer tidur, volume, mini), dan panel kanan tab Lirik | Antrean.
 function renderLyricsOverlay(): void {
   const overlay = $("#lyrics-overlay");
   const song = currentSong();
@@ -3957,7 +4195,7 @@ function renderLyricsOverlay(): void {
   }
   overlay.classList.remove("hidden");
   const lines = lyricsData?.lines ?? [];
-  const body = lyricsLoading
+  const lyricsBody = lyricsLoading
     ? `<div class="lyrics-status"><span class="spinner big"></span><p>${t("Mengambil lirik…")}</p></div>`
     : lyricsError
       ? `<div class="lyrics-status">${icon("alert", 36)}<p>${esc(`${t("Lirik belum bisa diambil.")} ${storedErrText(lyricsError)}`)}</p>
@@ -3977,46 +4215,150 @@ function renderLyricsOverlay(): void {
                })
                .join("")}
            </div>`;
+  const liked = isLiked(song.videoId);
   overlay.innerHTML = `
     <div class="lyrics-bg" ${song.thumbnailUrl ? `style="background-image:url('${esc(song.thumbnailUrl)}')"` : ""}></div>
     <div class="lyrics-gradient"></div>
-    <div class="lyrics-content">
-      <header class="lyrics-head">
-        <div class="lyrics-song">
-          ${thumb(song, "lyrics-thumb")}
-          <div>
-            <div class="lyrics-title">${esc(song.title)}</div>
-            <div class="lyrics-artist">${esc(song.artist)}${lyricsData?.source ? ` · ${esc(t("lirik {source}", { source: lyricsData.source }))}${lyricsData.synced ? ` ${esc(t("tersinkron"))}` : ""}` : ""}</div>
-          </div>
-        </div>
+    <div class="np-content">
+      <header class="np-head">
+        <span class="np-head-label muted">${esc(queueLabel ? (queueLabelIsKey ? t(queueLabel) : queueLabel) : t("Sedang diputar"))}</span>
         <div class="lyrics-head-actions">
-          ${lyricsData?.synced && lines.length > 0 ? `<span class="lyrics-offset" role="group" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">
+          ${npTab === "lyrics" && lyricsData?.synced && lines.length > 0 ? `<span class="lyrics-offset" role="group" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">
             <button class="btn btn-soft small" data-action="lyrics-offset-dec" title="${esc(t("Geser lirik mundur 0,5 detik"))}" aria-label="${esc(t("Geser lirik mundur 0,5 detik"))}" ${lyricsOffsetMs <= -LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(-1)}</button>
             <button class="lyrics-offset-label" id="lyrics-offset-label" data-action="lyrics-offset-reset" title="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">${esc(fmtLyricsOffset(lyricsOffsetMs))}</button>
             <button class="btn btn-soft small" data-action="lyrics-offset-inc" title="${esc(t("Geser lirik maju 0,5 detik"))}" aria-label="${esc(t("Geser lirik maju 0,5 detik"))}" ${lyricsOffsetMs >= LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(1)}</button>
           </span>` : ""}
-          <button class="btn btn-soft small" data-action="lyrics-retry" ${lyricsLoading ? "disabled" : ""}>${icon("refresh", 15)} ${esc(t("Cari lirik lagi"))}</button>
+          ${npTab === "lyrics" ? `<button class="btn btn-soft small" data-action="lyrics-retry" ${lyricsLoading ? "disabled" : ""}>${icon("refresh", 15)} ${esc(t("Cari lirik lagi"))}</button>
           <button class="btn btn-soft small ${showTranslation ? "on" : ""}" data-action="lyrics-translate" aria-pressed="${showTranslation}" ${lines.length === 0 || translating ? "disabled" : ""}>
             ${translating ? '<span class="spinner"></span>' : icon("globe", 15)} ${esc(t("Terjemahan"))}
           </button>
           <button class="btn btn-soft small ${showRomanization ? "on" : ""}" data-action="lyrics-romanize" aria-pressed="${showRomanization}" ${lines.length === 0 || romanizing ? "disabled" : ""} title="${esc(t("Tampilkan cara baca huruf Latin untuk lirik Korea/Jepang/Rusia/Arab"))}">
             ${romanizing ? '<span class="spinner"></span>' : icon("lyrics", 15)} ${esc(t("Cara baca huruf Latin"))}
-          </button>
-          <button class="icon-btn" data-action="close-lyrics" title="${esc(t("Tutup lirik (Esc)"))}" aria-label="${esc(t("Tutup lirik (Esc)"))}">${icon("chevronDown", 24)}</button>
+          </button>` : ""}
+          <button class="icon-btn" data-action="close-lyrics" title="${esc(t("Tutup pemutar (Esc)"))}" aria-label="${esc(t("Tutup pemutar (Esc)"))}">${icon("chevronDown", 24)}</button>
         </div>
       </header>
-      ${body}
-      <footer class="lyrics-foot">
-        <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}" aria-label="${esc(t("Sebelumnya"))}">${icon("prev", 24)}</button>
-        <button class="play-btn big" data-action="toggle-play" title="${esc(t("Putar/Jeda"))}" aria-label="${esc(t("Putar/Jeda"))}">${icon(isPlaying ? "pause" : "play", 28)}</button>
-        <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}" aria-label="${esc(t("Berikutnya"))}">${icon("next", 24)}</button>
-      </footer>
+      <div class="np-main">
+        <section class="np-left">
+          <div class="np-art ${isPlaying ? "playing" : ""}" id="np-art">
+            ${song.thumbnailUrl
+              ? `<img class="np-art-img" src="${esc(song.thumbnailUrl)}" alt="" data-thumb-fallback="1" />`
+              : `<div class="np-art-img thumb-fallback">${icon("music", 72)}</div>`}
+          </div>
+          <div class="np-meta">
+            <div class="np-title" title="${esc(song.title)}">${esc(song.title)}</div>
+            <div class="np-artist">${esc(song.artist)}${song.album ? ` · ${esc(song.album)}` : ""}${lyricsData?.source && npTab === "lyrics" ? ` · ${esc(t("lirik {source}", { source: lyricsData.source }))}${lyricsData.synced ? ` ${esc(t("tersinkron"))}` : ""}` : ""}</div>
+          </div>
+          <div class="player-progress np-progress">
+            <span id="np-time-current" class="time muted">0:00</span>
+            <span class="seek-wrap">
+              <input id="np-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="${esc(t("Posisi lagu"))}" />
+              <span class="seek-tip hidden" id="np-seek-tip">0:00</span>
+            </span>
+            <span id="np-time-total" class="time muted">0:00</span>
+          </div>
+          <div class="np-controls">
+            <button class="icon-btn toggle ${shuffle ? "on" : ""}" id="np-shuffle" data-action="shuffle" title="${esc(t("Acak"))}" aria-label="${esc(t("Acak"))}" aria-pressed="${shuffle}">${icon("shuffle", 20)}</button>
+            <button class="icon-btn" data-action="prev" title="${esc(t("Sebelumnya"))}" aria-label="${esc(t("Sebelumnya"))}">${icon("prev", 26)}</button>
+            <button class="play-btn big" id="np-play" data-action="toggle-play" title="${esc(t(isPlaying ? "Jeda" : "Putar"))}" aria-label="${esc(t(isPlaying ? "Jeda" : "Putar"))}">${icon(isPlaying ? "pause" : "play", 30)}</button>
+            <button class="icon-btn" data-action="next" title="${esc(t("Berikutnya"))}" aria-label="${esc(t("Berikutnya"))}">${icon("next", 26)}</button>
+            <button class="icon-btn toggle ${repeat !== "off" ? "on" : ""}" id="np-repeat" data-action="repeat" title="${esc(t(repeat === "off" ? "Ulangi: mati" : repeat === "all" ? "Ulangi: semua" : "Ulangi: satu lagu"))}" aria-label="${esc(t(repeat === "off" ? "Ulangi: mati" : repeat === "all" ? "Ulangi: semua" : "Ulangi: satu lagu"))}">${icon("repeat", 20)}<span class="repeat-one ${repeat === "one" ? "" : "hidden"}">1</span></button>
+          </div>
+          <div class="np-sub-controls">
+            <button class="icon-btn ${liked ? "liked" : ""}" id="np-like" data-action="like-current" data-like-for="${esc(song.videoId)}" title="${esc(t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-label="${esc(t(liked ? "Hapus dari {name}" : "Tambah ke {name}", { name: t(LIKED_NAME) }))}" aria-pressed="${liked}">${icon(liked ? "heartFill" : "heart", 20)}</button>
+            <button class="icon-btn toggle" id="np-sleep" data-action="sleep-open" title="${esc(t("Timer tidur"))}" aria-label="${esc(t("Timer tidur"))}">${icon("moon", 20)}</button>
+            <span id="np-sleep-chip" class="sleep-chip hidden"></span>
+            <span class="np-volume-wrap">
+              <button class="icon-btn" id="np-mute" data-action="mute" title="${esc(t("Suara"))}" aria-label="${esc(t("Suara"))}">${icon(muted || volume === 0 ? "mute" : "volume", 20)}</button>
+              <input id="np-volume" type="range" min="0" max="100" value="${Math.round(volume * 100)}" style="--fill:${Math.round(volume * 100)}%" aria-label="${esc(t("Volume"))}" />
+            </span>
+            <button class="icon-btn toggle ${miniOpen ? "on" : ""}" id="np-mini" data-action="toggle-mini" title="${esc(t("Pemutar mini selalu di atas"))}" aria-label="${esc(t("Pemutar mini selalu di atas"))}">${icon("mini", 20)}</button>
+          </div>
+        </section>
+        <section class="np-right">
+          <div class="np-tabs" role="tablist">
+            <button class="np-tab ${npTab === "lyrics" ? "active" : ""}" data-action="np-tab" data-tab="lyrics" role="tab" aria-selected="${npTab === "lyrics"}">${icon("lyrics", 16)} ${t("Lirik")}</button>
+            <button class="np-tab ${npTab === "queue" ? "active" : ""}" data-action="np-tab" data-tab="queue" role="tab" aria-selected="${npTab === "queue"}">${icon("queue", 16)} ${t("Antrean")} <span class="muted small">${queue.length}</span></button>
+          </div>
+          ${npTab === "lyrics" ? lyricsBody : `<div class="np-queue" id="np-queue">${npQueueHtml()}</div>`}
+        </section>
+      </div>
     </div>`;
+  setupSeek($<HTMLInputElement>("#np-seek"), $("#np-seek-tip"));
+  const npVol = $<HTMLInputElement>("#np-volume");
+  npVol?.addEventListener("input", () => setVolume(Number(npVol.value) / 100));
   const linesBox = $("#lyrics-lines");
   linesBox?.addEventListener("wheel", () => {
     lyricsUserScrollUntil = Date.now() + 4000;
   }, { passive: true });
+  updateProgress();
+  updateNowPlaying();
   updateLyricsActive(true);
+}
+
+// Sinkron ringan kontrol layar penuh tanpa render ulang (dipanggil
+// updatePlayerBar): ikon putar, acak/ulangi, hati, bisu, napas
+// sampul, chip timer tidur, antrean tab bila berubah.
+let npQueueSignature = "";
+function updateNowPlaying(): void {
+  if (!lyricsOpen) return;
+  const song = currentSong();
+  if (!song) return;
+  const art = $("#np-art");
+  art?.classList.toggle("playing", isPlaying);
+  const playBtn = $("#np-play");
+  if (playBtn) {
+    const name = isLoadingTrack ? "loading" : isPlaying ? "pause" : "play";
+    if (playBtn.dataset.icon !== name) {
+      playBtn.dataset.icon = name;
+      playBtn.innerHTML = isLoadingTrack ? '<span class="spinner"></span>' : icon(isPlaying ? "pause" : "play", 30);
+    }
+    const label = t(isPlaying ? "Jeda" : "Putar");
+    playBtn.title = label;
+    playBtn.setAttribute("aria-label", label);
+  }
+  const shuffleBtn = $("#np-shuffle");
+  shuffleBtn?.classList.toggle("on", shuffle);
+  shuffleBtn?.setAttribute("aria-pressed", String(shuffle));
+  const repeatBtn = $("#np-repeat");
+  if (repeatBtn) {
+    repeatBtn.classList.toggle("on", repeat !== "off");
+    repeatBtn.querySelector(".repeat-one")?.classList.toggle("hidden", repeat !== "one");
+    const label = t(repeat === "off" ? "Ulangi: mati" : repeat === "all" ? "Ulangi: semua" : "Ulangi: satu lagu");
+    repeatBtn.title = label;
+    repeatBtn.setAttribute("aria-label", label);
+  }
+  const likeBtn = $("#np-like");
+  if (likeBtn) {
+    const liked = isLiked(song.videoId);
+    likeBtn.classList.toggle("liked", liked);
+    likeBtn.setAttribute("aria-pressed", String(liked));
+    likeBtn.innerHTML = icon(liked ? "heartFill" : "heart", 20);
+  }
+  const muteBtn = $("#np-mute");
+  if (muteBtn) {
+    const isMuted = muted || volume === 0;
+    muteBtn.innerHTML = icon(isMuted ? "mute" : "volume", 20);
+    const label = t(isMuted ? "Bunyikan suara" : "Bisukan suara");
+    muteBtn.title = label;
+    muteBtn.setAttribute("aria-label", label);
+  }
+  const chip = $("#np-sleep-chip");
+  if (chip) {
+    const remaining = sleepRemainingMs();
+    const active = remaining !== null || sleepAtSongEnd;
+    chip.classList.toggle("hidden", !active);
+    if (active) chip.textContent = sleepAtSongEnd ? t("akhir lagu") : fmtCountdown(remaining ?? 0);
+  }
+  $("#np-sleep")?.classList.toggle("on", sleepEndsAt !== null || sleepAtSongEnd);
+  if (npTab === "queue") {
+    const signature = `${queueIndex}:${isPlaying}:${queue.map((q) => q.videoId).join(",")}`;
+    const box = $("#np-queue");
+    if (box && signature !== npQueueSignature) {
+      npQueueSignature = signature;
+      box.innerHTML = npQueueHtml();
+    }
+  }
 }
 
 function updateLyricsActive(forceScroll = false): void {
@@ -4035,9 +4377,6 @@ function updateLyricsActive(forceScroll = false): void {
   if (idx >= 0 && (forceScroll || Date.now() > lyricsUserScrollUntil)) {
     els[idx]?.scrollIntoView({ block: "center", behavior: forceScroll ? "auto" : "smooth" });
   }
-  // Tombol play di kaki overlay ikut status.
-  const footPlay = $(".lyrics-foot .play-btn");
-  if (footPlay) footPlay.innerHTML = icon(isPlaying ? "pause" : "play", 28);
 }
 
 async function toggleRomanization(): Promise<void> {
@@ -4198,6 +4537,80 @@ function onDownloadProgress(p: DownloadProgress): void {
 }
 
 // ---------------------------------------------------------------------------
+// Mini-player (0.5.0): jendela kedua selalu-di-atas. Jendela utama
+// pemilik audio/antrean; mini hanya cermin + tombol lewat event
+// Tauri ("mini-state" ke mini, "mini-action" dari mini).
+// ---------------------------------------------------------------------------
+
+let miniOpen = false;
+let miniStateSignature = "";
+let miniProgressSecond = -1;
+
+function miniPayload(): Record<string, unknown> {
+  const song = currentSong();
+  return {
+    title: song?.title ?? t("Belum ada lagu"),
+    artist: song?.artist ?? t("Pilih lagu untuk mulai mendengar"),
+    thumbnailUrl: song?.thumbnailUrl ?? null,
+    isPlaying,
+    isLoading: isLoadingTrack,
+    position: audio.currentTime || 0,
+    duration: Number.isFinite(audio.duration) && audio.duration > 0
+      ? audio.duration
+      : (song?.durationSeconds ?? 0),
+    theme: document.documentElement.dataset.theme === "light" ? "light" : "dark",
+    labels: {
+      play: t("Putar"),
+      pause: t("Jeda"),
+      previous: t("Sebelumnya"),
+      next: t("Berikutnya"),
+      expand: t("Buka jendela utama"),
+      close: t("Tutup pemutar mini"),
+    },
+  };
+}
+
+function emitMiniState(force = false): void {
+  if (!isTauri || !miniOpen) return;
+  const payload = miniPayload();
+  const signature = JSON.stringify({ ...payload, position: 0 });
+  if (!force && signature === miniStateSignature) return;
+  miniStateSignature = signature;
+  void emit("mini-state", payload).catch(() => undefined);
+}
+
+// Progres mini cukup 1x/detik (ringan, tidak membanjiri IPC).
+function emitMiniProgress(): void {
+  if (!isTauri || !miniOpen) return;
+  const second = Math.floor(audio.currentTime || 0);
+  if (second === miniProgressSecond) return;
+  miniProgressSecond = second;
+  void emit("mini-state", miniPayload()).catch(() => undefined);
+}
+
+async function toggleMiniPlayer(): Promise<void> {
+  if (!isTauri) {
+    toast(t("Pemutar mini hanya jalan di aplikasi WaveList di komputer."), "info");
+    return;
+  }
+  miniOpen = !miniOpen;
+  try {
+    await api.setMiniPlayer(miniOpen);
+  } catch {
+    miniOpen = !miniOpen;
+    toast(t("Pemutar mini belum bisa dibuka. Coba lagi sebentar lagi."), "error");
+    return;
+  }
+  $("#btn-mini")?.classList.toggle("on", miniOpen);
+  $("#np-mini")?.classList.toggle("on", miniOpen);
+  if (miniOpen) {
+    miniStateSignature = "";
+    emitMiniState(true);
+    toast(t("Pemutar mini terbuka dan selalu di atas jendela lain."), "success");
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Render utama
 // ---------------------------------------------------------------------------
 
@@ -4219,9 +4632,17 @@ function renderContent(): void {
       input?.addEventListener("input", () => onSearchInput(input.value));
       break;
     }
-    case "playlists":
+    case "playlists": {
+      // Jaga isi input link impor saat render ulang karena progres.
+      const prevLink = $<HTMLInputElement>("#import-link")?.value ?? "";
       content.innerHTML = playlistsView();
+      const linkInput = $<HTMLInputElement>("#import-link");
+      if (linkInput && prevLink) linkInput.value = prevLink;
+      linkInput?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") void startPlaylistImport(linkInput.value);
+      });
       break;
+    }
     case "downloads":
       content.innerHTML = downloadsView();
       break;
@@ -4232,11 +4653,7 @@ function renderContent(): void {
       content.innerHTML = helpView();
       break;
     case "settings": {
-      // Jaga isi input link impor saat render ulang karena progres.
-      const prevLink = $<HTMLInputElement>("#import-link")?.value ?? "";
       content.innerHTML = settingsView();
-      const linkInput = $<HTMLInputElement>("#import-link");
-      if (linkInput && prevLink) linkInput.value = prevLink;
       $<HTMLSelectElement>("#setting-ui-lang")?.addEventListener("change", (e) => {
         setUiLangPref((e.target as HTMLSelectElement).value as UiLangPref);
         applyLanguageChange();
@@ -4297,9 +4714,6 @@ function renderContent(): void {
           toast(t("Volume memudar {n} detik di akhir timer tidur.", { n: v }), "success");
         }
       });
-      linkInput?.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") void startPlaylistImport(linkInput.value);
-      });
       break;
     }
   }
@@ -4319,7 +4733,7 @@ function applyStaticLabels(): void {
   document.documentElement.lang = uiLang() === "zh" ? "zh-CN" : uiLang();
   $("#main-nav")?.setAttribute("aria-label", t("Navigasi utama"));
   $("#queue-drawer")?.setAttribute("aria-label", t("Antrean putar"));
-  $("#lyrics-overlay")?.setAttribute("aria-label", t("Lirik"));
+  $("#lyrics-overlay")?.setAttribute("aria-label", t("Pemutar layar penuh"));
   $("#brand-logo")?.setAttribute("alt", t("Logo WaveList"));
   if (isTauri) {
     void api.setTrayLabels({
@@ -4357,6 +4771,7 @@ function refreshTranslationForTarget(): void {
 }
 
 function renderAll(): void {
+  renderQuickSearch();
   renderNav();
   renderContent();
   renderQueue();
@@ -4410,6 +4825,10 @@ const LIST_LABEL: Record<string, string> = {
   playlist: "Playlist",
   downloads: "Unduhan",
   "stats-top": "Lagu teratas",
+  quick: "Hasil pencarian",
+  "home-mix": "Mix Harian",
+  "home-because": "Karena kamu suka",
+  "home-continue": "Lanjut dengarkan",
 };
 
 async function handleAction(action: string, el: HTMLElement): Promise<void> {
@@ -4705,8 +5124,23 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
     case "queue-clear":
       stopPlayback();
       break;
+    case "open-player":
+      await openLyrics(npTab);
+      break;
     case "open-lyrics":
-      await openLyrics();
+      await openLyrics("lyrics");
+      break;
+    case "np-tab": {
+      const tab = el.dataset.tab === "queue" ? "queue" : "lyrics";
+      if (tab !== npTab) {
+        npTab = tab;
+        npQueueSignature = "";
+        renderLyricsOverlay();
+      }
+      break;
+    }
+    case "toggle-mini":
+      await toggleMiniPlayer();
       break;
     case "close-lyrics":
       closeLyrics();
@@ -4749,6 +5183,30 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       renderContent();
       $<HTMLInputElement>("#search-input")?.focus();
       break;
+    case "mix-play": {
+      const entries = state.dailyMix?.entries ?? [];
+      if (entries.length > 0) {
+        shuffle = false;
+        playContext(entries.map((e) => e.song), 0, "Mix Harian", true, true);
+        updatePlayerBar();
+      }
+      break;
+    }
+    case "mix-shuffle": {
+      const entries = state.dailyMix?.entries ?? [];
+      if (entries.length > 0) {
+        shuffle = true;
+        let start = 0;
+        try {
+          const bag = await api.shuffleBag(entries.map((e) => e.song), "", Date.now() % 2_147_483_647);
+          const idx = entries.findIndex((e) => e.song.videoId === bag[0]?.videoId);
+          if (idx >= 0) start = idx;
+        } catch { /* backend lama: mulai dari lagu pertama */ }
+        playContext(entries.map((e) => e.song), start, "Mix Harian", true, true);
+        updatePlayerBar();
+      }
+      break;
+    }
     case "mix-refresh":
       mixAttemptedFor = "";
       await generateDailyMix(true);
@@ -4870,6 +5328,270 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Menu konteks klik kanan lagu (0.5.0): putar, putar berikutnya,
+// tambah antrean, tambah ke playlist, unduh/hapus unduhan,
+// sembunyikan, salin tautan. Berlaku di baris/kartu/antrean mana pun.
+// ---------------------------------------------------------------------------
+
+let ctxSong: Song | null = null;
+let ctxList = "";
+let ctxIndex = -1;
+
+function closeContextMenu(): void {
+  $("#ctx-menu")?.classList.add("hidden");
+  ctxSong = null;
+}
+
+function openContextMenu(x: number, y: number, song: Song, list: string, index: number): void {
+  ctxSong = song;
+  ctxList = list;
+  ctxIndex = index;
+  let menu = $("#ctx-menu");
+  if (!menu) {
+    menu = document.createElement("div");
+    menu.id = "ctx-menu";
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+  }
+  const downloaded = downloads.some((d) => d.song.videoId === song.videoId);
+  const item = (action: string, iconName: string, label: string, danger = false) =>
+    `<button class="ctx-item ${danger ? "danger" : ""}" data-ctx="${action}" role="menuitem">${icon(iconName, 16)}<span>${esc(label)}</span></button>`;
+  menu.innerHTML = `
+    <div class="ctx-head">
+      ${thumb(song, "ctx-thumb")}
+      <span class="queue-meta">
+        <span class="queue-title">${esc(song.title)}</span>
+        <span class="queue-sub muted">${esc(song.artist)}</span>
+      </span>
+    </div>
+    ${item("play", "play", t("Putar"))}
+    ${item("play-next", "playNext", t("Putar berikutnya"))}
+    ${item("add-queue", "listPlus", t("Tambah ke antrean"))}
+    ${item("add-playlist", "plus", t("Tambah ke playlist"))}
+    ${downloaded
+      ? item("delete-download", "trash", t("Hapus unduhan"), true)
+      : item("download", "download", t("Unduh untuk offline"))}
+    ${item("hide", "eyeOff", t("Sembunyikan dari Mix & radio"))}
+    ${item("copy-link", "link", t("Salin tautan lagu"))}`;
+  menu.classList.remove("hidden");
+  // Jaga menu tetap di dalam jendela.
+  const rect = menu.getBoundingClientRect();
+  const left = Math.min(x, window.innerWidth - rect.width - 10);
+  const top = Math.min(y, window.innerHeight - rect.height - 10);
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+  if (motionOk()) {
+    menu.animate(
+      [{ opacity: 0, transform: "translateY(-4px) scale(0.98)" }, { opacity: 1, transform: "none" }],
+      { duration: 160, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+  }
+  menu.querySelector<HTMLElement>(".ctx-item")?.focus();
+}
+
+function queueInsert(song: Song, afterCurrent: boolean): void {
+  if (queue.length === 0 || queueIndex < 0) {
+    playContext([song], 0, "Antrean", true, true);
+    return;
+  }
+  if (afterCurrent) {
+    queue.splice(queueIndex + 1, 0, song);
+    toast(t("“{title}” akan diputar berikutnya.", { title: song.title }), "success");
+  } else {
+    queue.push(song);
+    toast(t("“{title}” ditambahkan ke antrean.", { title: song.title }), "success");
+  }
+  if (shuffle) shuffleBag.push(song.videoId);
+  renderQueue();
+  updateNowPlaying();
+}
+
+async function ctxAction(action: string): Promise<void> {
+  const song = ctxSong;
+  const list = ctxList;
+  const index = ctxIndex;
+  closeContextMenu();
+  if (!song) return;
+  switch (action) {
+    case "play": {
+      if (list === "__queue" && index >= 0) {
+        if (index !== queueIndex) {
+          playHistoryStack.push(queueIndex);
+          await playAt(index);
+        } else togglePlay();
+      } else if (lists[list]?.[index]) {
+        const fromPlaylist = list === "playlist" && openPlaylistId;
+        const playlist = fromPlaylist
+          ? state.playlists.find((pl) => pl.id === openPlaylistId)
+          : undefined;
+        playContext(
+          lists[list], index,
+          playlist ? playlistDisplayName(playlist) : (LIST_LABEL[list] ?? "Antrean"),
+          list !== "downloads", !playlist,
+        );
+      } else {
+        playContext([song], 0, "Antrean", true, true);
+      }
+      break;
+    }
+    case "play-next":
+      queueInsert(song, true);
+      break;
+    case "add-queue":
+      queueInsert(song, false);
+      break;
+    case "add-playlist":
+      addToPlaylistModal(song);
+      break;
+    case "download":
+      await startDownload(song);
+      break;
+    case "delete-download": {
+      const item = downloads.find((d) => d.song.videoId === song.videoId);
+      confirmModal(
+        t("Hapus unduhan?"),
+        t("File offline “{title}” ({size}) dihapus dari perangkat. Lagunya tetap ada di playlist dan bisa diunduh lagi.", {
+          title: song.title, size: fmtBytes(item?.sizeBytes ?? 0),
+        }),
+        t("Hapus unduhan"),
+        () => {
+          void (async () => {
+            try {
+              await api.deleteDownload(song.videoId);
+              toast(t("Unduhan dihapus."), "success");
+              await refreshDownloads();
+            } catch {
+              toast(t("Unduhan belum bisa dihapus. Coba lagi sebentar lagi."), "error");
+            }
+          })();
+        },
+      );
+      break;
+    }
+    case "hide":
+      hideModal(song);
+      break;
+    case "copy-link":
+      try {
+        await navigator.clipboard.writeText(`https://music.youtube.com/watch?v=${song.videoId}`);
+        toast(t("Tautan lagu disalin."), "success");
+      } catch {
+        toast(t("Tautan lagu belum bisa disalin. Coba lagi sebentar lagi."), "error");
+      }
+      break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pencarian cepat di sidebar (0.5.0): ketik -> hasil langsung di
+// bawahnya, klik hasil memutar, Enter membuka halaman Cari penuh.
+// ---------------------------------------------------------------------------
+
+let quickQuery = "";
+let quickResults: Song[] = [];
+let quickLoading = false;
+let quickSeq = 0;
+let quickTimer: number | undefined;
+
+function renderQuickSearch(): void {
+  const box = $("#quick-search");
+  if (!box) return;
+  const active = document.activeElement?.id === "quick-input";
+  const value = $<HTMLInputElement>("#quick-input")?.value ?? quickQuery;
+  box.innerHTML = `
+    <div class="quick-box">
+      ${icon("search", 16)}
+      <input id="quick-input" type="text" placeholder="${esc(t("Cari cepat…"))}" aria-label="${esc(t("Cari cepat"))}" value="${esc(value)}" autocomplete="off" spellcheck="false" />
+      <kbd class="quick-kbd">Ctrl F</kbd>
+    </div>
+    <div id="quick-results" class="${quickQuery.trim() ? "" : "hidden"}">${quickResultsHtml()}</div>`;
+  const input = $<HTMLInputElement>("#quick-input");
+  input?.addEventListener("input", () => onQuickInput(input.value));
+  input?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      openFullSearch(input.value);
+    } else if (e.key === "Escape") {
+      quickQuery = "";
+      quickResults = [];
+      renderQuickSearch();
+      input.blur();
+    }
+  });
+  if (active && input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+}
+
+function quickResultsHtml(): string {
+  if (quickLoading && quickResults.length === 0) {
+    return `<div class="quick-status"><span class="spinner"></span> ${esc(t("Mencari {query}", { query: quickQuery }))}</div>`;
+  }
+  if (quickResults.length === 0) {
+    return `<div class="quick-status muted">${esc(t("Tidak ada hasil untuk “{query}”. Coba kata kunci lain.", { query: quickQuery }))}</div>`;
+  }
+  lists["quick"] = quickResults;
+  return quickResults
+    .map(
+      (song, i) => `<button class="quick-row" data-action="play-song" data-list="quick" data-i="${i}" title="${esc(t("Putar {title}", { title: song.title }))}">
+        ${thumb(song, "quick-thumb")}
+        <span class="queue-meta">
+          <span class="queue-title">${esc(song.title)}</span>
+          <span class="queue-sub muted">${esc(song.artist)}</span>
+        </span>
+        <span class="muted small">${fmtDur(song.durationSeconds)}</span>
+      </button>`,
+    )
+    .join("");
+}
+
+function onQuickInput(value: string): void {
+  quickQuery = value;
+  const seq = ++quickSeq;
+  window.clearTimeout(quickTimer);
+  const resultsBox = $("#quick-results");
+  if (!value.trim()) {
+    quickResults = [];
+    quickLoading = false;
+    resultsBox?.classList.add("hidden");
+    return;
+  }
+  quickLoading = true;
+  if (resultsBox) {
+    resultsBox.classList.remove("hidden");
+    resultsBox.innerHTML = quickResultsHtml();
+  }
+  quickTimer = window.setTimeout(() => {
+    void (async () => {
+      try {
+        const songs = await api.searchSongs(value.trim());
+        if (seq !== quickSeq) return;
+        quickResults = songs.slice(0, 6);
+      } catch {
+        if (seq !== quickSeq) return;
+        quickResults = [];
+      } finally {
+        if (seq === quickSeq) {
+          quickLoading = false;
+          const box = $("#quick-results");
+          if (box) box.innerHTML = quickResultsHtml();
+        }
+      }
+    })();
+  }, 350);
+}
+
+function openFullSearch(query: string): void {
+  navigate("search");
+  searchQuery = query;
+  const input = $<HTMLInputElement>("#search-input");
+  if (input) input.value = query;
+  if (query.trim()) onSearchInput(query);
+  input?.focus();
+}
+
 function setupGlobalEvents(): void {
   // Fallback thumbnail rusak tanpa handler inline (CSP ketat).
   document.addEventListener("error", (e) => {
@@ -4879,7 +5601,37 @@ function setupGlobalEvents(): void {
       img.src = "/logo.svg";
     }
   }, true);
+  // Klik kanan lagu di mana pun -> menu konteks WaveList.
+  document.addEventListener("contextmenu", (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea, select")) return; // menu teks bawaan
+    const row = target.closest<HTMLElement>("[data-row-for]");
+    const queueRow = target.closest<HTMLElement>(".queue-row");
+    let song: Song | null = null;
+    let list = "";
+    let index = -1;
+    if (row) {
+      const playBtn = row.querySelector<HTMLElement>('[data-action="play-song"]');
+      list = playBtn?.dataset.list ?? "";
+      index = Number(playBtn?.dataset.i ?? -1);
+      song = lists[list]?.[index] ?? findSongAnywhere(row.dataset.rowFor ?? "");
+    } else if (queueRow) {
+      const jump = queueRow.querySelector<HTMLElement>('[data-action="queue-jump"]');
+      index = Number(jump?.dataset.i ?? -1);
+      list = "__queue";
+      song = queue[index] ?? null;
+    }
+    if (!song) return;
+    e.preventDefault();
+    openContextMenu(e.clientX, e.clientY, song, list, index);
+  });
   document.addEventListener("click", (e) => {
+    const ctxItem = (e.target as HTMLElement).closest<HTMLElement>("[data-ctx]");
+    if (ctxItem) {
+      void ctxAction(ctxItem.dataset.ctx ?? "");
+      return;
+    }
+    if (!(e.target as HTMLElement).closest("#ctx-menu")) closeContextMenu();
     const target = (e.target as HTMLElement).closest<HTMLElement>("[data-action]");
     if (!target) return;
     const action = target.dataset.action ?? "";
@@ -4891,14 +5643,26 @@ function setupGlobalEvents(): void {
     void handleAction(action, target);
   });
 
+  window.addEventListener("resize", closeContextMenu);
+  $("#content")?.addEventListener("scroll", closeContextMenu, { passive: true });
   document.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement;
     const typing =
       target instanceof HTMLInputElement ||
       target instanceof HTMLTextAreaElement ||
       target instanceof HTMLSelectElement;
+    // Ctrl/Cmd+F: fokus pencarian cepat sidebar (dari mana pun,
+    // termasuk saat mengetik di kolom lain).
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      const quick = $<HTMLInputElement>("#quick-input");
+      quick?.focus();
+      quick?.select();
+      return;
+    }
     if (e.key === "Escape") {
-      if (!$("#modal-root")?.classList.contains("hidden")) closeModal();
+      if (!$("#ctx-menu")?.classList.contains("hidden")) closeContextMenu();
+      else if (!$("#modal-root")?.classList.contains("hidden")) closeModal();
       else if (lyricsOpen) closeLyrics();
       else if (queueOpen) {
         queueOpen = false;
@@ -4929,14 +5693,37 @@ function setupGlobalEvents(): void {
       }
       return;
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!$("#modal-root")?.classList.contains("hidden")) return;
     if (e.code === "Space") {
-      if (!$("#modal-root")?.classList.contains("hidden")) return;
       e.preventDefault();
       if (!e.repeat) togglePlay();
     } else if (e.key === "ArrowRight" && currentSong()) {
+      e.preventDefault();
       audio.currentTime = Math.min(audio.duration || 0, audio.currentTime + 10);
+      updateProgress();
     } else if (e.key === "ArrowLeft" && currentSong()) {
+      e.preventDefault();
       audio.currentTime = Math.max(0, audio.currentTime - 10);
+      updateProgress();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setVolume(volume + 0.05);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setVolume(volume - 0.05);
+    } else if (!e.repeat && e.key.toLowerCase() === "l") {
+      // L: buka/tutup pemutar layar penuh tab lirik.
+      if (lyricsOpen) closeLyrics();
+      else void openLyrics("lyrics");
+    } else if (!e.repeat && e.key.toLowerCase() === "m") {
+      muted = !muted;
+      audio.muted = muted;
+      updatePlayerBar();
+    } else if (!e.repeat && e.key.toLowerCase() === "n") {
+      void nextTrack();
+    } else if (!e.repeat && e.key.toLowerCase() === "p") {
+      void prevTrack();
     }
   });
 }
@@ -4994,6 +5781,23 @@ async function setupBackendEvents(): Promise<void> {
       else if (action === "prev" || action === "previous") void prevTrack();
       else if (action === "stop") stopPlayback();
     };
+    await listen<{ action: string }>("mini-action", (event) => {
+      const action = event.payload?.action ?? "";
+      if (action === "ready") {
+        miniOpen = true;
+        miniStateSignature = "";
+        emitMiniState(true);
+      } else if (action === "close") {
+        miniOpen = false;
+        $("#btn-mini")?.classList.remove("on");
+        $("#np-mini")?.classList.remove("on");
+        void api.setMiniPlayer(false).catch(() => undefined);
+      } else if (action === "expand") {
+        void api.showMainWindow();
+      } else {
+        onControl(action);
+      }
+    });
     await listen<{ action: string }>("tray-action", (event) => onControl(event.payload?.action ?? ""));
     await listen<{ action: string }>("media-key", (event) => onControl(event.payload?.action ?? ""));
   } catch (e) {
@@ -5018,6 +5822,8 @@ async function init(): Promise<void> {
   renderAll();
 
   if (!isTauri) {
+    stateLoaded = true;
+    renderAll();
     toast(t("Mode pratinjau browser — data dan pemutaran hanya jalan di aplikasi WaveList di komputer."), "info");
     maybeShowOnboarding();
     return;
@@ -5028,7 +5834,12 @@ async function init(): Promise<void> {
     toast(t("Data tersimpanmu belum bisa dimuat, jadi WaveList mulai dari kosong. Playlist dan riwayat lama tidak ditampilkan kali ini."), "error");
     state = defaultState();
   }
+  stateLoaded = true;
   applyTheme(state.settings.theme);
+  volume = state.settings.volume;
+  muted = volume === 0;
+  audio.volume = volume;
+  audio.muted = muted;
   void api.setCloseToTray(state.settings.closeToTray);
   renderAll();
   maybeShowOnboarding();

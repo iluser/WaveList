@@ -17,6 +17,13 @@ export default defineConfig({
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
   build: {
+    // Dua halaman: jendela utama + mini-player (mini.html).
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        mini: "mini.html",
+      },
+    },
     target: "es2021",
     minify: "esbuild",
     sourcemap: false,

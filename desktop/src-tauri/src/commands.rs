@@ -422,3 +422,46 @@ pub async fn clear_all_data(state: State<'_, AppState>) -> Result<Value, String>
 pub fn app_version() -> String {
     update::app_version().to_string()
 }
+
+// --- Mini-player (0.5.0) ---------------------------------------------------
+// Jendela kedua kecil selalu-di-atas (label "mini", mini.html).
+// Audio/antrean tetap milik jendela utama; mini hanya cermin +
+// tombol lewat event "mini-state"/"mini-action" antar-webview.
+
+/// Tampilkan/sembunyikan mini-player. Dibuat malas saat pertama
+/// diminta, sesudah itu dipakai ulang (sembunyi, bukan hancur)
+/// supaya buka-tutup berikutnya instan dan ringan.
+#[tauri::command]
+pub fn set_mini_player(app: AppHandle, show: bool) -> Result<(), String> {
+    if let Some(mini) = app.get_webview_window("mini") {
+        if show {
+            let _ = mini.unminimize();
+            let _ = mini.show();
+            let _ = mini.set_always_on_top(true);
+        } else {
+            let _ = mini.hide();
+        }
+        return Ok(());
+    }
+    if !show {
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, "mini", tauri::WebviewUrl::App("mini.html".into()))
+        .title("WaveList")
+        .inner_size(380.0, 132.0)
+        .min_inner_size(320.0, 116.0)
+        .max_inner_size(560.0, 220.0)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(true)
+        .build()
+        .map_err(|_| err_code("mini_window"))?;
+    Ok(())
+}
+
+/// Munculkan jendela utama (tombol perluas di mini-player).
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+    crate::show_main_window(&app);
+    Ok(())
+}
