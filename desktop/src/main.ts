@@ -4239,7 +4239,7 @@ function renderLyricsOverlay(): void {
       <header class="np-head">
         <span class="np-head-label muted">${esc(queueLabel ? (queueLabelIsKey ? t(queueLabel) : queueLabel) : t("Sedang diputar"))}</span>
         <div class="lyrics-head-actions">
-          ${npTab === "lyrics" && lyricsData?.synced && lines.length > 0 ? `<span class="lyrics-offset" role="group" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">
+          ${npTab === "lyrics" ? `<span class="lyrics-offset ${lyricsData?.synced && lines.length > 0 ? "" : "np-chip-reserve"}" ${lyricsData?.synced && lines.length > 0 ? `role="group" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}"` : `aria-hidden="true" inert`}>
             <button class="btn btn-soft small" data-action="lyrics-offset-dec" title="${esc(t("Geser lirik mundur 0,5 detik"))}" aria-label="${esc(t("Geser lirik mundur 0,5 detik"))}" ${lyricsOffsetMs <= -LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(-1)}</button>
             <button class="lyrics-offset-label" id="lyrics-offset-label" data-action="lyrics-offset-reset" title="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}" aria-label="${esc(t("Klik untuk mengembalikan geseran lirik ke awal"))}">${esc(fmtLyricsOffset(lyricsOffsetMs))}</button>
             <button class="btn btn-soft small" data-action="lyrics-offset-inc" title="${esc(t("Geser lirik maju 0,5 detik"))}" aria-label="${esc(t("Geser lirik maju 0,5 detik"))}" ${lyricsOffsetMs >= LYRICS_OFFSET_MAX_MS ? "disabled" : ""}>${lyricsOffsetStepLabel(1)}</button>

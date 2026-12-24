@@ -1430,7 +1430,8 @@ input[type="range"]::-moz-range-thumb {
 #modal-root {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  /* Di atas overlay player penuh (100): timer tidur dibuka dari sana. */
+  z-index: 130;
 }
 .modal-backdrop {
   position: absolute;
@@ -1513,7 +1514,7 @@ input[type="range"]::-moz-range-thumb {
   position: fixed;
   right: 20px;
   bottom: 104px;
-  z-index: 90;
+  z-index: 140;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1671,7 +1672,7 @@ button:active:not(:disabled) { transform: scale(0.97); }
 .art-in { animation: art-in 0.45s var(--ease-out) both; }
 .art-ghost { pointer-events: none; }
 .flip-clone {
-  position: fixed; z-index: 95; object-fit: cover; pointer-events: none;
+  position: fixed; z-index: 110; object-fit: cover; pointer-events: none;
   transform-origin: top left; box-shadow: var(--shadow); will-change: transform;
 }
 .sleep-chip {
@@ -2327,15 +2328,24 @@ input.switch:focus-visible {
   flex-direction: column;
   max-width: 1180px;
   margin: 0 auto;
-  padding: 26px 48px 34px;
+  padding: 20px 48px 24px;
+  /* Ukuran sampul berbasis TINGGI jendela (0.5.2): sampul +
+     judul + scrub + kontrol + volume selalu muat dalam 100dvh.
+     Cadangan tetap di bawah sampul: meta 58 + scrub 24 +
+     kontrol 72 + sub-kontrol 38 + 5 celah 14 = 262px, plus
+     header 46 + padding konten 44 + padding atas main 12 =
+     364px; dibulatkan 420px supaya ada napas di atas/bawah
+     dan sampul tidak pernah mentok ke baris chip. */
+  --np-art-size: min(420px, 100%, max(190px, calc(100dvh - 420px)));
 }
 .np-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  /* Tinggi tetap (0.5.1): chip offset/terjemahan yang muncul
-     saat lirik termuat tidak menggeser sampul ke atas. */
+  /* Ruang header DIPESAN sejak player dibuka (0.5.2): tinggi
+     tetap dan chip offset selalu dirender (tersembunyi sebelum
+     lirik termuat), jadi nol geseran saat chip muncul. */
   height: 46px;
   flex: none;
 }
@@ -2347,6 +2357,17 @@ input.switch:focus-visible {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.np-head .lyrics-head-actions {
+  flex: none;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.np-chip-reserve {
+  visibility: hidden;
+  pointer-events: none;
 }
 .np-main {
   flex: 1;
@@ -2354,22 +2375,24 @@ input.switch:focus-visible {
   /* 0.5.1: kolom sampul/kontrol porsi lebih besar, kolom
      lirik dibatasi 600px supaya seimbang, pasangan kolom
      terpusat di jendela lebar. */
-  grid-template-columns: minmax(380px, 500px) minmax(0, 600px);
+  grid-template-columns: minmax(360px, 480px) minmax(0, 600px);
+  grid-template-rows: minmax(0, 1fr);
   justify-content: center;
-  gap: 56px;
+  gap: 52px;
   min-height: 0;
-  padding-top: 14px;
+  padding-top: 12px;
 }
 .np-left {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 14px;
   min-height: 0;
+  min-width: 0;
 }
 .np-art {
-  width: min(440px, 100%, 50vh);
+  width: var(--np-art-size);
   aspect-ratio: 1;
   border-radius: 22px;
   overflow: hidden;
@@ -2397,9 +2420,14 @@ input.switch:focus-visible {
 .np-meta {
   text-align: center;
   max-width: 100%;
+  /* Tinggi tetap: teks sumber lirik yang muncul belakangan
+     tidak mengubah tinggi kolom. */
+  height: 58px;
+  flex: none;
 }
 .np-title {
   font-size: 25px;
+  line-height: 32px;
   font-weight: 800;
   letter-spacing: -0.3px;
   white-space: nowrap;
@@ -2409,6 +2437,7 @@ input.switch:focus-visible {
 .np-artist {
   color: rgba(220, 235, 255, 0.78);
   font-size: 15px;
+  line-height: 22px;
   margin-top: 4px;
   white-space: nowrap;
   overflow: hidden;
@@ -2417,11 +2446,15 @@ input.switch:focus-visible {
 .np-progress {
   width: 100%;
   max-width: 440px;
+  height: 24px;
+  flex: none;
 }
 .np-controls {
   display: flex;
   align-items: center;
   gap: 14px;
+  height: 72px;
+  flex: none;
 }
 .np-controls .icon-btn {
   color: rgba(238, 243, 251, 0.88);
@@ -2436,6 +2469,8 @@ input.switch:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 38px;
+  flex: none;
 }
 .np-sub-controls .icon-btn {
   color: rgba(238, 243, 251, 0.82);
@@ -2465,6 +2500,7 @@ input.switch:focus-visible {
   border-radius: 999px;
   background: rgba(238, 243, 251, 0.08);
   border: 1px solid rgba(160, 195, 240, 0.16);
+  flex: none;
 }
 .np-tab {
   display: inline-flex;
@@ -2486,6 +2522,7 @@ input.switch:focus-visible {
 }
 .np-right .lyrics-lines {
   padding: 30vh 6px;
+  min-height: 0;
 }
 .np-right .lyric-line {
   padding: 7px 12px;
@@ -2522,8 +2559,9 @@ input.switch:focus-visible {
     gap: 18px;
     overflow-y: auto;
   }
-  .np-art {
-    width: min(300px, 80vw, 38vh);
+  .np-content {
+    --np-art-size: min(300px, 80vw, max(160px, calc(100dvh - 560px)));
+    padding: 16px 24px 20px;
   }
   .np-right {
     min-height: 320px;
