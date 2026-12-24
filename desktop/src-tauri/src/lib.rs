@@ -93,6 +93,14 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
+            WindowEvent::CloseRequested { api, .. } if window.label() == "mini" => {
+                // X native mini = sembunyi (bukan hancur, bukan
+                // mematikan aplikasi utama); beri tahu frontend
+                // supaya tombol toggle mini ikut sinkron.
+                api.prevent_close();
+                let _ = window.hide();
+                let _ = window.app_handle().emit("mini-closed", ());
+            }
             WindowEvent::Resized(_) | WindowEvent::Moved(_) if window.label() == "main" => {
                 save_window_geometry(window.app_handle(), false);
             }

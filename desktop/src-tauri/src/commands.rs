@@ -431,8 +431,13 @@ pub fn app_version() -> String {
 /// Tampilkan/sembunyikan mini-player. Dibuat malas saat pertama
 /// diminta, sesudah itu dipakai ulang (sembunyi, bukan hancur)
 /// supaya buka-tutup berikutnya instan dan ringan.
+// WAJIB async (0.5.1): di Windows membuat WebviewWindow dari
+// command sinkron (main thread) deadlock — jendela mini tampil
+// putih kosong dan tombol X native pun mati (laporan Bos).
+// Command async jalan di threadpool; builder mengantre pembuatan
+// webview ke event loop dengan benar.
 #[tauri::command]
-pub fn set_mini_player(app: AppHandle, show: bool) -> Result<(), String> {
+pub async fn set_mini_player(app: AppHandle, show: bool) -> Result<(), String> {
     if let Some(mini) = app.get_webview_window("mini") {
         if show {
             let _ = mini.unminimize();
@@ -454,8 +459,13 @@ pub fn set_mini_player(app: AppHandle, show: bool) -> Result<(), String> {
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(true)
+        .visible(true)
         .build()
         .map_err(|_| err_code("mini_window"))?;
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.show();
+        let _ = mini.set_focus();
+    }
     Ok(())
 }
 

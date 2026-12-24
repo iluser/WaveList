@@ -1833,6 +1833,22 @@ function thumb(song: Song, cls: string): string {
     : `<div class="${cls} thumb-fallback">${icon("music", 22)}</div>`;
 }
 
+// Sampul HD (0.5.1): inti mengecilkan thumbnail ke 226px demi
+// kuota daftar lagu; permukaan besar (pemutar penuh, hero)
+// meminta ukuran asli lebih besar dari pola resize URL yang sama
+// (=w800-h800 / =s800 terbukti valid, byte membesar nyata).
+// i.ytimg naik ke maxresdefault. Gagal -> fallback URL asli.
+function artUrl(url: string | null, size: number): string | null {
+  if (!url) return null;
+  let out = url
+    .replace(/=w\d+-h\d+/, `=w${size}-h${size}`)
+    .replace(/=s\d+(?=[-?]|$)/, `=s${size}`);
+  if (out === url && /i\.ytimg\.com/.test(url)) {
+    out = url.replace(/\/(hqdefault|mqdefault|sddefault)\.jpg/, "/maxresdefault.jpg");
+  }
+  return out;
+}
+
 interface RowOpts {
   list: string;
   index: number;
@@ -2503,7 +2519,7 @@ function homeView(): string {
     </section>`;
   } else {
     html += `<section class="mix-hero">
-      ${heroSong?.thumbnailUrl ? `<div class="mix-hero-bg" style="background-image:url('${esc(heroSong.thumbnailUrl)}')"></div>` : ""}
+      ${heroSong?.thumbnailUrl ? `<div class="mix-hero-bg" style="background-image:url('${esc(artUrl(heroSong.thumbnailUrl, 800) ?? heroSong.thumbnailUrl)}')"></div>` : ""}
       <div class="mix-hero-shade"></div>
       <div class="mix-hero-body">
         <div class="mix-hero-kicker">${icon("music", 15)} ${t("Mix Harian untukmu")}</div>
@@ -4217,7 +4233,7 @@ function renderLyricsOverlay(): void {
            </div>`;
   const liked = isLiked(song.videoId);
   overlay.innerHTML = `
-    <div class="lyrics-bg" ${song.thumbnailUrl ? `style="background-image:url('${esc(song.thumbnailUrl)}')"` : ""}></div>
+    <div class="lyrics-bg" ${song.thumbnailUrl ? `style="background-image:url('${esc(artUrl(song.thumbnailUrl, 544) ?? song.thumbnailUrl)}')"` : ""}></div>
     <div class="lyrics-gradient"></div>
     <div class="np-content">
       <header class="np-head">
@@ -4242,7 +4258,7 @@ function renderLyricsOverlay(): void {
         <section class="np-left">
           <div class="np-art ${isPlaying ? "playing" : ""}" id="np-art">
             ${song.thumbnailUrl
-              ? `<img class="np-art-img" src="${esc(song.thumbnailUrl)}" alt="" data-thumb-fallback="1" />`
+              ? `<img class="np-art-img" src="${esc(artUrl(song.thumbnailUrl, 800) ?? song.thumbnailUrl)}" alt="" decoding="async" data-thumb-fallback="1" data-thumb-original="${esc(song.thumbnailUrl)}" />`
               : `<div class="np-art-img thumb-fallback">${icon("music", 72)}</div>`}
           </div>
           <div class="np-meta">
@@ -5597,6 +5613,13 @@ function setupGlobalEvents(): void {
   document.addEventListener("error", (e) => {
     const img = e.target as HTMLImageElement;
     if (img?.tagName === "IMG" && img.dataset.thumbFallback) {
+      const original = img.dataset.thumbOriginal;
+      if (original && img.src !== original) {
+        // Versi HD gagal (mis. maxres tidak ada): turun ke asli.
+        delete img.dataset.thumbOriginal;
+        img.src = original;
+        return;
+      }
       delete img.dataset.thumbFallback;
       img.src = "/logo.svg";
     }
@@ -5797,6 +5820,11 @@ async function setupBackendEvents(): Promise<void> {
       } else {
         onControl(action);
       }
+    });
+    await listen("mini-closed", () => {
+      miniOpen = false;
+      $("#btn-mini")?.classList.remove("on");
+      $("#np-mini")?.classList.remove("on");
     });
     await listen<{ action: string }>("tray-action", (event) => onControl(event.payload?.action ?? ""));
     await listen<{ action: string }>("media-key", (event) => onControl(event.payload?.action ?? ""));
