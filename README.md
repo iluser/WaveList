@@ -2,55 +2,109 @@
   <img src="assets/logo.svg" width="112" height="112" alt="Logo WaveList">
 </p>
 
-# WaveList
-
-[Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+<h1 align="center">WaveList</h1>
 
 <p align="center">
-  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/Unduh_untuk_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Unduh untuk Android"></a>
-  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Unduh_untuk_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Unduh untuk Windows/Linux"></a>
+  <strong>Dengarkan musik favoritmu — gratis, tanpa iklan, tanpa akun.</strong><br>
+  Pemutar musik ringan untuk Android, Windows, Linux, dan web (termasuk iPhone).
 </p>
 
-**Pilih file yang mana?** Android: file berakhiran `-arm64.apk` untuk
-kebanyakan HP (ukuran ±6 MB), `-armeabi-v7a.apk` hanya untuk HP lama 32-bit.
-Windows: file `.exe`. Linux: `.deb` untuk Debian/Ubuntu, AppImage untuk
-distro lain. Installer desktop juga ringkas, hanya beberapa MB.
+<p align="center">
+  [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+</p>
 
-**Dengarkan musik tanpa ribet — gratis, tanpa iklan, tanpa akun.** WaveList
-adalah pemutar musik ringan untuk Android, Windows, dan Linux: cari lagu,
-putar langsung, buat playlist, unduh lagu untuk didengar tanpa internet,
-ikuti lirik yang bergerak seirama lagu, dan impor playlist publik dari
-Spotify atau YouTube. Playlist dan riwayatmu tersimpan di perangkatmu
-sendiri. Ukurannya kecil dan tetap nyaman di HP lama (Android 7.0 ke atas).
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-v0.10.1-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v0.10.1">
+  <img src="https://img.shields.io/badge/Desktop-v0.5.2-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Desktop v0.5.2">
+  <img src="https://img.shields.io/badge/Web-PWA-FF7139?style=flat-square&logo=firefoxbrowser&logoColor=white" alt="Web PWA">
+  <img src="https://img.shields.io/badge/Lisensi-Gratis_untuk_pribadi-6C757D?style=flat-square" alt="Lisensi: gratis untuk penggunaan pribadi">
+</p>
 
-WaveList adalah aplikasi independen dan tidak resmi, tidak berafiliasi
-dengan YouTube, YouTube Music, Spotify, atau Google. Versi terbaru selalu
-ada di [halaman Releases](https://github.com/iluser/WaveList/releases)
-(rilis ini: Android 0.10.0, Desktop 0.4.0).
+<p align="center">
+  <a href="https://wave.ilwanlabs.com"><img src="https://img.shields.io/badge/Dengarkan_Online_di_Web-Tanpa_Instal-FF7139?style=for-the-badge&logo=safari&logoColor=white" alt="Dengarkan Online di Web — tanpa instal"></a>
+  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/Unduh_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Unduh untuk Android"></a>
+  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Unduh_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Unduh untuk Windows/Linux"></a>
+</p>
+
+<p align="center">
+  <img src="https://wave.ilwanlabs.com/og-image.png" width="720" alt="WaveList — dengarkan musik favoritmu, gratis, tanpa akun">
+</p>
+
+Cari lagu, ketuk, langsung bunyi. WaveList memutar musik dari katalog
+YouTube Music, menyusun antrean lagu terkait yang mengalir tanpa henti,
+menampilkan lirik yang bergerak seirama lagu (lengkap dengan terjemahan),
+dan menyimpan playlist serta riwayatmu di perangkatmu sendiri — tanpa
+akun, tanpa iklan, tanpa pelacakan. Ukurannya kecil (APK sekitar 6 MB,
+installer Windows sekitar 2 MB) dan tetap nyaman di HP lama, Android 7.0
+ke atas.
+
+> WaveList adalah aplikasi independen dan tidak resmi, tidak berafiliasi
+> dengan YouTube, YouTube Music, Spotify, atau Google. Lihat
+> [Penafian](#penafian) untuk keterangan lengkapnya.
+
+## Kenapa WaveList?
+
+- **Langsung bunyi, tanpa akun.** Tidak ada daftar, tidak ada login, tidak
+  ada iklan. Buka aplikasi, cari lagu, putar.
+- **Radio yang tidak berhenti.** Setiap lagu diikuti antrean lagu terkait
+  yang dipilih dengan cermat — artis tidak menumpuk, lagu yang kamu
+  sembunyikan tidak muncul lagi — jadi musik mengalir terus tanpa kamu
+  perlu memilih lagu berikutnya.
+- **Mix Harian untukmu.** Setiap hari WaveList menyusun daftar putar dari
+  lagu yang kamu sukai dan sering kamu dengar, lengkap dengan alasan tiap
+  lagu dipilih. Isinya tetap sama sepanjang hari, tidak berubah-ubah.
+- **Lirik yang hidup.** Lirik tersinkron baris demi baris mengikuti lagu,
+  bisa diterjemahkan ke bahasamu, dan aksara asing ditampilkan cara bacanya
+  dalam huruf Latin. Lirik ikut tersimpan saat kamu mengunduh lagu.
+- **Offline beneran.** Unduh lagu atau satu playlist sekaligus, lalu dengar
+  tanpa internet — termasuk liriknya. Unduhan yang terputus bisa dilanjutkan,
+  bukan diulang dari nol.
+- **Playlist-mu, caramu.** Buat playlist sendiri, tandai Lagu Disukai, atau
+  impor playlist publik dari Spotify dan YouTube dengan menempelkan tautannya.
+  Cadangkan semuanya ke satu file dan pindahkan ke perangkat lain.
+- **Ringan dan hemat.** Mode hemat data menurunkan kualitas stream agar kuota
+  awet, dan aplikasinya tetap gesit di HP lama dengan RAM kecil.
+- **Bahasa kamu.** Antarmuka Bahasa Indonesia, English, dan 中文 — semuanya,
+  sampai ke pesan error-nya.
+
+## Di perangkat apa saja?
+
+| Platform | Yang kamu dapat | Cara dapatnya |
+| --- | --- | --- |
+| **Android** 7.0+ | Pengalaman terlengkap: unduhan offline, widget, Android Auto, equalizer, timer tidur, mode mobil, lagu lokal di HP, pembaruan di dalam aplikasi | [Unduh APK](https://github.com/iluser/WaveList/releases/latest) |
+| **Windows & Linux** | Pemutar layar penuh dengan lirik, beranda berlapis, mini-player melayang, pintasan keyboard, klik kanan lagu, impor playlist | [Unduh installer](https://github.com/iluser/WaveList/releases?q=desktop&expanded=true) |
+| **Web / iPhone** | Tanpa pasang apa pun: buka di browser, atau tambahkan ke Layar Utama iPhone dan dengar di latar belakang dengan kontrol layar kunci | [wave.ilwanlabs.com](https://wave.ilwanlabs.com) |
+
+Playlist dan cadangan bisa dipindah antarplatform, jadi kamu bisa mulai di
+HP dan lanjut di komputer.
 
 ## Cara pasang
 
 ### Android
 
-1. Ketuk tombol **Unduh untuk Android** di atas, lalu unduh file yang
-   berakhiran `-arm64.apk` (HP lama 32-bit: `-armeabi-v7a.apk`).
-2. Buka file yang terunduh, lalu ketuk **Pasang** / **Instal**. Bila HP
-   meminta izin memasang dari browser atau pengelola file, izinkan untuk
-   aplikasi itu.
-3. Bila muncul peringatan **Play Protect**, ketuk **Tetap instal**
-   (*Install anyway*). Peringatan ini wajar untuk aplikasi yang dipasang
-   dari luar Play Store — Google belum memeriksa WaveList. Yang penting:
-   pasang hanya file dari halaman resmi ini. Bila file-nya kamu dapat dari
-   tempat lain, jangan dilanjutkan.
+1. Ketuk **Unduh Android** di atas, lalu unduh file yang berakhiran
+   `-arm64.apk` (untuk kebanyakan HP; HP lama 32-bit memakai
+   `-armeabi-v7a.apk`).
+2. Buka file yang terunduh, lalu ketuk **Pasang**. Bila HP meminta izin
+   memasang dari browser atau pengelola file, izinkan untuk aplikasi itu.
+3. Bila muncul **Play Protect — "App scan recommended"**, ketuk
+   **Scan app** dan biarkan Google memeriksanya, lalu lanjutkan pemasangan.
+   WaveList terdaftar resmi sebagai aplikasi pengembang terverifikasi
+   (*Registered*) di Google, tetapi tiap versi baru tetap ditawari pindai
+   karena file-nya baru — itu normal untuk aplikasi dari luar Play Store.
+   Pasang hanya file dari halaman resmi ini.
+
+Sesudah terpasang, WaveList memberi tahu bila ada versi baru dan bisa
+memperbarui dirinya dari dalam aplikasi.
 
 ### Windows
 
-1. Ketuk tombol **Unduh untuk Windows/Linux** di atas, lalu unduh file
-   `.exe` untuk Windows.
+1. Ketuk **Unduh Windows/Linux** di atas, lalu unduh file berakhiran
+   `.exe` (sekitar 2 MB).
 2. Buka file-nya. Bila muncul layar biru **SmartScreen** ("Windows protected
    your PC"), klik **More info** → **Run anyway**. Peringatan ini muncul
-   karena installer WaveList belum memakai tanda tangan digital berbayar,
-   bukan karena terdeteksi virus. Tetap unduh hanya dari halaman resmi ini.
+   karena installer-nya belum memakai tanda tangan digital berbayar, bukan
+   karena terdeteksi virus.
 
 ### Linux
 
@@ -59,31 +113,60 @@ ada di [halaman Releases](https://github.com/iluser/WaveList/releases)
 - **Distro lain:** unduh file `.AppImage`, buat bisa dijalankan
   (`chmod +x WaveList-Desktop-*.AppImage`), lalu buka file-nya.
 
+## Dengarkan online di web — tanpa instal
+
+Tidak mau memasang apa pun? Buka
+**[wave.ilwanlabs.com](https://wave.ilwanlabs.com)** dan langsung dengar.
+Ini cara tercepat mencoba WaveList, dan satu-satunya cara di iPhone:
+
+1. **Buka tautannya** di browser apa pun — Safari, Chrome, Brave, di HP
+   maupun komputer. Cari lagu, ketuk, langsung bunyi. Tanpa akun.
+2. **Pasang seperti aplikasi (opsional).** Di iPhone: tombol **Bagikan** →
+   **Tambahkan ke Layar Utama**. Di Android/komputer: menu browser →
+   **Pasang aplikasi** / **Tambahkan ke layar utama**. Sesudah itu WaveList
+   punya ikon sendiri dan tampil layar penuh.
+3. **Putar di latar belakang.** Musik tetap jalan saat layar mati atau kamu
+   pindah aplikasi, dan bisa dikontrol dari layar kunci (termasuk AirPods
+   dan headset Bluetooth).
+4. **Fitur lengkapnya ikut:** Mix Harian, antrean lagu terkait tanpa henti,
+   lirik tersinkron dengan terjemahan dan cara baca huruf Latin, playlist,
+   impor playlist, dan cadangan yang bisa dipindah ke aplikasi Android atau
+   desktop.
+
+Satu batas jujurnya: unduhan offline di web terbatas karena iOS bisa
+membersihkan penyimpanan aplikasi web. Untuk offline penuh, pakai aplikasi
+Android.
+
 ## Pertanyaan yang sering diajukan
 
 **Apakah WaveList aman?**
-Unduh hanya dari halaman Releases resmi di atas. WaveList gratis, tanpa
-iklan, tanpa akun, dan tidak mengumpulkan analitik atau pelacakan;
-pembaruan di dalam aplikasi Android diperiksa dulu sebelum dipasang.
-Peringatan Play Protect/SmartScreen muncul karena WaveList dipasang dari
-luar toko aplikasi resmi dan installer-nya belum bertanda tangan digital
-berbayar. Tidak ada aplikasi yang bisa dijanjikan 100% aman, jadi tetap
-berhati-hati dan jangan pasang file WaveList dari sumber lain.
+Unduh hanya dari halaman resmi ini. WaveList gratis, tanpa iklan, tanpa
+akun, dan tidak mengumpulkan analitik atau pelacakan. Pembaruan di dalam
+aplikasi Android diperiksa keasliannya sebelum dipasang, dan WaveList
+terdaftar sebagai aplikasi pengembang terverifikasi di Google. Peringatan
+Play Protect/SmartScreen tetap bisa muncul karena WaveList dipasang dari
+luar toko aplikasi resmi — pilih **Scan app** di Play Protect agar Google
+memeriksanya. Tidak ada aplikasi yang bisa dijanjikan 100% aman, jadi
+jangan pasang file WaveList dari sumber lain.
 
 **Kenapa tidak ada di Play Store?**
 WaveList adalah klien tidak resmi untuk layanan musik pihak ketiga, dan
 kebijakan Play Store tidak mengizinkan aplikasi seperti ini. Karena itu
-WaveList dibagikan langsung lewat halaman Releases.
+WaveList dibagikan langsung lewat halaman Releases dan web.
 
-**Bisa di iPhone?**
-Belum bisa. WaveList tersedia untuk Android, Windows, dan Linux.
+**Bisa dengar tanpa memasang aplikasi? Bisa di iPhone?**
+Bisa, dua-duanya — lewat web. Buka [wave.ilwanlabs.com](https://wave.ilwanlabs.com) di
+Safari dan tambahkan ke Layar Utama (lihat [Dengarkan online di web](#dengarkan-online-di-web--tanpa-instal)).
+Kamu dapat Mix Harian, lirik tersinkron dengan terjemahan, playlist, dan
+pemutaran latar belakang dengan kontrol layar kunci. Unduhan offline di web
+terbatas karena iOS bisa membersihkan penyimpanan aplikasi web; untuk
+offline penuh, pakai aplikasi Android.
 
 **APK tidak bisa dipasang, kenapa?**
 Hampir selalu karena salah pilih file: kebanyakan HP memakai `-arm64.apk`;
 `-armeabi-v7a.apk` hanya untuk HP lama 32-bit. Pastikan juga HP-mu Android
-7.0 atau lebih baru. Bila unduhan terputus di tengah, hapus file-nya lalu
-unduh ulang, dan izinkan pemasangan dari browser/pengelola file bila
-diminta.
+7.0 atau lebih baru, dan izinkan pemasangan dari browser/pengelola file
+bila diminta. Bila unduhan terputus, hapus file-nya lalu unduh ulang.
 
 **Lagu tidak bunyi, harus apa?**
 Periksa koneksi internetmu, lalu coba lagu lain — kadang lagu tertentu
@@ -91,24 +174,25 @@ dibatasi oleh layanan musiknya. Bila semua lagu gagal, perbarui WaveList ke
 versi terbaru. Lagu yang sudah diunduh tetap bisa diputar tanpa internet.
 
 **Ganti HP, playlist saya hilang?**
-Tidak harus. Di HP lama buka Pengaturan → Ekspor cadangan, lalu impor file
-cadangan itu di HP baru (atau di WaveList Desktop). Playlist, lagu disukai,
-dan riwayat ikut pindah; file unduhan tidak ikut, tapi bisa diunduh lagi
-dari playlist-nya.
+Tidak harus. Di perangkat lama buka Pengaturan → Ekspor cadangan, lalu
+impor file cadangan itu di perangkat baru — Android, desktop, maupun web.
+Playlist, lagu disukai, dan riwayat ikut pindah; file unduhan tidak ikut,
+tapi bisa diunduh lagi dari playlist-nya.
 
 **Data saya pergi ke mana?**
-Playlist, riwayat, unduhan, dan pengaturan tersimpan di perangkatmu.
-Agar bisa bekerja, aplikasi mengirim kata pencarian dan permintaan lagu ke
-YouTube Music, judul lagu dan nama artis ke LRCLIB untuk mencari lirik,
-baris lirik ke layanan terjemahan saat kamu menekan Terjemahan, dan
-memeriksa pembaruan ke GitHub.
+Playlist, riwayat, unduhan, dan pengaturan tersimpan di perangkatmu
+sendiri. Agar bisa bekerja, aplikasi mengirim kata pencarian dan
+permintaan lagu ke YouTube Music, judul lagu dan nama artis ke LRCLIB
+untuk mencari lirik, baris lirik ke layanan terjemahan saat kamu menekan
+Terjemahan, dan memeriksa pembaruan ke GitHub. Tidak ada akun dan tidak
+ada pelacakan.
 
 **Bagaimana cara memperbarui?**
-Android: WaveList memberi tahu bila ada versi baru dan bisa mengunduhnya di
-dalam aplikasi; atau unduh APK terbaru dari Releases lalu pasang menimpa
-yang lama — data tidak hilang. Desktop: periksa di Pengaturan →
-Pembaruan, atau unduh installer terbaru dan pasang menimpa yang lama.
-Versi terbaru selalu ada di halaman Releases.
+Android memberi tahu bila ada versi baru dan bisa mengunduhnya di dalam
+aplikasi; atau unduh APK terbaru dari Releases lalu pasang menimpa yang
+lama — data tidak hilang. Desktop diperiksa di Pengaturan → Pembaruan,
+atau pasang installer terbaru menimpa yang lama. Web selalu versi terbaru,
+cukup muat ulang halamannya.
 
 **Menemukan masalah?**
 Laporkan di [Issues](https://github.com/iluser/WaveList/issues) — sebutkan
@@ -598,7 +682,13 @@ riwayat, alasan per lagu), kartu recap Wrapped 1080×1350 untuk dibagikan
 tombol bagikan link rilis, serta animasi/transisi mulus ala Apple
 (transisi antar tampilan, artwork shared-element ke layar lirik, stagger
 daftar, skeleton shimmer) yang menghormati `prefers-reduced-motion` dan
-berhenti saat jendela tidak fokus/minimize.
+berhenti saat jendela tidak fokus/minimize. Sejak `v0.5.0` player bawah bisa
+diklik membuka pemutar layar penuh (sampul HD membesar mulus, tab
+Lirik | Antrean, ikon lirik balon teks), Beranda berlapis (hero Mix Harian,
+lanjut dengarkan, sering diputar, rekomendasi), impor playlist pindah ke tab
+Playlist, pintasan keyboard, menu klik kanan lagu, pencarian cepat di
+sidebar, scrub berpratinjau waktu, volume persisten, dan mini-player
+melayang selalu-di-atas.
 
 **Proxy stream anti-throttling.** Seperti terukur di Android (lihat
 *Keputusan desain*), googlevideo men-throttle unduhan GET-polos panjang
@@ -872,6 +962,20 @@ ambang keyakinan — di bawahnya lagu dilaporkan tidak cocok dengan jujur. Pada
 Indonesia* dan mengimpor 200 lagu (batas, ditandai terpotong) dari playlist
 YouTube publik.
 
+## Web (PWA)
+
+[wave.ilwanlabs.com](https://wave.ilwanlabs.com) adalah WaveList tanpa
+instal: frontend vanilla JS di `web/public/`, server Node tanpa dependensi
+di `web/server.js`, dan helper Rust di `web/helper/` yang memakai inti
+`wavelist-core` yang sama (search | related | lyrics | resolve | mix |
+import). Stream disajikan lewat proxy chunk Range 512 KB anti-throttling
+dengan token HMAC berumur pendek dan cache lagu populer di disk. Safari/iOS
+yang tidak bisa Opus/WebM disajikan AAC (itag 140/139) agar tetap bunyi dan
+bisa memutar di latar belakang lewat satu elemen `<audio>` + Media Session
+(prefetch lagu berikutnya, artwork HD untuk layar kunci). PWA-nya bisa
+dipasang ke Layar Utama iPhone/Android; data pengguna tinggal di
+`localStorage` perangkat, dengan cadangan JSON yang kompatibel Android.
+
 ## Roadmap
 
 - [x] Cari → putar (inti Rust + pemutar Media3)
@@ -886,6 +990,9 @@ YouTube publik.
 - [x] Library lokal (file MediaStore bercampur lagu online)
 - [x] Aplikasi desktop (Tauri v2, Linux + Windows) dengan rilis `desktop-v*`
       dibangun GitHub Actions; updater Android mengabaikan tag desktop
+- [x] Web PWA (wave.ilwanlabs.com) — dengar online tanpa instal, iOS bisa
+      pasang ke Layar Utama + putar latar belakang (jalur AAC untuk Safari),
+      Mix Harian, lirik terjemahan, UI ala Android 3 bahasa
 - [ ] Build desktop bertanda tangan (code signing Windows) — build untuk
       sekarang tanpa tanda tangan; cek pembaruan dalam aplikasi sudah ada
 - [ ] Chromecast / DLNA — dievaluasi di `0.7.2-local-cast`, sengaja **tidak**

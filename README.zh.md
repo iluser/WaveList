@@ -2,100 +2,172 @@
   <img src="assets/logo.svg" width="112" height="112" alt="WaveList 标志">
 </p>
 
-# WaveList
-
-[Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+<h1 align="center">WaveList</h1>
 
 <p align="center">
-  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Android_%E7%89%88-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="下载 Android 版"></a>
-  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows%2FLinux_%E7%89%88-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows/Linux 版"></a>
+  <strong>听你喜欢的音乐——免费、无广告、无需账号。</strong><br>
+  一款轻量音乐播放器，支持 Android、Windows、Linux 和网页（包括 iPhone）。
 </p>
 
-**选哪个文件？** Android：大多数手机选以 `-arm64.apk` 结尾的文件（约 6 MB），
-`-armeabi-v7a.apk` 仅适用于旧款 32 位手机。Windows：选 `.exe` 文件。Linux：
-Debian/Ubuntu 选 `.deb`，其他发行版选 AppImage。桌面安装包也很小，只有几 MB。
+<p align="center">
+  [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+</p>
 
-**听音乐，不折腾——免费、无广告、无需账号。** WaveList 是适用于 Android、
-Windows 和 Linux 的轻量音乐播放器：搜索歌曲、立即播放、创建歌单、下载歌曲
-以便无网络聆听、跟随随歌曲滚动的歌词，还能导入 Spotify 或 YouTube 的公开
-歌单。你的歌单和历史记录保存在你自己的设备上。它体积小，在旧手机上也流畅
-（Android 7.0 及以上）。
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-v0.10.1-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v0.10.1">
+  <img src="https://img.shields.io/badge/Desktop-v0.5.2-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Desktop v0.5.2">
+  <img src="https://img.shields.io/badge/Web-PWA-FF7139?style=flat-square&logo=firefoxbrowser&logoColor=white" alt="Web PWA">
+  <img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-%E4%B8%AA%E4%BA%BA%E5%85%8D%E8%B4%B9%E4%BD%BF%E7%94%A8-6C757D?style=flat-square" alt="许可：个人免费使用">
+</p>
 
-WaveList 是独立的非官方应用，与 YouTube、YouTube Music、Spotify 或 Google
-无关。最新版本始终在 [Releases 页面](https://github.com/iluser/WaveList/releases)
-（本次发布：Android 0.10.0、桌面版 0.4.0）。
+<p align="center">
+  <a href="https://wave.ilwanlabs.com"><img src="https://img.shields.io/badge/%E5%9C%A8%E7%BD%91%E9%A1%B5%E5%9C%A8%E7%BA%BF%E5%90%AC-%E6%97%A0%E9%9C%80%E5%AE%89%E8%A3%85-FF7139?style=for-the-badge&logo=safari&logoColor=white" alt="在网页在线听——无需安装"></a>
+  <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="下载 Android 版"></a>
+  <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD_Windows%2FLinux-%E6%A1%8C%E9%9D%A2%E7%89%88-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="下载 Windows/Linux 版"></a>
+</p>
+
+<p align="center">
+  <img src="https://wave.ilwanlabs.com/og-image.png" width="720" alt="WaveList——听你喜欢的音乐，免费，无需账号">
+</p>
+
+搜一首歌，点一下，就能听。WaveList 从 YouTube Music 的曲库播放音乐，
+自动排好一串听不完的相关歌曲，歌词随音乐逐行滚动（还带翻译），你的
+歌单和播放记录都保存在你自己的设备上——无需账号、没有广告、没有
+追踪。它体积很小（Android 版约 6 MB，Windows 安装包约 2 MB），在
+Android 7.0 及以上的旧手机上也能流畅运行。
+
+> WaveList 是独立的非官方应用，与 YouTube、YouTube Music、Spotify 或
+> Google 没有任何关联。完整说明见[免责声明](#免责声明)。
+
+## 为什么选 WaveList？
+
+- **打开就能听，无需账号。** 不用注册、不用登录、没有广告。打开应用，
+  搜歌，播放。
+- **电台永不停。** 每首歌后面都排着精心挑选的相关歌曲——同一位歌手不会
+  扎堆，你隐藏的歌曲不会再出现——音乐一直流下去，不用你选下一首。
+- **为你准备的每日混搭。** 每天 WaveList 会根据你喜欢和常听的歌编一份
+  歌单，并说明每首歌被选中的理由。内容一整天保持不变，不会中途变样。
+- **歌词是活的。** 歌词逐行与歌曲同步，可以翻译成你的语言，外文字母还
+  附带拉丁字母读音。下载歌曲时歌词也会一并保存。
+- **真正的离线收听。** 下载单曲或整张歌单，没网也能听——包括歌词。
+  下载中断可以续传，不用从头再来。
+- **你的歌单，你做主。** 自己建歌单、标记「喜欢的歌曲」，或者粘贴链接
+  导入 Spotify 和 YouTube 的公开歌单。全部备份成一个文件，换设备也能
+  带走。
+- **轻量又省流量。** 省流量模式会降低音质帮你省流量，应用在内存小的
+  旧手机上也依然流畅。
+- **你的语言。** 界面支持 Bahasa Indonesia、English 和中文——全部内容，
+  包括错误提示。
+
+## 能在哪些设备上用？
+
+| 平台 | 你能得到什么 | 获取方式 |
+| --- | --- | --- |
+| **Android** 7.0+ | 最完整的体验：离线下载、桌面小部件、Android Auto、均衡器、睡眠定时、车载模式、手机本地歌曲、应用内更新 | [下载 APK](https://github.com/iluser/WaveList/releases/latest) |
+| **Windows 与 Linux** | 带歌词的全屏播放器、分层首页、悬浮迷你播放器、键盘快捷键、右键歌曲菜单、歌单导入 | [下载安装包](https://github.com/iluser/WaveList/releases?q=desktop&expanded=true) |
+| **网页 / iPhone** | 什么都不用装：在浏览器打开，或添加到 iPhone 主屏幕，后台播放并用锁屏控制 | [wave.ilwanlabs.com](https://wave.ilwanlabs.com) |
+
+歌单和备份可以在不同平台之间迁移，你可以在手机上开始听，再到电脑上
+继续。
 
 ## 安装方法
 
 ### Android
 
-1. 点击上方的**下载 Android 版**按钮，下载以 `-arm64.apk` 结尾的文件
-   （旧款 32 位手机选 `-armeabi-v7a.apk`）。
-2. 打开下载好的文件，点击**安装**。如果手机询问是否允许从浏览器或文件
-   管理器安装，请为该应用允许。
-3. 如果出现 **Play Protect** 警告，点击**仍然安装**（Install anyway）。
-   对于从 Play 商店之外安装的应用，这个警告很正常——Google 尚未审核
-   WaveList。关键是：只安装来自本官方页面的文件。如果文件来自其他地方，
-   请不要继续。
+1. 点上面的**下载 Android 版**，下载以 `-arm64.apk` 结尾的文件（大多数
+   手机用这个；旧款 32 位手机用 `-armeabi-v7a.apk`）。
+2. 打开下载好的文件，点**安装**。如果手机要求允许从浏览器或文件管理器
+   安装，请为那个应用放行。
+3. 如果 **Play Protect** 显示「建议扫描应用」，点**扫描应用**，让 Google
+   检查一遍，再继续安装。WaveList 已在 Google 正式注册为已验证开发者
+   应用，但每个新版本仍会提示扫描，因为文件是新的——这对从 Play 商店
+   之外安装的应用来说很正常。只从这个官方页面安装。
+
+安装后，WaveList 会在有新版本时提醒你，并能在应用内自行更新。
 
 ### Windows
 
-1. 点击上方的**下载 Windows/Linux 版**按钮，下载 Windows 的 `.exe` 文件。
-2. 打开该文件。如果出现蓝色的 **SmartScreen** 界面（"Windows protected
-   your PC"），点击 **More info** → **Run anyway**。这个警告是因为
-   WaveList 安装包尚未使用付费数字签名，并非检测到病毒。即便如此，也请
-   只从本官方页面下载。
+1. 点上面的**下载 Windows/Linux 版**，下载 `.exe` 文件（约 2 MB）。
+2. 打开它。如果出现蓝色的 **SmartScreen** 画面（「Windows 已保护你的
+   电脑」），点 **More info** → **Run anyway**。这个警告是因为安装包没有
+   付费数字签名，并不是检测到了病毒。
 
 ### Linux
 
-- **Debian/Ubuntu：** 下载 `.deb` 文件，用软件包安装器打开，或运行
+- **Debian/Ubuntu：**下载 `.deb` 文件，用包安装器打开，或运行
   `sudo apt install ./WaveList-Desktop-*.deb`。
-- **其他发行版：** 下载 `.AppImage` 文件，设为可执行
+- **其他发行版：**下载 `.AppImage` 文件，赋予执行权限
   （`chmod +x WaveList-Desktop-*.AppImage`），然后打开它。
+
+## 在网页在线听——无需安装
+
+什么都不想装？打开 **[wave.ilwanlabs.com](https://wave.ilwanlabs.com)**
+就能直接听。这是体验 WaveList 最快的方式，也是 iPhone 上的使用方式：
+
+1. **打开链接**，用任何浏览器都可以——Safari、Chrome、Brave，手机或
+   电脑都行。搜歌，点一下，就能听。无需账号。
+2. **像应用一样安装（可选）。** iPhone：点**分享** → **添加到主屏幕**。
+   Android 或电脑：浏览器菜单 → **安装应用** / **添加到主屏幕**。之后
+   WaveList 会有自己的图标，并全屏运行。
+3. **后台播放。** 息屏或切换到其他应用时音乐继续播放，可以用锁屏控制
+   （包括 AirPods 和蓝牙耳机）。
+4. **功能齐全：**每日混搭、听不完的相关歌曲队列、带翻译和拉丁字母读音
+   的同步歌词、歌单、歌单导入，以及可以迁移到 Android 或桌面应用的备份。
+
+一个诚实的限制：网页版离线下载有限，因为 iOS 可能会清理网页应用的
+存储。想要完整的离线收听，请用 Android 应用。
 
 ## 常见问题
 
 **WaveList 安全吗？**
-请只从上方官方 Releases 页面下载。WaveList 免费、无广告、无需账号，也不
-收集分析或追踪数据；Android 应用内更新在安装前会先验证。Play Protect /
-SmartScreen 警告是因为 WaveList 从官方应用商店之外安装，且安装包尚未使用
-付费数字签名。没有任何应用能诚实地保证 100% 安全，所以请保持谨慎，不要
-安装来自其他来源的 WaveList 文件。
+只从这个官方页面下载。WaveList 免费、无广告、无需账号，不收集分析
+数据也不追踪。Android 应用内更新会在安装前验证真伪，WaveList 也已在
+Google 注册为已验证开发者应用。由于 WaveList 是从官方应用商店之外
+安装的，Play Protect/SmartScreen 警告仍可能出现——在 Play Protect 里
+选**扫描应用**，让 Google 检查一遍。没有任何应用能保证 100% 安全，所以
+不要从其他地方安装 WaveList 的文件。
 
 **为什么不在 Play 商店上架？**
-WaveList 是第三方音乐服务的非官方客户端，Play 商店政策不允许这类应用。
-因此 WaveList 直接通过 Releases 页面分发。
+WaveList 是第三方音乐服务的非官方客户端，Play 商店的政策不允许这类
+应用。所以 WaveList 直接通过 Releases 页面和网页分发。
 
-**能在 iPhone 上用吗？**
-还不能。WaveList 支持 Android、Windows 和 Linux。
+**不装应用能听吗？iPhone 能用吗？**
+都可以——通过网页。在 Safari 打开
+[wave.ilwanlabs.com](https://wave.ilwanlabs.com) 并添加到主屏幕（见
+[在网页在线听](#在网页在线听无需安装)）。你能用到每日混搭、带翻译的
+同步歌词、歌单，以及带锁屏控制的后台播放。网页版离线下载有限，因为
+iOS 可能清理网页应用存储；完整的离线收听请用 Android 应用。
 
 **APK 装不上，为什么？**
-几乎总是选错了文件：大多数手机用 `-arm64.apk`；`-armeabi-v7a.apk` 仅适用于
-旧款 32 位手机。也请确认手机是 Android 7.0 或更新版本。如果下载中途中断，
-删除文件重新下载；如有提示，允许从浏览器/文件管理器安装。
+几乎总是选错了文件：大多数手机需要 `-arm64.apk`，`-armeabi-v7a.apk`
+只适用于旧款 32 位手机。还要确认你的手机是 Android 7.0 或更新版本，
+并在被询问时允许从浏览器或文件管理器安装。如果下载中断，删掉文件
+重新下载。
 
 **歌曲放不出来，怎么办？**
-检查网络连接，然后试试其他歌曲——有时某首歌被音乐服务限制。如果所有歌曲
-都失败，把 WaveList 更新到最新版本。已下载的歌曲无网络也能播放。
+先检查网络连接，再换一首歌试试——偶尔某首歌会被音乐服务限制。如果
+所有歌都失败，把 WaveList 更新到最新版本。已下载的歌曲没网也能继续
+播放。
 
 **换手机，歌单会丢吗？**
-不会。在旧手机打开设置 → 导出备份，再在新手机（或 WaveList 桌面版）导入
-该备份文件。歌单、喜欢的歌曲和历史记录都会迁移；下载文件不会，但可以从
-歌单重新下载。
+不会。在旧设备上打开「设置 → 导出备份」，再在新设备上导入那个备份
+文件——Android、桌面版、网页都可以。歌单、喜欢的歌曲和播放记录都会
+跟过去；下载的音频不会，但可以从恢复的歌单里重新下载。
 
-**我的数据会去哪里？**
-歌单、历史记录、下载和设置保存在你的设备上。为了正常工作，应用会把搜索词
-和歌曲请求发送到 YouTube Music，把歌曲名和艺人名发送到 LRCLIB 以查找歌词，
-在你点击“翻译”时把歌词行发送到翻译服务，并向 GitHub 检查更新。
+**我的数据去哪了？**
+歌单、播放记录、下载和设置都保存在你自己的设备上。为了工作，应用会
+把你的搜索词和歌曲请求发给 YouTube Music，把歌名和歌手发给 LRCLIB
+查找歌词，在你点「翻译」时把歌词行发给翻译服务，并向 GitHub 检查
+更新。没有账号，也没有追踪。
 
-**如何更新？**
-Android：有新版本时 WaveList 会提示，并可在应用内下载；也可以从 Releases
-下载最新 APK 覆盖安装——数据不会丢失。桌面版：在设置 → 更新中检查，或下载
-最新安装包覆盖安装。最新版本始终在 Releases 页面。
+**怎么更新？**
+Android 会在有新版本时提醒你，并能在应用内下载；你也可以从 Releases
+下载最新 APK 覆盖安装——数据不会丢。桌面版在「设置 → 更新」里检查，
+或用最新安装包覆盖安装。网页版永远是最新版，刷新页面即可。
 
 **发现问题？**
-在 [Issues](https://github.com/iluser/WaveList/issues) 报告——请写明你的设备、
-WaveList 版本，以及复现问题的步骤。
+到 [Issues](https://github.com/iluser/WaveList/issues) 反馈——请写明你的
+设备、WaveList 版本，以及问题出现的步骤。
 
 ## 面向开发者
 
@@ -486,6 +558,11 @@ WaveList 桌面版是 `desktop/` 中的 [Tauri v2](https://v2.tauri.app) 伴侣
 剪贴板）、5/10/20 秒淡出的睡眠定时器、分享发布链接按钮，以及流畅的
 Apple 风格动画/过渡（视图过渡、封面共享元素进入歌词屏、列表错峰入场、
 骨架屏微光），并遵循 `prefers-reduced-motion`，窗口失焦/最小化时暂停。
+自 `v0.5.0` 起，点击底部播放器可打开全屏播放器（HD 封面流畅放大、
+歌词 | 队列标签页、文本气泡歌词图标），首页分层呈现（每日混搭横幅、
+继续收听、常听、推荐），歌单导入移至歌单标签页，并新增键盘快捷键、
+右键歌曲菜单、侧边栏快速搜索、带时间预览的拖动进度、音量记忆，以及
+始终置顶的迷你播放器。
 
 **抗限速流代理。** 如 Android 上实测（见*设计决策*），googlevideo 会把
 长的普通 GET 下载限速到约 35 KB/s，太慢而无法流畅播放。因此桌面后端
@@ -728,6 +805,18 @@ karaoke/翻唱/live/remix/sped-up 扣分，除非源标题要求）并带置信�
 歌单 *Top Hits Indonesia* 的 20/20 首，并从公开 YouTube 歌单导入了
 200 首（上限，标记为截断）。
 
+## 网页版（PWA）
+
+[wave.ilwanlabs.com](https://wave.ilwanlabs.com) 是无需安装的 WaveList：
+`web/public/` 中的原生 JS 前端、`web/server.js` 中零依赖的 Node 服务器，
+以及 `web/helper/` 中基于同一 `wavelist-core` 的 Rust 辅助程序
+（search | related | lyrics | resolve | mix | import）。音频流经 512 KB
+分段 Range 抗限速代理，带短期 HMAC 令牌和热门歌曲磁盘缓存。无法播放
+Opus/WebM 的 Safari/iOS 会收到 AAC（itag 140/139），因此仍能播放，并通过
+单个 `<audio>` 元素加 Media Session API 在后台继续播放（预取下一首、
+锁屏 HD 封面）。PWA 可安装到 iPhone/Android 主屏幕；用户数据保存在设备
+`localStorage` 中，备份 JSON 与 Android 版兼容。
+
 ## 路线图
 
 - [x] 搜索 → 播放（Rust 核心 + Media3 播放器）
@@ -742,6 +831,9 @@ karaoke/翻唱/live/remix/sped-up 扣分，除非源标题要求）并带置信�
 - [x] 本地音乐库（MediaStore 文件与在线歌曲混合）
 - [x] 桌面应用（Tauri v2，Linux + Windows），`desktop-v*` 发布由
       GitHub Actions 构建；Android 更新器忽略桌面标签
+- [x] 网页 PWA（wave.ilwanlabs.com）——无需安装在线听，iOS 可添加到
+      主屏幕并后台播放（为 Safari 提供 AAC 通道）、每日混搭、歌词翻译、
+      三种语言的 Android 风格界面
 - [ ] 签名桌面构建（Windows 代码签名）——目前构建未签名；应用内检查
       更新已存在
 - [ ] Chromecast / DLNA——在 `0.7.2-local-cast` 中评估过，故意**不**

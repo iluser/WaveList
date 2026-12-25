@@ -2,120 +2,202 @@
   <img src="assets/logo.svg" width="112" height="112" alt="WaveList logo">
 </p>
 
-# WaveList
-
-[Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+<h1 align="center">WaveList</h1>
 
 <p align="center">
+  <strong>Listen to the music you love — free, no ads, no account.</strong><br>
+  A lightweight music player for Android, Windows, Linux, and the web (iPhone included).
+</p>
+
+<p align="center">
+  [Bahasa Indonesia](README.md) · [English](README.en.md) · [中文](README.zh.md)
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-v0.10.1-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android v0.10.1">
+  <img src="https://img.shields.io/badge/Desktop-v0.5.2-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Desktop v0.5.2">
+  <img src="https://img.shields.io/badge/Web-PWA-FF7139?style=flat-square&logo=firefoxbrowser&logoColor=white" alt="Web PWA">
+  <img src="https://img.shields.io/badge/License-Free_for_personal_use-6C757D?style=flat-square" alt="License: free for personal use">
+</p>
+
+<p align="center">
+  <a href="https://wave.ilwanlabs.com"><img src="https://img.shields.io/badge/Listen_Online_on_the_Web-No_Install-FF7139?style=for-the-badge&logo=safari&logoColor=white" alt="Listen online on the web — no install"></a>
   <a href="https://github.com/iluser/WaveList/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-APK-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Download for Android"></a>
   <a href="https://github.com/iluser/WaveList/releases?q=desktop&expanded=true"><img src="https://img.shields.io/badge/Download_for_Windows%2FLinux-Desktop-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows/Linux"></a>
 </p>
 
-**Which file?** Android: the file ending in `-arm64.apk` for most phones
-(about 6 MB), `-armeabi-v7a.apk` only for old 32-bit phones. Windows: the
-`.exe` file. Linux: `.deb` for Debian/Ubuntu, AppImage for other distros.
-The desktop installers are small too, just a few MB.
+<p align="center">
+  <img src="https://wave.ilwanlabs.com/og-image.png" width="720" alt="WaveList — listen to the music you love, free, no account">
+</p>
 
-**Listen to music without the fuss — free, no ads, no account.** WaveList
-is a lightweight music player for Android, Windows, and Linux: search for
-songs, play them instantly, make playlists, download songs to listen
-without internet, follow lyrics that move with the song, and import public
-playlists from Spotify or YouTube. Your playlists and history stay on your
-own device. It's small and stays comfortable on older phones (Android 7.0
-and up).
+Search for a song, tap it, and it plays. WaveList streams from the YouTube
+Music catalog, lines up an endless queue of related songs, shows lyrics
+that move in time with the music (translation included), and keeps your
+playlists and history on your own device — no account, no ads, no
+tracking. It is small (about 6 MB on Android, about 2 MB for the Windows
+installer) and stays comfortable on older phones, Android 7.0 and up.
 
-WaveList is an independent, unofficial app, not affiliated with YouTube,
-YouTube Music, Spotify, or Google. The latest version is always on the
-[Releases page](https://github.com/iluser/WaveList/releases) (this
-release: Android 0.10.0, Desktop 0.4.0).
+> WaveList is an independent, unofficial app. It is not affiliated with
+> YouTube, YouTube Music, Spotify, or Google. See the
+> [Disclaimer](#disclaimer) for the full note.
+
+## Why WaveList?
+
+- **It just plays, no account.** No sign-up, no login, no ads. Open the
+  app, search, press play.
+- **Radio that never stops.** Every song is followed by a carefully picked
+  queue of related songs — artists do not pile up, and songs you hide stay
+  hidden — so the music keeps flowing without you choosing what is next.
+- **A Daily Mix made for you.** Every day WaveList builds a playlist from
+  the songs you like and play often, with a reason shown for each pick. It
+  stays the same all day instead of changing under you.
+- **Lyrics that feel alive.** Lyrics are synced line by line to the song,
+  can be translated into your language, and foreign scripts get a
+  Latin-letter pronunciation guide. Lyrics are saved along with your
+  downloads.
+- **Real offline listening.** Download a song or a whole playlist and
+  listen without internet — lyrics included. An interrupted download
+  resumes instead of starting over.
+- **Your playlists, your way.** Create your own playlists, mark Liked
+  Songs, or import a public Spotify or YouTube playlist by pasting its
+  link. Back everything up to one file and move it to another device.
+- **Light and data-friendly.** Data-saver modes lower the stream quality
+  so your quota lasts, and the app stays snappy on older phones with
+  little RAM.
+- **Your language.** The interface speaks Bahasa Indonesia, English, and
+  中文 — all of it, error messages included.
+
+## Where can you use it?
+
+| Platform | What you get | Get it |
+| --- | --- | --- |
+| **Android** 7.0+ | The fullest experience: offline downloads, home-screen widget, Android Auto, equalizer, sleep timer, car mode, local files on your phone, in-app updates | [Download the APK](https://github.com/iluser/WaveList/releases/latest) |
+| **Windows & Linux** | Full-screen player with lyrics, layered Home, floating mini-player, keyboard shortcuts, right-click song menus, playlist import | [Download the installer](https://github.com/iluser/WaveList/releases?q=desktop&expanded=true) |
+| **Web / iPhone** | Nothing to install: open it in your browser, or add it to your iPhone Home Screen and listen in the background with lock-screen controls | [wave.ilwanlabs.com](https://wave.ilwanlabs.com) |
+
+Playlists and backups move between platforms, so you can start on your
+phone and continue on your computer.
 
 ## How to install
 
 ### Android
 
-1. Tap the **Download for Android** button above, then download the file
-   ending in `-arm64.apk` (old 32-bit phones: `-armeabi-v7a.apk`).
-2. Open the downloaded file, then tap **Install**. If your phone asks for
+1. Tap **Download for Android** above and download the file ending in
+   `-arm64.apk` (most phones; older 32-bit phones use
+   `-armeabi-v7a.apk`).
+2. Open the downloaded file and tap **Install**. If your phone asks for
    permission to install from your browser or file manager, allow it for
    that app.
-3. If a **Play Protect** warning appears, tap **Install anyway**. This
-   warning is normal for apps installed from outside the Play Store —
-   Google hasn't reviewed WaveList. What matters: only install the file
-   from this official page. If you got the file from somewhere else, don't
-   continue.
+3. If **Play Protect** shows "App scan recommended", tap **Scan app**, let
+   Google check it, then continue installing. WaveList is officially
+   registered as a verified developer app with Google, but each new
+   version is still offered a scan because the file is new — that is
+   normal for apps installed outside the Play Store. Only install files
+   from this official page.
+
+Once installed, WaveList tells you when a new version is out and can
+update itself from inside the app.
 
 ### Windows
 
-1. Tap the **Download for Windows/Linux** button above, then download the
-   Windows `.exe` file.
-2. Open the file. If the blue **SmartScreen** screen appears ("Windows
-   protected your PC"), click **More info** → **Run anyway**. This warning
-   appears because the WaveList installer doesn't use a paid digital
-   signature yet, not because a virus was detected. Still, only download
-   from this official page.
+1. Tap **Download for Windows/Linux** above and download the `.exe` file
+   (about 2 MB).
+2. Open it. If the blue **SmartScreen** screen appears ("Windows protected
+   your PC"), click **More info** → **Run anyway**. This warning appears
+   because the installer does not carry a paid digital signature, not
+   because a virus was found.
 
 ### Linux
 
-- **Debian/Ubuntu:** download the `.deb` file, then open it with your
+- **Debian/Ubuntu:** download the `.deb` file and open it with your
   package installer, or run `sudo apt install ./WaveList-Desktop-*.deb`.
 - **Other distros:** download the `.AppImage` file, make it executable
   (`chmod +x WaveList-Desktop-*.AppImage`), then open it.
 
+## Listen online on the web — no install
+
+Do not want to install anything? Open
+**[wave.ilwanlabs.com](https://wave.ilwanlabs.com)** and start listening.
+It is the fastest way to try WaveList, and the way to use it on iPhone:
+
+1. **Open the link** in any browser — Safari, Chrome, Brave, on your phone
+   or computer. Search for a song, tap it, and it plays. No account.
+2. **Install it like an app (optional).** On iPhone: **Share** →
+   **Add to Home Screen**. On Android or a computer: browser menu →
+   **Install app** / **Add to Home screen**. WaveList then gets its own
+   icon and runs full-screen.
+3. **Background playback.** Music keeps playing with the screen off or
+   while you use other apps, with lock-screen controls (AirPods and
+   Bluetooth headsets included).
+4. **The full feature set comes along:** Daily Mix, the endless related
+   queue, synced lyrics with translation and Latin-letter pronunciation,
+   playlists, playlist import, and backups you can move to the Android or
+   desktop app.
+
+One honest limit: offline downloads on the web are limited because iOS
+can clear web-app storage. For full offline listening, use the Android app.
+
 ## Frequently asked questions
 
 **Is WaveList safe?**
-Only download from the official Releases page above. WaveList is free,
-with no ads, no account, and no analytics or tracking collection; in-app
-Android updates are verified before they're installed. The Play
-Protect/SmartScreen warnings appear because WaveList is installed from
-outside the official app stores and its installer isn't digitally signed
-with a paid certificate yet. No app can honestly be promised 100% safe,
-so stay careful and don't install WaveList files from other sources.
+Only download from this official page. WaveList is free, has no ads and no
+account, and collects no analytics or tracking. In-app updates on Android
+are verified before they install, and WaveList is registered as a
+verified developer app with Google. Play Protect/SmartScreen warnings can
+still appear because WaveList is installed outside the official app
+stores — choose **Scan app** in Play Protect so Google checks it. No app
+can be promised 100% safe, so never install WaveList files from anywhere
+else.
 
-**Why isn't it on the Play Store?**
-WaveList is an unofficial client for a third-party music service, and
-Play Store policy doesn't allow apps like this. That's why WaveList is
-distributed directly through the Releases page.
+**Why is it not on the Play Store?**
+WaveList is an unofficial client for a third-party music service, and Play
+Store policy does not allow apps like this. That is why WaveList is shared
+directly through Releases and the web.
 
-**Does it work on iPhone?**
-Not yet. WaveList is available for Android, Windows, and Linux.
+**Can I listen without installing anything? Does it work on iPhone?**
+Yes to both — through the web. Open [wave.ilwanlabs.com](https://wave.ilwanlabs.com)
+in Safari and add it to your Home Screen (see
+[Listen online on the web](#listen-online-on-the-web--no-install)). You get the Daily Mix,
+synced lyrics with translation, playlists, and background playback with
+lock-screen controls. Offline downloads on the web are limited because iOS
+can clear web-app storage; for full offline listening, use the Android app.
 
-**The APK won't install — why?**
-It's almost always the wrong file: most phones use `-arm64.apk`;
-`-armeabi-v7a.apk` is only for old 32-bit phones. Also make sure your
-phone runs Android 7.0 or newer. If the download was interrupted, delete
-the file and download it again, and allow installs from your
-browser/file manager if asked.
+**The APK will not install. Why?**
+Almost always the wrong file: most phones need `-arm64.apk`;
+`-armeabi-v7a.apk` is only for older 32-bit phones. Also make sure your
+phone runs Android 7.0 or newer, and allow installs from your browser or
+file manager when asked. If the download was interrupted, delete the file
+and download it again.
 
-**A song won't play — what should I do?**
-Check your internet connection, then try another song — sometimes a
+**A song will not play. What now?**
+Check your internet connection, then try another song — occasionally a
 specific song is restricted by the music service. If every song fails,
-update WaveList to the latest version. Downloaded songs still play
+update WaveList to the latest version. Downloaded songs keep playing
 without internet.
 
-**I'm changing phones — will I lose my playlists?**
-You don't have to. On the old phone open Settings → Export backup, then
-import that backup file on the new phone (or in WaveList Desktop).
-Playlists, liked songs, and history move with you; downloaded files
-don't, but they can be downloaded again from their playlists.
+**New phone — do I lose my playlists?**
+You do not have to. On the old device, open Settings → Export backup, then
+import that backup file on the new one — Android, desktop, or web.
+Playlists, liked songs, and history come along; downloaded audio does not,
+but it can be downloaded again from the restored playlists.
 
 **Where does my data go?**
-Playlists, history, downloads, and settings are stored on your device.
-To work, the app sends search words and song requests to YouTube Music,
-song titles and artist names to LRCLIB to find lyrics, lyric lines to a
-translation service when you tap Translation, and checks GitHub for
-updates.
+Playlists, history, downloads, and settings stay on your own device. To
+work, the app sends your search terms and song requests to YouTube Music,
+the song title and artist to LRCLIB to find lyrics, lyric lines to a
+translation service when you tap Translate, and checks GitHub for updates.
+There is no account and no tracking.
 
 **How do I update?**
-Android: WaveList tells you when a new version exists and can download it
-in-app; or download the latest APK from Releases and install it over the
-old one — your data stays. Desktop: check in Settings → Updates, or
-download the latest installer and install it over the old one. The latest
-version is always on the Releases page.
+Android tells you when a new version is out and can download it in the
+app; or download the latest APK from Releases and install it over the old
+one — your data stays. On desktop, check Settings → Updates, or install
+the newest installer over the old one. The web app is always current; just
+reload the page.
 
 **Found a problem?**
 Report it in [Issues](https://github.com/iluser/WaveList/issues) — mention
-your device and WaveList version, and the steps that make the problem
+your device, your WaveList version, and the steps that make the problem
 appear.
 
 ## For developers
@@ -605,7 +687,13 @@ download / clipboard copy), a sleep timer with 5/10/20-second fade, a
 share-release-link button, and smooth Apple-style animation/transitions
 (view transitions, shared-element artwork into the lyrics screen, list
 stagger, skeleton shimmer) that respect `prefers-reduced-motion` and pause
-when the window is unfocused/minimized.
+when the window is unfocused/minimized. Since `v0.5.0` the bottom player
+opens a full-screen player on click (HD artwork growing smoothly,
+Lyrics | Queue tabs, text-bubble lyrics icon), Home is layered (Daily Mix
+hero, continue listening, frequently played, recommendations), playlist
+import lives in the Playlists tab, and there are keyboard shortcuts,
+right-click song menus, sidebar quick search, scrubbing with a time
+preview, persistent volume, and an always-on-top mini-player.
 
 **Anti-throttling stream proxy.** As measured on Android (see *Design
 decisions*), googlevideo throttles long plain-GET downloads to roughly
@@ -877,6 +965,21 @@ probe matched 20/20 tracks of the public *Top Hits Indonesia* Spotify
 playlist and imported 200 tracks (cap, flagged as truncated) from a
 public YouTube playlist.
 
+## Web (PWA)
+
+[wave.ilwanlabs.com](https://wave.ilwanlabs.com) is WaveList with no
+install: a vanilla-JS frontend in `web/public/`, a dependency-free Node
+server in `web/server.js`, and a Rust helper in `web/helper/` built on the
+same `wavelist-core` (search | related | lyrics | resolve | mix | import).
+Streams go through a 512 KB ranged-chunk anti-throttling proxy with
+short-lived HMAC tokens and an on-disk cache for popular songs.
+Safari/iOS, which cannot play Opus/WebM, is served AAC (itag 140/139) so
+it still plays and keeps playing in the background through a single
+`<audio>` element plus the Media Session API (next-song prefetch, HD
+lock-screen artwork). The PWA installs to the iPhone/Android Home Screen;
+user data stays in device `localStorage`, with Android-compatible JSON
+backups.
+
 ## Roadmap
 
 - [x] Search → play (Rust core + Media3 player)
@@ -891,6 +994,9 @@ public YouTube playlist.
 - [x] Local library (MediaStore files mixed with online tracks)
 - [x] Desktop app (Tauri v2, Linux + Windows) with `desktop-v*` releases
       built by GitHub Actions; Android updater ignores desktop tags
+- [x] Web PWA (wave.ilwanlabs.com) — listen online with no install, iOS
+      Home Screen install + background playback (AAC path for Safari),
+      Daily Mix, translated lyrics, Android-style UI in 3 languages
 - [ ] Signed desktop builds (Windows code signing) — builds are unsigned
       for now; in-app update checks already exist
 - [ ] Chromecast / DLNA — evaluated in `0.7.2-local-cast`, deliberately
