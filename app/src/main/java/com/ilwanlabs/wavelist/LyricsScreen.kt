@@ -19,12 +19,15 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -63,6 +66,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -126,6 +130,7 @@ private fun lyricsPalette(): LyricsPalette {
  * bawah. Lirik sinkron per baris (LRCLIB) — bukan per kata; efek sapuan
  * pada baris aktif hanya mengikuti progres durasi baris itu.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LyricsScreen(
     song: Song,
@@ -361,7 +366,10 @@ fun LyricsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         // Latar: gradasi warna dominan + artwork redup + scrim.
         // Tema terang: warna dominan (dipaksa gelap) dicampur ke
         // latar terang dan scrimnya berwarna latar, bukan hitam.
@@ -411,30 +419,15 @@ fun LyricsScreen(
         )
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            // Header ramping: tutup + sumber lirik.
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.semantics {
-                        contentDescription = t("Tutup lirik")
-                    },
-                ) {
-                    GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = palette.fg)
-                }
-                Text(
-                    t("Lirik"),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.fg,
-                    modifier = Modifier.weight(1f),
-                )
-                // Toggle layar tetap menyala: pill berlabel di header,
-                // keadaan aktif terlihat dari ikon matahari + teksnya.
+            // Header ramping: tutup + judul satu baris + sumber lirik.
+            // Font besar: pill layar-menyala + sumber turun ke baris
+            // chip sendiri (FlowRow) supaya judul tidak pecah vertikal
+            // dan chip tidak bertumpuk/kepotong.
+            val largeFont = LocalDensity.current.fontScale >= 1.25f
+            val keepPill = @Composable {
                 Row(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(50))
                         .background(
                             if (keepScreenOn) palette.fg.copy(alpha = 0.92f)
@@ -463,27 +456,68 @@ fun LyricsScreen(
                         fontWeight = FontWeight.Bold,
                         color = if (keepScreenOn) palette.onFg
                         else palette.fg.copy(alpha = 0.85f),
-                        maxLines = 1,
+                        maxLines = 1, softWrap = false,
                     )
                 }
+            }
+            val sourceText = @Composable {
                 if (lyrics != null) {
                     Text(
                         if (synced) tf("Sinkron · %s", lyrics.source) else lyrics.source,
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.fg.copy(alpha = 0.65f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 10.dp, end = 12.dp),
+                        maxLines = 1, softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp).semantics {
+                        contentDescription = t("Tutup lirik")
+                    },
+                ) {
+                    GlyphIcon(Glyph.ChevronDown, Modifier.size(30.dp), tint = palette.fg)
+                }
+                Text(
+                    t("Lirik"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.fg,
+                    maxLines = 1, softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!largeFont) {
+                    keepPill()
+                    Spacer(Modifier.width(10.dp))
+                    sourceText()
+                    Spacer(Modifier.width(4.dp))
+                }
+            }
+            if (largeFont) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    keepPill()
+                    sourceText()
                 }
             }
 
             // Toggle terjemahan + romanisasi (hanya bila lirik ada).
             if (lyrics != null) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     LyricsTogglePill(
                         label = t("Terjemahan"),
@@ -542,11 +576,11 @@ fun LyricsScreen(
 
             // Offset sinkron manual + cari ulang: sumber lirik kadang
             // beda versi intro, jadi geser +-0,5 dtk per lagu (tersimpan).
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (synced) {
                     LyricsTogglePill(label = t("-0,5 dtk"), active = false,
@@ -559,7 +593,10 @@ fun LyricsScreen(
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.fg.copy(alpha = 0.8f), maxLines = 1,
-                        modifier = Modifier.clickable { setOffset(0L) },
+                        softWrap = false,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                            .clickable { setOffset(0L) }
+                            .padding(horizontal = 4.dp, vertical = 14.dp),
                     )
                     LyricsTogglePill(label = t("+0,5 dtk"), active = false,
                         onClick = { setOffset(offsetMs + 500L) })
@@ -670,6 +707,7 @@ fun LyricsScreen(
                                 resumeJob?.cancel()
                                 scope.launch { scrollToActive(animate = true) }
                             }
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 16.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -680,6 +718,7 @@ fun LyricsScreen(
                             color = palette.onFg,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1, softWrap = false,
                         )
                     }
                 }
@@ -766,9 +805,10 @@ private fun LyricLineRow(
         animationSpec = tween(240, easing = LinearEasing), label = "lyricSweep",
     )
 
+    val lyricScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
     val baseStyle = TextStyle(
-        fontSize = 28.sp,
-        lineHeight = 36.sp,
+        fontSize = (28f / lyricScale).sp,
+        lineHeight = (36f / lyricScale).sp,
         fontWeight = if (active || !synced) FontWeight.ExtraBold else FontWeight.Bold,
         color = palette.fg,
     )
@@ -804,8 +844,8 @@ private fun LyricLineRow(
         for (sub in subLines) {
             Text(
                 text = sub,
-                fontSize = 17.sp,
-                lineHeight = 23.sp,
+                fontSize = (17f / lyricScale).sp,
+                lineHeight = (23f / lyricScale).sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.fg.copy(alpha = if (active) 0.88f else 0.72f),
                 modifier = Modifier.padding(top = 3.dp),
@@ -819,6 +859,7 @@ private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit
     val palette = lyricsPalette()
     Row(
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50))
             .background(
                 if (active) palette.fg.copy(alpha = 0.92f)
@@ -841,7 +882,7 @@ private fun LyricsTogglePill(label: String, active: Boolean, onClick: () -> Unit
             fontWeight = FontWeight.Bold,
             color = if (active) palette.onFg
             else palette.fg.copy(alpha = 0.85f),
-            maxLines = 1,
+            maxLines = 1, softWrap = false,
         )
     }
 }
@@ -922,7 +963,8 @@ private fun LyricsControls(
         Row(verticalAlignment = Alignment.CenterVertically) {
             ArtworkImage(
                 song.thumbnailUrl, 168,
-                Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.size(if (LocalDensity.current.fontScale >= 1.25f) 46.dp else 54.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(palette.fg.copy(alpha = 0.12f)),
                 contentDescription = song.title,
             )
@@ -994,13 +1036,13 @@ private fun LyricsControls(
         ) {
             IconButton(
                 onClick = onPrev,
-                modifier = Modifier.size(60.dp).semantics {
+                modifier = Modifier.size(56.dp).semantics {
                     contentDescription = t("Lagu sebelumnya")
                 },
             ) {
                 GlyphIcon(Glyph.Prev, Modifier.size(36.dp), tint = palette.fg)
             }
-            Spacer(Modifier.width(18.dp))
+            Spacer(Modifier.width(12.dp))
             Box(
                 modifier = Modifier.size(68.dp).clip(CircleShape)
                     .background(palette.fg)
@@ -1024,10 +1066,10 @@ private fun LyricsControls(
                     )
                 }
             }
-            Spacer(Modifier.width(18.dp))
+            Spacer(Modifier.width(12.dp))
             IconButton(
                 onClick = onNext,
-                modifier = Modifier.size(60.dp).semantics {
+                modifier = Modifier.size(56.dp).semantics {
                     contentDescription = t("Lagu berikutnya")
                 },
             ) {

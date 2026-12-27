@@ -39,6 +39,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,6 +110,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -2415,31 +2420,31 @@ fun WaveListApp(
                         selected = tab == 0,
                         onClick = { tab = 0; selectedPlaylistId = null },
                         icon = { NavGlyph(Glyph.Home, selected = tab == 0) },
-                        label = { Text(t("Beranda")) },
+                        label = { NavLabel(t("Beranda")) },
                     )
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
                         icon = { NavGlyph(Glyph.Search, selected = tab == 1) },
-                        label = { Text(t("Cari")) },
+                        label = { NavLabel(t("Cari")) },
                     )
                     NavigationBarItem(
                         selected = tab == 2,
                         onClick = { tab = 2 },
                         icon = { NavGlyph(Glyph.List, selected = tab == 2) },
-                        label = { Text(t("Playlist")) },
+                        label = { NavLabel(t("Playlist")) },
                     )
                     NavigationBarItem(
                         selected = tab == 3,
                         onClick = { tab = 3; selectedPlaylistId = null },
                         icon = { NavGlyph(Glyph.Folder, selected = tab == 3) },
-                        label = { Text(t("Lokal")) },
+                        label = { NavLabel(t("Lokal")) },
                     )
                     NavigationBarItem(
                         selected = tab == 4,
                         onClick = { tab = 4 },
                         icon = { NavGlyph(Glyph.Download, selected = tab == 4) },
-                        label = { Text(t("Unduhan")) },
+                        label = { NavLabel(t("Unduhan")) },
                     )
                 }
             }
@@ -2531,7 +2536,7 @@ fun WaveListApp(
                         )
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = { doSearch(query) }, enabled = !searching) {
-                            Text(t("Cari"))
+                            Text(t("Cari"), maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -3832,6 +3837,35 @@ fun PlaylistDetailScreen(
 // Baris lagu, mini-player, layar player
 // ---------------------------------------------------------------------------
 
+
+/**
+ * Label tab bawah: satu baris selalu. Skala font label dibatasi (bukan
+ * mengunci font aplikasi) supaya "Playlists"/"Downloads" tidak pecah
+ * dua baris saat font sistem dibesarkan; isi layar tetap mengikuti
+ * font sistem sepenuhnya.
+ */
+@Composable
+fun NavLabel(text: String) {
+    val density = LocalDensity.current
+    val capped = Density(density.density, density.fontScale.coerceAtMost(1.15f))
+    CompositionLocalProvider(LocalDensity provides capped) {
+        Text(
+            text,
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** True bila font sistem besar / layar sempit: aksi baris lagu dilipat. */
+@Composable
+fun rememberCompactActions(maxWidthDp: Float): Boolean {
+    val fontScale = LocalDensity.current.fontScale
+    return fontScale >= 1.25f || maxWidthDp < 360f
+}
+
 @Composable
 fun EmptyState(title: String, body: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
     Column(
@@ -3880,130 +3914,170 @@ fun SongRow(
         animationSpec = tween(350),
         label = "songRowBg",
     )
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(
-                onClickLabel = tf("Putar %s oleh %s", song.title, song.artist),
-                onClick = onClick,
-            )
-            .background(rowBg)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
+    // Font besar / layar sempit: judul+artis dapat ruang prioritas,
+    // aksi sekunder (tambah/unduh/hapus/sembunyikan) dilipat ke menu
+    // overflow supaya judul tidak terpotong jadi "S...".
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val compact = rememberCompactActions(maxWidth.value)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(
+                    onClickLabel = tf("Putar %s oleh %s", song.title, song.artist),
+                    onClick = onClick,
+                )
+                .background(rowBg)
+                .padding(horizontal = if (compact) 12.dp else 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            GlyphIcon(
-                Glyph.Note, Modifier.size(24.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            ArtworkImage(song.thumbnailUrl, 168, Modifier.fillMaxSize())
-            if (resolving) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-            else if (isCurrent) AnimatedPlayPauseIcon(
-                isPlaying, Modifier.size(26.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                song.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                listOf(song.artist, song.album).filter { !it.isNullOrBlank() }.joinToString(" • "),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                fmtTime(song.durationSeconds.toLong()) + when {
-                    song.isLocal -> t(" · lokal di HP, tanpa kuota")
-                    downloaded && DownloadEngine.hasSavedLyrics(song.videoId) ->
-                        t(" · terunduh · lirik tersimpan, bisa offline")
-                    downloaded -> t(" · terunduh, bisa offline")
-                    else -> ""
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (downloaded || song.isLocal) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
-        }
-        HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(48.dp))
-        IconButton(
-            onClick = onAddToPlaylist,
-            modifier = Modifier.size(48.dp).semantics {
-                contentDescription = t("Tambah ke playlist")
-            },
-        ) {
-            GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        // Lagu lokal sudah di HP: tombol unduh tidak ditampilkan.
-        if (onDownload != null && !song.isLocal) {
-            DownloadButton(
-                downloaded = downloaded,
-                state = downloadState,
-                onDownload = onDownload,
-            )
-        }
-        if (onRemove != null) {
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(48.dp).semantics {
-                    contentDescription = removeLabel
-                        ?: t("Hapus lagu ini dari playlist")
-                },
+            Box(
+                modifier = Modifier.size(if (compact) 48.dp else 56.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
-                GlyphIcon(Glyph.Trash, Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                GlyphIcon(
+                    Glyph.Note, Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                ArtworkImage(song.thumbnailUrl, 168, Modifier.fillMaxSize())
+                if (resolving) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                else if (isCurrent) AnimatedPlayPauseIcon(
+                    isPlaying, Modifier.size(26.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
-        }
-        // Menu sembunyikan lagu/artis dari Mix & radio (lagu online saja;
-        // lagu lokal tidak pernah ditawarkan rekomendasi).
-        if (!song.isLocal && (onHideSong != null || onHideArtist != null)) {
-            var menuOpen by remember { mutableStateOf(false) }
-            Box {
+            Spacer(Modifier.width(if (compact) 10.dp else 12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isCurrent) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    listOf(song.artist, song.album).filter { !it.isNullOrBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    fmtTime(song.durationSeconds.toLong()) + when {
+                        song.isLocal -> t(" · lokal di HP, tanpa kuota")
+                        downloaded && DownloadEngine.hasSavedLyrics(song.videoId) ->
+                            t(" · terunduh · lirik tersimpan, bisa offline")
+                        downloaded -> t(" · terunduh, bisa offline")
+                        else -> ""
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (downloaded || song.isLocal) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            HeartButton(liked = liked, onToggle = onToggleLike, modifier = Modifier.size(48.dp))
+            if (!compact) {
                 IconButton(
-                    onClick = { menuOpen = true },
+                    onClick = onAddToPlaylist,
                     modifier = Modifier.size(48.dp).semantics {
-                        contentDescription = t("Opsi lagu lainnya")
+                        contentDescription = t("Tambah ke playlist")
                     },
                 ) {
-                    GlyphIcon(Glyph.More, Modifier.size(22.dp),
+                    GlyphIcon(Glyph.Plus, Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    if (onHideSong != null) {
-                        DropdownMenuItem(
-                            text = { Text(t("Sembunyikan lagu ini")) },
-                            onClick = { menuOpen = false; onHideSong() },
-                        )
+                // Lagu lokal sudah di HP: tombol unduh tidak ditampilkan.
+                if (onDownload != null && !song.isLocal) {
+                    DownloadButton(
+                        downloaded = downloaded,
+                        state = downloadState,
+                        onDownload = onDownload,
+                    )
+                }
+                if (onRemove != null) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.size(48.dp).semantics {
+                            contentDescription = removeLabel
+                                ?: t("Hapus lagu ini dari playlist")
+                        },
+                    ) {
+                        GlyphIcon(Glyph.Trash, Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (onHideArtist != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(tf(
-                                    "Sembunyikan artis %s",
-                                    hiddenArtistDisplay(song.artist),
-                                ))
-                            },
-                            onClick = { menuOpen = false; onHideArtist() },
-                        )
+                }
+            }
+            val hasOverflow = compact || (!song.isLocal &&
+                (onHideSong != null || onHideArtist != null))
+            if (hasOverflow) {
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        modifier = Modifier.size(48.dp).semantics {
+                            contentDescription = t("Opsi lagu lainnya")
+                        },
+                    ) {
+                        GlyphIcon(Glyph.More, Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        if (compact) {
+                            DropdownMenuItem(
+                                text = { Text(t("Tambah ke playlist")) },
+                                onClick = { menuOpen = false; onAddToPlaylist() },
+                            )
+                            if (onDownload != null && !song.isLocal) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            when {
+                                                downloaded -> t("Sudah terunduh")
+                                                downloadState is DownloadState.Failed ->
+                                                    t("Unduhan gagal. Ketuk untuk mencoba lagi.")
+                                                else -> t("Unduh lagu ini")
+                                            },
+                                        )
+                                    },
+                                    onClick = { menuOpen = false; onDownload() },
+                                )
+                            }
+                            if (onRemove != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(removeLabel
+                                            ?: t("Hapus lagu ini dari playlist"))
+                                    },
+                                    onClick = { menuOpen = false; onRemove() },
+                                )
+                            }
+                        }
+                        if (!song.isLocal && onHideSong != null) {
+                            DropdownMenuItem(
+                                text = { Text(t("Sembunyikan lagu ini")) },
+                                onClick = { menuOpen = false; onHideSong() },
+                            )
+                        }
+                        if (!song.isLocal && onHideArtist != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(tf(
+                                        "Sembunyikan artis %s",
+                                        hiddenArtistDisplay(song.artist),
+                                    ))
+                                },
+                                onClick = { menuOpen = false; onHideArtist() },
+                            )
+                        }
                     }
                 }
             }
@@ -4056,7 +4130,9 @@ fun MiniPlayer(
                 } else Modifier
                 ArtworkImage(
                     song.thumbnailUrl, 144,
-                    artworkModifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
+                    artworkModifier
+                        .size(if (LocalDensity.current.fontScale >= 1.25f) 42.dp else 48.dp)
+                        .clip(RoundedCornerShape(8.dp)),
                 )
                 Spacer(Modifier.width(12.dp))
                 AnimatedContent(
@@ -4085,7 +4161,7 @@ fun MiniPlayer(
                 }
                 IconButton(
                     onClick = onToggle,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.size(48.dp).semantics {
                         contentDescription = if (isPlaying) {
                             t("Jeda")
                         } else {
@@ -4097,7 +4173,7 @@ fun MiniPlayer(
                 }
                 IconButton(
                     onClick = onNext,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.size(48.dp).semantics {
                         contentDescription = t("Lagu berikutnya")
                     },
                 ) {
@@ -4106,7 +4182,7 @@ fun MiniPlayer(
                 // X = hentikan total + tutup mini-player (bukan jeda).
                 IconButton(
                     onClick = onStop,
-                    modifier = Modifier.semantics {
+                    modifier = Modifier.size(48.dp).semantics {
                         contentDescription = t("Hentikan musik")
                     },
                 ) {
@@ -4277,7 +4353,8 @@ fun PlayerScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(t("Sedang diputar"),
-                                style = MaterialTheme.typography.titleMedium)
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (queueLabel.isNotBlank()) {
                                 Text(
                                     tf("dari %s", queueLabel),
@@ -4292,6 +4369,7 @@ fun PlayerScreen(
                                 sleepLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = primary,
+                                maxLines = 1, softWrap = false,
                             )
                         }
                         IconButton(
@@ -4384,8 +4462,10 @@ fun PlayerScreen(
                         HeartButton(
                             liked = liked, onToggle = onToggleLike,
                             iconSize = 28.dp, unlikedTint = muted,
+                            modifier = Modifier.size(48.dp),
                         )
-                        IconButton(
+                        val playerCompact = LocalDensity.current.fontScale >= 1.25f
+                        if (!playerCompact) IconButton(
                             onClick = onAddToPlaylist,
                             modifier = Modifier.semantics {
                                 contentDescription = t("Tambah ke playlist")
@@ -4394,7 +4474,7 @@ fun PlayerScreen(
                             GlyphIcon(Glyph.Plus, Modifier.size(28.dp), tint = muted)
                         }
                         if (!song.isLocal) {
-                            DownloadButton(
+                            if (!playerCompact) DownloadButton(
                                 downloaded = song.videoId in downloadedIds,
                                 state = downloadState(song),
                                 onDownload = { onDownloadSong(song) },
@@ -4417,6 +4497,30 @@ fun PlayerScreen(
                                     expanded = playerMenuOpen,
                                     onDismissRequest = { playerMenuOpen = false },
                                 ) {
+                                    if (playerCompact) {
+                                        DropdownMenuItem(
+                                            text = { Text(t("Tambah ke playlist")) },
+                                            onClick = {
+                                                playerMenuOpen = false
+                                                onAddToPlaylist()
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (song.videoId in downloadedIds) {
+                                                        t("Sudah terunduh")
+                                                    } else {
+                                                        t("Unduh lagu ini")
+                                                    },
+                                                )
+                                            },
+                                            onClick = {
+                                                playerMenuOpen = false
+                                                onDownloadSong(song)
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(t("Sembunyikan lagu ini")) },
                                         onClick = {
@@ -4583,7 +4687,7 @@ fun PlayerScreen(
                             tint = MaterialTheme.colorScheme.onPrimary,
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(t("Antrean"))
+                        Text(t("Antrean"), maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onOpenLyrics,
@@ -4591,7 +4695,7 @@ fun PlayerScreen(
                     ) {
                         GlyphIcon(Glyph.Lyrics, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(t("Lirik"))
+                        Text(t("Lirik"), maxLines = 1, softWrap = false)
                     }
                 }
                 // Stop eksplisit, beda dari jeda: musik berhenti total,
@@ -4620,12 +4724,15 @@ fun PlayerScreen(
                         t("Berikutnya"),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1, softWrap = false,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         tf("%d lagu di antrean", queue.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (relatedLoading) {
                         Spacer(Modifier.width(10.dp))
