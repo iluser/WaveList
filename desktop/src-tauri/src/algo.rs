@@ -92,13 +92,16 @@ impl From<wavelist_core::TranslationChunk> for TranslationChunkDto {
     }
 }
 
-/// Kurasi kandidat radio/related: dedup versi, batas per artis,
-/// spacing artis, filter durasi — semua di core. `exclude_ids`
-/// adalah lagu yang sudah dikenal antrean/konteks.
+/// Kurasi kandidat radio/related: dedup versi, tolak judul sama
+/// dengan `exclude_songs` (pemicu/antrean saat ini) + duplikat
+/// judul dalam batch, batas per artis, spacing artis, filter
+/// durasi — semua di core. `exclude_ids` adalah lagu yang sudah
+/// dikenal antrean/konteks.
 #[tauri::command]
 pub async fn curate_songs(
     candidates: Vec<Song>,
     exclude_ids: Vec<String>,
+    exclude_songs: Vec<Song>,
     hidden_ids: Vec<String>,
     hidden_artists: Vec<String>,
     limit: u32,
@@ -107,12 +110,24 @@ pub async fn curate_songs(
         Ok(wavelist_core::curate_songs(
             candidates,
             exclude_ids,
+            exclude_songs,
             hidden_ids,
             hidden_artists,
             limit,
         ))
     })
     .await
+}
+
+/// Antrean konteks hasil pencarian: sesudah lagu terpilih, buang
+/// judul sama dengan terpilih + duplikat judul sesamanya (core).
+/// Playlist buatan pengguna tidak lewat command ini.
+#[tauri::command]
+pub async fn search_queue_context(
+    songs: Vec<Song>,
+    selected_index: u32,
+) -> Result<Vec<Song>, String> {
+    blocking(move || Ok(wavelist_core::search_queue_context(songs, selected_index))).await
 }
 
 /// Urutan shuffle-bag: tiap lagu muncul sekali sebelum kantong
@@ -180,6 +195,7 @@ pub async fn mix_seed_weights(items: Vec<MixSeedWeightInput>) -> Result<Vec<f64>
 pub async fn daily_mix_blend(
     groups: Vec<MixGroupDto>,
     yesterday_ids: Vec<String>,
+    exclude_songs: Vec<Song>,
     hidden_ids: Vec<String>,
     hidden_artists: Vec<String>,
     limit: u32,
@@ -190,6 +206,7 @@ pub async fn daily_mix_blend(
             wavelist_core::daily_mix_blend(
                 groups,
                 yesterday_ids,
+                exclude_songs,
                 hidden_ids,
                 hidden_artists,
                 limit,

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::{clean_lyrics_title, first_artist, normalize, MixGroup, MixPick, Song, TranslationChunk};
+use crate::{first_artist, normalize, MixGroup, MixPick, Song, TranslationChunk};
 
 /// Kunci artis ternormalisasi: artis pertama, tanpa akhiran " - Topic"
 /// kanal YouTube. Artis kosong diberi kunci unik per lagu supaya lagu
@@ -20,33 +20,129 @@ pub(crate) fn artist_key(song: &Song) -> String {
     }
 }
 
-/// Kunci judul ternormalisasi untuk dedup versi: segmen kurung
-/// non-judul dibuang (feat./official/live/remix/cover di dalam kurung
-/// lewat clean_lyrics_title) dan kata versi di ekor judul
-/// ("Song - Live", "Song Remix") juga dibuang, supaya versi studio,
-/// single, album, dan live lagu yang sama terhitung satu.
-pub(crate) fn title_key(song: &Song) -> String {
-    let t = normalize(&clean_lyrics_title(&song.title));
-    let mut tokens: Vec<&str> = t.split_whitespace().collect();
-    const VERSION_WORDS: &[&str] = &[
-        "live", "remix", "cover", "karaoke", "acoustic", "instrumental",
-        "nightcore", "slowed", "sped", "up", "official", "audio", "video",
-        "lyric", "lyrics", "visualizer", "remaster", "remastered",
-    ];
-    while tokens.len() > 1 {
-        match tokens.last() {
-            Some(w) if VERSION_WORDS.contains(w) => {
-                tokens.pop();
+/// Kata penanda versi/sampah judul: bukan bagian judul asli lagu.
+/// Dipakai membuang segmen kurung, ekor " - ..."/" | ...", dan token
+/// versi di ekor/awal judul saat membuat kunci judul.
+const TITLE_JUNK_WORDS: &[&str] = &[
+    "feat", "ft", "featuring", "official", "audio", "video", "lyric",
+    "lyrics", "lirik", "remaster", "remastered", "visualizer", "mv",
+    "hd", "4k", "8k", "explicit", "clean", "version", "ver", "live",
+    "acoustic", "akustik", "remix", "sped", "slowed", "nightcore",
+    "instrumental", "karaoke", "cover", "single", "album", "edit",
+    "radio", "mono", "stereo", "ost", "soundtrack", "tiktok", "viral",
+    "trending", "full", "song", "music", "reverb", "bass", "boosted",
+    "8d", "ncs", "terjemahan", "translation",
+];
+
+fn title_segment_is_junk(segment: &str) -> bool {
+    let norm = normalize(segment);
+    !norm.is_empty()
+        && norm
+            .split_whitespace()
+            .any(|w| TITLE_JUNK_WORDS.contains(&w))
+}
+
+/// Buang segmen kurung (...) / [...] / {...} yang berisi kata versi/
+/// sampah (feat./official/cover/karaoke/live/remaster/dsb). Segmen
+/// kurung yang merupakan bagian judul asli (mis. "(Part 2)") dipertahankan.
+/// Semua segmen diperiksa, bukan berhenti di segmen pertama.
+fn strip_junk_brackets(title: &str) -> String {
+    let mut t = title.to_string();
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        let mut from = 0usize;
+        loop {
+            let Some(rel) = t[from..].find(open) else { break };
+            let i = from + rel;
+            let Some(rel_j) = t[i..].find(close) else { break };
+            let j = i + rel_j;
+            if title_segment_is_junk(&t[i + 1..j]) {
+                t.replace_range(i..=j, " ");
+                from = i;
+            } else {
+                from = j + close.len_utf8();
             }
-            _ => break,
         }
     }
+    t
+}
+
+/// Kunci judul ternormalisasi untuk dedup judul sama (beda penyanyi
+/// tetap terhitung judul sama): segmen kurung sampah dibuang, ekor
+/// feat./ft. dibuang, ekor " - ..."/" | ..." berisi kata versi
+/// dibuang, token versi di awal/ekor dibuang, token berulang
+/// berurutan dilipat ("Stecu Stecu" = "Stecu"), diakritik + kapital
+/// dilipat lewat normalize. Judul yang sesudah dibersihkan kosong
+/// diberi kunci unik per lagu supaya tidak saling memblokir.
+pub(crate) fn title_key_of(title: &str, video_id: &str) -> String {
+    let mut t = strip_junk_brackets(title);
+    // Ekor feat./ft./featuring di luar kurung.
+    let lower = t.to_lowercase();
+    for marker in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
+        if let Some(i) = lower.find(marker) {
+            t.truncate(i);
+            break;
+        }
+    }
+    // Ekor " - ..." / " | ..." berisi kata versi/sampah dibuang;
+    // ekor lain (mis. " - Part 2") adalah bagian judul, dipertahankan.
+    for sep in [" - ", " | ", " – ", " — "] {
+        if let Some(i) = t.find(sep) {
+            if title_segment_is_junk(&t[i + sep.len()..]) {
+                t.truncate(i);
+            }
+        }
+    }
+    // Token versi kuat di ekor/awal saja yang dibuang sebagai token
+    // lepas; kata lemah ("song", "radio", "single") hanya sampah
+    // bila berada di segmen kurung/ekor pemisah, bukan judul asli
+    // seperti "Love Song" atau "Single Ladies".
+    const TAIL_WORDS: &[&str] = &[
+        "live", "remix", "cover", "karaoke", "acoustic", "akustik",
+        "instrumental", "nightcore", "slowed", "sped", "official",
+        "audio", "video", "lyric", "lyrics", "lirik", "visualizer",
+        "remaster", "remastered", "version", "ver", "edit", "viral",
+        "tiktok", "trending", "reverb", "mv", "hd", "4k",
+    ];
+    const HEAD_WORDS: &[&str] = &["cover", "karaoke", "official", "dj"];
+    let norm = normalize(&t);
+    let mut tokens: Vec<&str> = norm.split_whitespace().collect();
+    // Token versi di ekor: "Song Cover", "Song Official Audio",
+    // "Song Sped Up", "Song Viral 2026" (tahun ekor ikut dibuang
+    // hanya bila sebelumnya ada kata sampah).
+    loop {
+        if tokens.len() <= 1 {
+            break;
+        }
+        let last = tokens[tokens.len() - 1];
+        let is_year = last.len() == 4 && last.chars().all(|c| c.is_ascii_digit());
+        if TAIL_WORDS.contains(&last)
+            || last == "up"
+            || (is_year
+                && tokens.len() > 2
+                && TAIL_WORDS.contains(&tokens[tokens.len() - 2]))
+        {
+            tokens.pop();
+        } else {
+            break;
+        }
+    }
+    // Token versi di awal: "Cover Song", "Karaoke Song", "DJ Song"
+    // (awalan genre DJ bukan judul asli lagu yang di-remix).
+    while tokens.len() > 1 && HEAD_WORDS.contains(&tokens[0]) {
+        tokens.remove(0);
+    }
+    // Lipat token berulang berurutan: "stecu stecu" -> "stecu".
+    tokens.dedup();
     let key = tokens.join(" ");
     if key.is_empty() {
-        format!("id:{}", song.video_id)
+        format!("id:{video_id}")
     } else {
         key
     }
+}
+
+pub(crate) fn title_key(song: &Song) -> String {
+    title_key_of(&song.title, &song.video_id)
 }
 
 pub(crate) fn song_dedup_key(song: &Song) -> String {
@@ -81,6 +177,7 @@ fn duration_ok(duration_seconds: u32) -> bool {
 struct PoolItem<T> {
     value: T,
     artist: String,
+    title: String,
     yesterday: bool,
 }
 
@@ -97,15 +194,40 @@ struct PoolItem<T> {
 struct Curator<T> {
     selected: Vec<T>,
     selected_artists: Vec<String>,
+    selected_titles: Vec<String>,
     remaining: Vec<PoolItem<T>>,
 }
 
 impl<T> Curator<T> {
     fn new(remaining: Vec<PoolItem<T>>) -> Self {
-        Curator { selected: Vec::new(), selected_artists: Vec::new(), remaining }
+        Curator {
+            selected: Vec::new(),
+            selected_artists: Vec::new(),
+            selected_titles: Vec::new(),
+            remaining,
+        }
     }
 
-    fn pass(&mut self, limit: usize, spacing: bool, window: bool, allow_yesterday: bool) {
+    /// Lanjutkan dari pilihan yang sudah ada (pengisian bertahap
+    /// sesudah pool ketat habis): spacing artis + judul terakhir
+    /// pilihan sebelumnya tetap dihormati.
+    fn continuing(
+        selected: Vec<T>,
+        selected_artists: Vec<String>,
+        selected_titles: Vec<String>,
+        remaining: Vec<PoolItem<T>>,
+    ) -> Self {
+        Curator { selected, selected_artists, selected_titles, remaining }
+    }
+
+    fn pass(
+        &mut self,
+        limit: usize,
+        spacing: bool,
+        window: bool,
+        block_adjacent_title: bool,
+        allow_yesterday: bool,
+    ) {
         loop {
             let mut progress = false;
             let mut i = 0;
@@ -117,6 +239,14 @@ impl<T> Curator<T> {
                 }
                 if spacing
                     && self.selected_artists.iter().rev().take(2).any(|a| a == &item.artist)
+                {
+                    i += 1;
+                    continue;
+                }
+                // Judul sama tidak pernah berurutan selama masih ada
+                // kandidat judul lain (pool longgar duplikat judul).
+                if block_adjacent_title
+                    && self.selected_titles.last() == Some(&item.title)
                 {
                     i += 1;
                     continue;
@@ -136,6 +266,7 @@ impl<T> Curator<T> {
                 }
                 let item = self.remaining.remove(i);
                 self.selected_artists.push(item.artist);
+                self.selected_titles.push(item.title);
                 self.selected.push(item.value);
                 progress = true;
             }
@@ -145,20 +276,36 @@ impl<T> Curator<T> {
         }
     }
 
-    fn run(mut self, limit: usize) -> Vec<T> {
+    /// [allow_adjacent_title] false = judul sama berurutan tidak
+    /// pernah dipilih pada putaran ini; sisa pool dikembalikan
+    /// supaya pemanggil bisa mencobanya lagi sesudah pool lain.
+    fn run_parts(
+        mut self,
+        limit: usize,
+        allow_adjacent_title: bool,
+    ) -> (Vec<T>, Vec<String>, Vec<String>, Vec<PoolItem<T>>) {
         if limit == 0 {
-            return Vec::new();
+            return (self.selected, self.selected_artists, self.selected_titles, self.remaining);
         }
-        for (spacing, window) in [(true, true), (false, true), (false, false)] {
-            self.pass(limit, spacing, window, false);
+        // Tingkat terakhir (judul sama berurutan diizinkan) hanya
+        // tercapai bila semua kandidat tersisa berjudul sama dengan
+        // lagu terakhir — antrean tidak kosong, lagu sama persis
+        // (videoId sama) tetap tidak pernah masuk dua kali.
+        let tiers: &[(bool, bool, bool)] = if allow_adjacent_title {
+            &[(true, true, true), (false, true, true), (false, false, true), (false, false, false)]
+        } else {
+            &[(true, true, true), (false, true, true), (false, false, true)]
+        };
+        for &(spacing, window, block_title) in tiers {
+            self.pass(limit, spacing, window, block_title, false);
             if self.selected.len() * 2 < limit {
-                self.pass(limit, spacing, window, true);
+                self.pass(limit, spacing, window, block_title, true);
             }
             if self.selected.len() >= limit {
                 break;
             }
         }
-        self.selected
+        (self.selected, self.selected_artists, self.selected_titles, self.remaining)
     }
 }
 
@@ -166,9 +313,99 @@ impl<T> Curator<T> {
 // Kurasi radio/antrean
 // ---------------------------------------------------------------------------
 
+/// Pool bertingkat menurut kunci judul:
+/// - ketat: judul tidak sama dengan lagu pemicu/baru diputar
+///   (exclude_songs) dan unik dalam batch;
+/// - duplikat judul: judul sama dengan lagu lain dalam batch
+///   (beda penyanyi), tapi bukan judul pemicu;
+/// - judul pemicu: judul sama dengan pemicu/baru diputar.
+/// Dua tingkat longgar hanya dipakai bila pool ketat menghasilkan
+/// kurang dari batch minimum (3 lagu) — pemanggil radio diharapkan
+/// mengambil kandidat dari seed lain dulu sebelum antrean kosong,
+/// jadi batch ketat yang pendek dikembalikan apa adanya.
+struct TierPools<T> {
+    strict: Vec<PoolItem<T>>,
+    dup_title: Vec<PoolItem<T>>,
+    excluded_title: Vec<PoolItem<T>>,
+}
+
+fn build_tier_pools<T>(
+    items: Vec<(T, Song, bool)>,
+    exclude_songs: &[Song],
+) -> TierPools<T> {
+    let excluded_titles: HashSet<String> =
+        exclude_songs.iter().map(title_key).collect();
+    let mut seen_versions: HashSet<String> = HashSet::new();
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    let mut pools = TierPools {
+        strict: Vec::new(),
+        dup_title: Vec::new(),
+        excluded_title: Vec::new(),
+    };
+    for (value, song, yesterday) in items {
+        // Versi lagu yang sama persis (judul + artis sama) tidak
+        // pernah masuk dua kali, di tingkat mana pun.
+        if !seen_versions.insert(song_dedup_key(&song)) {
+            continue;
+        }
+        let item = PoolItem {
+            value,
+            artist: artist_key(&song),
+            title: title_key(&song),
+            yesterday,
+        };
+        if excluded_titles.contains(&item.title) {
+            pools.excluded_title.push(item);
+        } else if seen_titles.insert(item.title.clone()) {
+            pools.strict.push(item);
+        } else {
+            pools.dup_title.push(item);
+        }
+    }
+    pools
+}
+
+fn run_tier_pools<T>(pools: TierPools<T>, limit: usize) -> Vec<T> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let (mut selected, mut artists, mut titles, _) =
+        Curator::new(pools.strict).run_parts(limit, true);
+    // Batch minimum supaya refill radio tidak langsung kosong:
+    // longgarkan bertahap (duplikat judul dulu, judul pemicu
+    // terakhir) hanya sampai 3 lagu, bukan sampai limit — sisa
+    // kebutuhan diisi pemanggil dari kandidat/seed lain. Judul
+    // sama berurutan dihindari selama pool lain masih punya
+    // judul berbeda; tingkat paling longgar hanya bila memang
+    // tidak ada pilihan lain.
+    let min_batch = limit.min(3);
+    if selected.len() >= min_batch {
+        return selected;
+    }
+    let mut dup = pools.dup_title;
+    let mut excluded = pools.excluded_title;
+    for allow_adjacent in [false, true] {
+        for pool in [&mut dup, &mut excluded] {
+            if selected.len() >= min_batch {
+                return selected;
+            }
+            let taken = std::mem::take(pool);
+            let (sel, art, tit, remaining) =
+                Curator::continuing(selected, artists, titles, taken)
+                    .run_parts(min_batch, allow_adjacent);
+            selected = sel;
+            artists = art;
+            titles = tit;
+            *pool = remaining;
+        }
+    }
+    selected
+}
+
 pub(crate) fn curate_songs_impl(
     candidates: Vec<Song>,
     exclude_ids: &[String],
+    exclude_songs: &[Song],
     hidden_ids: &[String],
     hidden_artists: &[String],
     limit: u32,
@@ -177,6 +414,7 @@ pub(crate) fn curate_songs_impl(
         .iter()
         .chain(hidden_ids.iter())
         .map(|s| s.as_str())
+        .chain(exclude_songs.iter().map(|s| s.video_id.as_str()))
         .collect();
     let hidden: HashSet<String> = hidden_artists
         .iter()
@@ -184,8 +422,7 @@ pub(crate) fn curate_songs_impl(
         .filter(|a| !a.is_empty())
         .collect();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut pool: Vec<PoolItem<Song>> = Vec::new();
+    let mut items: Vec<(Song, Song, bool)> = Vec::new();
     for song in candidates {
         if song.video_id.is_empty() || excluded.contains(song.video_id.as_str()) {
             continue;
@@ -196,13 +433,41 @@ pub(crate) fn curate_songs_impl(
         if !seen_ids.insert(song.video_id.clone()) {
             continue;
         }
-        if !seen_keys.insert(song_dedup_key(&song)) {
+        items.push((song.clone(), song, false));
+    }
+    run_tier_pools(build_tier_pools(items, exclude_songs), limit as usize)
+}
+
+/// Antrean konteks hasil pencarian: lagu terpilih dan lagu sebelum
+/// dia dipertahankan apa adanya (urutan hasil cari), sisa sesudah
+/// lagu terpilih dibuang yang berkunci judul sama dengan lagu
+/// terpilih dan duplikat kunci judul sesamanya (versi judul sama
+/// beda penyanyi tidak lagi berderet sesudahnya). Playlist buatan
+/// pengguna TIDAK lewat fungsi ini.
+pub(crate) fn search_queue_context_impl(
+    songs: Vec<Song>,
+    selected_index: usize,
+) -> Vec<Song> {
+    if songs.is_empty() {
+        return songs;
+    }
+    let selected = selected_index.min(songs.len() - 1);
+    let selected_title = title_key(&songs[selected]);
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    seen_titles.insert(selected_title);
+    let mut seen_ids: HashSet<String> =
+        songs[..=selected].iter().map(|s| s.video_id.clone()).collect();
+    let mut out: Vec<Song> = songs[..=selected].to_vec();
+    for song in songs.into_iter().skip(selected + 1) {
+        if !seen_ids.insert(song.video_id.clone()) {
             continue;
         }
-        let artist = artist_key(&song);
-        pool.push(PoolItem { value: song, artist, yesterday: false });
+        if !seen_titles.insert(title_key(&song)) {
+            continue;
+        }
+        out.push(song);
     }
-    Curator::new(pool).run(limit as usize)
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +589,7 @@ pub(crate) fn mix_seed_weight_impl(liked: bool, play_count: u32, age_days: f64) 
 pub(crate) fn daily_mix_blend_impl(
     groups: Vec<MixGroup>,
     yesterday_ids: &[String],
+    exclude_songs: &[Song],
     hidden_ids: &[String],
     hidden_artists: &[String],
     limit: u32,
@@ -357,12 +623,16 @@ pub(crate) fn daily_mix_blend_impl(
         .map(|a| normalize_hidden_artist(a))
         .filter(|a| !a.is_empty())
         .collect();
+    let exclude_ids: HashSet<&str> =
+        exclude_songs.iter().map(|s| s.video_id.as_str()).collect();
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut pool: Vec<PoolItem<MixPick>> = Vec::new();
+    let mut items: Vec<(MixPick, Song, bool)> = Vec::new();
     for pick in sequence {
         let song = &pick.song;
-        if song.video_id.is_empty() || hidden_id_set.contains(song.video_id.as_str()) {
+        if song.video_id.is_empty()
+            || hidden_id_set.contains(song.video_id.as_str())
+            || exclude_ids.contains(song.video_id.as_str())
+        {
             continue;
         }
         if is_hidden_artist(song, &hidden) || !duration_ok(song.duration_seconds) {
@@ -371,14 +641,12 @@ pub(crate) fn daily_mix_blend_impl(
         if !seen_ids.insert(song.video_id.clone()) {
             continue;
         }
-        if !seen_keys.insert(song_dedup_key(song)) {
-            continue;
-        }
-        let artist = artist_key(song);
         let was_yesterday = yesterday.contains(song.video_id.as_str());
-        pool.push(PoolItem { value: pick, artist, yesterday: was_yesterday });
+        items.push((pick.clone(), song.clone(), was_yesterday));
     }
-    Curator::new(pool).run(limit as usize)
+    // Judul sama dengan seed Mix / duplikat judul dalam batch
+    // ditolak pool ketat (lihat build_tier_pools).
+    run_tier_pools(build_tier_pools(items, exclude_songs), limit as usize)
 }
 
 // ---------------------------------------------------------------------------
@@ -474,6 +742,7 @@ mod tests {
         let out = curate_songs_impl(
             cands,
             &["i".to_string()],
+            &[],
             &["j".to_string()],
             &["raisa".to_string()],
             25,
@@ -483,7 +752,7 @@ mod tests {
         for want in ["a", "f", "g", "h"] {
             assert!(ids.contains(&want), "{want} hilang dari {ids:?}");
         }
-        assert_eq!(curate_songs_impl(vec![mk("x", "X", "A", 200)], &[], &[], &[], 0).len(), 0);
+        assert_eq!(curate_songs_impl(vec![mk("x", "X", "A", 200)], &[], &[], &[], &[], 0).len(), 0);
     }
 
     #[test]
@@ -497,7 +766,7 @@ mod tests {
                 cands.push(mk(&format!("{tag}{i}"), &format!("Lagu {tag}{i}"), artist, 200));
             }
         }
-        let out = curate_songs_impl(cands, &[], &[], &[], 10);
+        let out = curate_songs_impl(cands, &[], &[], &[], &[], 10);
         assert_eq!(out.len(), 10);
         // Spacing >= 3: artis sama tidak muncul di 2 posisi sebelumnya.
         for i in 0..out.len() {
@@ -515,7 +784,7 @@ mod tests {
         let narrow: Vec<Song> = (0..5)
             .map(|i| mk(&format!("n{i}"), &format!("N{i}"), "Satu Artis", 200))
             .collect();
-        assert_eq!(curate_songs_impl(narrow, &[], &[], &[], 5).len(), 5);
+        assert_eq!(curate_songs_impl(narrow, &[], &[], &[], &[], 5).len(), 5);
     }
 
     #[test]
@@ -589,7 +858,7 @@ mod tests {
             ],
             "liked", "Artis H", 10.0,
         );
-        let out = daily_mix_blend_impl(vec![low, high], &[], &[], &[], 10);
+        let out = daily_mix_blend_impl(vec![low, high], &[], &[], &[], &[], 10);
         let ids: Vec<&str> = out.iter().map(|p| p.song.video_id.as_str()).collect();
         // Grup berat duluan tiap putaran; duplikat hanya sekali.
         assert_eq!(ids.first(), Some(&"h1"), "hasil: {ids:?}");
@@ -613,7 +882,7 @@ mod tests {
         let groups = vec![mk_group("a", "Artis A", 6), mk_group("b", "Artis B", 6),
                           mk_group("c", "Artis C", 6), mk_group("d", "Artis D", 6)];
         let yesterday: Vec<String> = vec!["a0".into(), "b0".into(), "c0".into()];
-        let out = daily_mix_blend_impl(groups.clone(), &yesterday, &[], &[], 12);
+        let out = daily_mix_blend_impl(groups.clone(), &yesterday, &[], &[], &[], 12);
         assert_eq!(out.len(), 12);
         assert!(out.iter().all(|p| !yesterday.contains(&p.song.video_id)));
         // Lagu baru sedikit (< limit/2): kemarin boleh masuk belakangan.
@@ -626,7 +895,7 @@ mod tests {
         let out = daily_mix_blend_impl(
             few,
             &["kemarin1".to_string(), "kemarin2".to_string()],
-            &[], &[], 10,
+            &[], &[], &[], 10,
         );
         let ids: Vec<&str> = out.iter().map(|p| p.song.video_id.as_str()).collect();
         assert_eq!(ids, vec!["baru", "kemarin1", "kemarin2"]);
@@ -634,11 +903,141 @@ mod tests {
         let out = daily_mix_blend_impl(
             groups,
             &yesterday,
+            &[],
             &["a1".to_string()],
             &["Artis B".to_string()],
             12,
         );
         assert!(out.iter().all(|p| p.song.video_id != "a1" && p.song.artist != "Artis B"));
+    }
+
+    #[test]
+    fn title_key_normalisasi_versi_dan_diakritik() {
+        let key = |t: &str| title_key_of(t, "x");
+        // Versi judul sama beda penyanyi -> kunci sama.
+        for variant in [
+            "Stecu Stecu",
+            "STECU",
+            "Stecu (Official Music Video)",
+            "Stecu [Cover]",
+            "Stecu - Karaoke",
+            "Stecu feat. Seseorang",
+            "Stecu (feat. Seseorang) [Official Audio]",
+            "DJ Stecu Stecu",
+            "Stecu Stecu Viral 2026",
+            "Cover Stecu",
+            "Stecu - Live at Jakarta",
+            "Stecu (Remastered 2024)",
+            "Stecu | Lirik",
+        ] {
+            assert_eq!(key(variant), "stecu", "{variant}");
+        }
+        // Diakritik + kapital dilipat.
+        assert_eq!(key("Café del Mar"), key("CAFE DEL MAR"));
+        assert_eq!(key("Señorita"), "senorita");
+        assert_eq!(key("Crème Brûlée"), "creme brulee");
+        // Kata lemah bukan sampah sebagai judul asli.
+        assert_eq!(key("Love Song"), "love song");
+        assert_eq!(key("Single Ladies"), "single ladies");
+        assert_eq!(key("Live Forever"), "live forever");
+        // Kurung bagian judul dipertahankan.
+        assert_eq!(key("Halo (Part 2)"), "halo part 2");
+        assert_ne!(key("Halo (Part 2)"), key("Halo"));
+        // Judul beda yang mengandung kata sama tetap beda.
+        assert_ne!(key("Dia Stecu Padahal Suka"), key("Stecu"));
+        // Judul kosong/sampah semua: kunci unik per lagu.
+        assert_eq!(title_key_of("(Official Audio)", "abc"), "id:abc");
+        assert_ne!(title_key_of("", "a"), title_key_of("", "b"));
+    }
+
+    #[test]
+    fn search_queue_context_buang_judul_sama_sesudah_pilihan() {
+        let results = vec![
+            mk("0", "Lagu Pembuka", "Artis 0", 200),
+            mk("1", "Stecu Stecu", "Faris Adam", 224),
+            mk("2", "Stecu", "Sela Joe", 260),
+            mk("3", "Stecu Stecu (Cover)", "Maman Fvndy", 213),
+            mk("4", "Dia Stecu Padahal Suka", "Reza Basudara", 230),
+            mk("5", "Tabola Bale", "Silet Open Up", 200),
+            mk("6", "Tabola Bale - Live", "Penyanyi Lain", 210),
+            mk("7", "Ngapain Repot", "Toton Caribo", 200),
+        ];
+        let queue = search_queue_context_impl(results.clone(), 1);
+        let ids: Vec<&str> = queue.iter().map(|s| s.video_id.as_str()).collect();
+        // Sebelum + terpilih utuh; sesudahnya judul sama dengan
+        // terpilih dan duplikat judul sesamanya dibuang, urutan lain tetap.
+        assert_eq!(ids, vec!["0", "1", "4", "5", "7"]);
+        // Pilihan di awal: tidak ada judul sama berderet sesudahnya.
+        let queue = search_queue_context_impl(results, 0);
+        let keys: Vec<String> = queue.iter().skip(1).map(title_key).collect();
+        let mut uniq = keys.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(keys.len(), uniq.len());
+        assert!(search_queue_context_impl(vec![], 0).is_empty());
+    }
+
+    #[test]
+    fn curate_tolak_judul_pemicu_dan_duplikat_judul() {
+        let trigger = mk("seed", "Stecu Stecu", "Faris Adam", 224);
+        let mut cands = vec![
+            mk("c1", "Stecu", "Sela Joe", 260),
+            mk("c2", "Stecu Stecu (Cover)", "Maman Fvndy", 213),
+            mk("a", "Tabola Bale", "Silet Open Up", 200),
+            mk("b", "Tabola Bale", "Penyanyi Lain", 200),
+            mk("c", "Ngapain Repot", "Toton Caribo", 200),
+            mk("d", "Body Pata Pata", "Faris Adam", 200),
+            mk("e", "Dola", "Angga Dermawan", 200),
+        ];
+        let out = curate_songs_impl(
+            cands.clone(), &[], std::slice::from_ref(&trigger), &[], &[], 20,
+        );
+        let ids: Vec<&str> = out.iter().map(|s| s.video_id.as_str()).collect();
+        assert!(!ids.contains(&"c1") && !ids.contains(&"c2"), "judul pemicu lolos: {ids:?}");
+        assert_eq!(ids.iter().filter(|id| **id == "a" || **id == "b").count(), 1);
+        assert_eq!(out.len(), 4, "hasil: {ids:?}");
+        // Kandidat habis (semua judul pemicu): antrean tidak kosong,
+        // lagu sama persis tidak pernah masuk, judul sama tidak
+        // berurutan selama ada judul lain di pool longgar.
+        cands.retain(|s| s.video_id.starts_with('c') && s.video_id.len() == 2);
+        cands.push(mk("x", "Lain Sendiri", "Artis X", 200));
+        cands.push(mk("x2", "Lain Sendiri", "Artis Y", 200));
+        let out = curate_songs_impl(
+            cands, &[], std::slice::from_ref(&trigger), &[], &[], 20,
+        );
+        assert_eq!(out.len(), 3, "batch minimum longgar: {:?}", out.iter().map(|s| &s.video_id).collect::<Vec<_>>());
+        assert!(out.iter().all(|s| s.video_id != "seed"));
+        for w in out.windows(2) {
+            assert_ne!(title_key(&w[0]), title_key(&w[1]), "judul sama berurutan");
+        }
+        // Semua kandidat judul pemicu saja: tetap terisi (beda
+        // penyanyi), tidak kosong.
+        let only = vec![
+            mk("c1", "Stecu", "Sela Joe", 260),
+            mk("c2", "Stecu Stecu", "Maman Fvndy", 213),
+        ];
+        let out = curate_songs_impl(only, &[], &[trigger], &[], &[], 20);
+        assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn blend_tolak_judul_seed_dan_duplikat_judul() {
+        let seed = mk("seed", "Stecu Stecu", "Faris Adam", 224);
+        let g = group(
+            vec![
+                mk("c1", "Stecu", "Sela Joe", 260),
+                mk("a", "Tabola Bale", "Silet Open Up", 200),
+                mk("b", "Tabola Bale (Cover)", "Penyanyi Lain", 200),
+                mk("c", "Ngapain Repot", "Toton Caribo", 200),
+                mk("d", "Dola", "Angga Dermawan", 200),
+            ],
+            "liked", "Faris Adam", 10.0,
+        );
+        let out = daily_mix_blend_impl(vec![g], &[], &[seed], &[], &[], 28);
+        let ids: Vec<&str> = out.iter().map(|p| p.song.video_id.as_str()).collect();
+        assert!(!ids.contains(&"c1"), "judul seed lolos: {ids:?}");
+        assert_eq!(ids.iter().filter(|id| **id == "a" || **id == "b").count(), 1);
+        assert_eq!(out.len(), 3);
     }
 
     #[test]

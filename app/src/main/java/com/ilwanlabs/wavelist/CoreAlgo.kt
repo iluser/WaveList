@@ -13,6 +13,7 @@ import com.ilwanlabs.wavelist.core.mixSeedWeight
 import com.ilwanlabs.wavelist.core.planTranslationChunks
 import com.ilwanlabs.wavelist.core.resolveStreamPurpose
 import com.ilwanlabs.wavelist.core.romanizeLine as coreRomanizeLine
+import com.ilwanlabs.wavelist.core.searchQueueContext
 import com.ilwanlabs.wavelist.core.shuffleBag
 import com.ilwanlabs.wavelist.core.translateChunk as coreTranslateChunk
 
@@ -32,10 +33,11 @@ import com.ilwanlabs.wavelist.core.translateChunk as coreTranslateChunk
  * - MixGroup(songs, reasonKey, reasonArtist, weight)
  * - MixPick(song, reasonKey, reasonArtist)
  * - TranslationChunk(indices, text)
- * - curateSongs(candidates, excludeIds, hiddenIds, hiddenArtists, limit)
+ * - curateSongs(candidates, excludeIds, excludeSongs, hiddenIds, hiddenArtists, limit)
+ * - searchQueueContext(songs, selectedIndex)
  * - shuffleBag(songs, currentId, seed)
  * - mixSeedWeight(liked, playCount, ageDays)
- * - dailyMixBlend(groups, yesterdayIds, hiddenIds, hiddenArtists, limit)
+ * - dailyMixBlend(groups, yesterdayIds, excludeSongs, hiddenIds, hiddenArtists, limit)
  * - planTranslationChunks(lines)
  * - translateChunk(text, targetLang)
  * - romanizeLine(text) — kosong bila tak ada aksara didukung
@@ -44,24 +46,37 @@ import com.ilwanlabs.wavelist.core.translateChunk as coreTranslateChunk
 object CoreAlgo {
 
     /**
-     * Kurasi kandidat related/radio: dedup versi, batas + spacing artis,
-     * filter durasi, buang [excludeIds] (sudah di antrean/dikenal/sering
+     * Kurasi kandidat related/radio: dedup versi, tolak judul sama
+     * dengan [excludeSongs] (lagu pemicu/antrean saat ini) dan
+     * duplikat judul dalam batch, batas + spacing artis, filter
+     * durasi, buang [excludeIds] (sudah di antrean/dikenal/sering
      * diskip), lagu tersembunyi [hiddenIds], dan artis tersembunyi
      * [hiddenArtists] (nama artis tampilan; core menormalisasi).
      */
     fun curate(
         candidates: List<Song>,
         excludeIds: Collection<String>,
+        excludeSongs: Collection<Song> = emptyList(),
         hiddenIds: Collection<String>,
         hiddenArtists: Collection<String>,
         limit: Int,
     ): List<Song> = curateSongs(
         candidates,
         excludeIds.toList(),
+        excludeSongs.toList(),
         hiddenIds.toList(),
         hiddenArtists.toList(),
         limit.toUInt(),
     )
+
+    /**
+     * Antrean konteks hasil pencarian: sesudah lagu terpilih,
+     * buang judul sama dengan terpilih dan duplikat judul
+     * sesamanya. Hanya konteks pencarian — playlist pengguna
+     * tidak diubah isinya.
+     */
+    fun searchQueue(songs: List<Song>, selectedIndex: Int): List<Song> =
+        searchQueueContext(songs, selectedIndex.coerceAtLeast(0).toUInt())
 
     /**
      * Urutan shuffle bag: semua lagu tepat sekali sebelum ada yang
@@ -84,20 +99,22 @@ object CoreAlgo {
         mixSeedWeight(liked, playCount.coerceAtLeast(0).toUInt(), ageDays)
 
     /**
-     * Campur grup related per seed jadi Mix Harian: batas artis, dedup
-     * judul, pengecualian impression kemarin [yesterdayIds] dan yang
+     * Campur grup related per seed jadi Mix Harian: batas artis, tolak
+     * judul sama dengan seed [excludeSongs] + duplikat judul, pengecualian impression kemarin [yesterdayIds] dan yang
      * disembunyikan. Alasan terstruktur (reasonKey + reasonArtist)
      * diterjemahkan jadi teks UI di DailyMix.kt.
      */
     fun blendMix(
         groups: List<MixGroup>,
         yesterdayIds: Collection<String>,
+        excludeSongs: Collection<Song> = emptyList(),
         hiddenIds: Collection<String>,
         hiddenArtists: Collection<String>,
         limit: Int,
     ): List<MixPick> = dailyMixBlend(
         groups,
         yesterdayIds.toList(),
+        excludeSongs.toList(),
         hiddenIds.toList(),
         hiddenArtists.toList(),
         limit.toUInt(),

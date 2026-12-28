@@ -1454,6 +1454,9 @@ fun WaveListApp(
             val freshSongs = CoreAlgo.curate(
                 candidates = related,
                 excludeIds = known + skipExcludedIds(skipSignals),
+                // Judul sama dengan lagu pemicu/antrean saat ini dan
+                // duplikat judul dalam batch ditolak core.
+                excludeSongs = queue.map { it.song },
                 hiddenIds = hidden.songIds,
                 hiddenArtists = hidden.artists,
                 limit = 20,
@@ -1465,7 +1468,19 @@ fun WaveListApp(
                 relatedError = null
                 if (plannedNext == null) plannedNext = computePlannedNext()
                 syncWindow()
-                relatedLoading = false
+                // Batch tipis (kandidat judul-berbeda habis): ambil
+                // kandidat dari seed alternatif, jangan menunggu
+                // antrean kosong dulu.
+                val alternate = if (freshSongs.size < 5 && chain < 3) {
+                    nextRadioSeed(exclude = seed.videoId)
+                } else {
+                    null
+                }
+                if (alternate != null) {
+                    fetchRelatedTail(alternate, gen, initial, chain + 1)
+                } else {
+                    relatedLoading = false
+                }
             } else {
                 // Semua related sudah dikenal/tersembunyi: coba seed
                 // alternatif dari konteks awal (terbatas), jangan diam.
@@ -1536,12 +1551,28 @@ fun WaveListApp(
         }
     }
 
-    /** Putar dari konteks (hasil cari/playlist/disukai) + ekor lagu terkait. */
-    fun playContext(songs: List<Song>, index: Int, label: String) {
+    /**
+     * Putar dari konteks (hasil cari/playlist/disukai) + ekor lagu
+     * terkait. [searchContext] hanya untuk hasil pencarian: sisa
+     * antrean sesudah lagu terpilih dibersihkan core dari judul
+     * sama dengan terpilih + duplikat judul. Playlist buatan
+     * pengguna tidak diubah isinya.
+     */
+    fun playContext(
+        songs: List<Song>,
+        index: Int,
+        label: String,
+        searchContext: Boolean = false,
+    ) {
         if (songs.isEmpty()) return
         queueGen++
         val gen = queueGen
-        queue = songs.distinctBy { it.videoId }.map { QueueEntry(it) }
+        val contextSongs = if (searchContext) {
+            CoreAlgo.searchQueue(songs, index.coerceIn(0, songs.lastIndex))
+        } else {
+            songs
+        }
+        queue = contextSongs.distinctBy { it.videoId }.map { QueueEntry(it) }
         queueLabel = label
         history.clear()
         relatedError = null
@@ -2586,7 +2617,7 @@ fun WaveListApp(
                                     onDownload = { enqueueDownloads(listOf(song)) },
                                     onHideSong = { hideSong(song) },
                                     onHideArtist = { hideArtist(song) },
-                                    onClick = { playContext(results, index, t("Hasil pencarian")) },
+                                    onClick = { playContext(results, index, t("Hasil pencarian"), searchContext = true) },
                                 )
                             }
                         }

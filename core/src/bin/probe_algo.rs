@@ -28,6 +28,34 @@ fn main() {
             s.thumbnail_url.as_deref().unwrap_or("-")
         );
     }
+    // Antrean konteks pencarian sesudah lagu pertama dipilih:
+    // sisa antrean tanpa judul sama dengan terpilih / duplikat judul.
+    let queue = wavelist_core::search_queue_context(songs.clone(), 0);
+    println!("antrean konteks pencarian: {} dari {} hasil", queue.len(), songs.len());
+    for (i, s) in queue.iter().take(10).enumerate() {
+        println!(
+            "  antrean {}. [{}] {} — {}",
+            i + 1,
+            wavelist_core::song_title_key(s.clone()),
+            s.title,
+            s.artist
+        );
+    }
+    let queue_keys: Vec<String> = queue
+        .iter()
+        .skip(1)
+        .map(|s| wavelist_core::song_title_key(s.clone()))
+        .collect();
+    let mut uniq = queue_keys.clone();
+    uniq.sort();
+    uniq.dedup();
+    println!(
+        "sisa antrean tanpa duplikat kunci judul: {}",
+        queue_keys.len() == uniq.len()
+            && queue.first().map(|s| wavelist_core::song_title_key(s.clone()))
+                .map(|k| !queue_keys.contains(&k))
+                .unwrap_or(true)
+    );
     let Some(seed) = songs.first() else {
         eprintln!("search kosong, related dilewati");
         return;
@@ -44,16 +72,24 @@ fn main() {
     let curated = wavelist_core::curate_songs(
         related,
         vec![seed.video_id.clone()],
+        vec![seed.clone()],
         vec![],
         vec![],
-        25,
+        20,
     );
-    println!("sesudah curate (limit 25): {} lagu", curated.len());
+    println!("sesudah curate (limit 20): {} lagu", curated.len());
     let mut per_artist: HashMap<&str, usize> = HashMap::new();
     for (i, s) in curated.iter().enumerate() {
         *per_artist.entry(s.artist.as_str()).or_default() += 1;
         if i < 10 {
-            println!("  {}. {} — {} | {} dtk", i + 1, s.title, s.artist, s.duration_seconds);
+            println!(
+                "  {}. [{}] {} — {} | {} dtk",
+                i + 1,
+                wavelist_core::song_title_key(s.clone()),
+                s.title,
+                s.artist,
+                s.duration_seconds
+            );
         }
     }
     let mut counts: Vec<_> = per_artist.iter().collect();
@@ -71,6 +107,21 @@ fn main() {
         .windows(3)
         .all(|w| w[0].artist != w[1].artist && w[0].artist != w[2].artist && w[1].artist != w[2].artist);
     println!("spacing artis >=3 di seluruh hasil: {spacing_ok}");
+    let curated_keys: Vec<String> = curated
+        .iter()
+        .map(|s| wavelist_core::song_title_key(s.clone()))
+        .collect();
+    let mut uniq = curated_keys.clone();
+    uniq.sort();
+    uniq.dedup();
+    println!(
+        "related terkurasi tanpa duplikat kunci judul: {}",
+        curated_keys.len() == uniq.len()
+    );
+    println!(
+        "related terkurasi tanpa judul pemicu: {}",
+        !curated_keys.contains(&wavelist_core::song_title_key(seed.clone()))
+    );
     println!(
         "romanize contoh: {:?} -> {:?}",
         "사랑해",

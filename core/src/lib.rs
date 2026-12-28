@@ -88,12 +88,20 @@ pub struct StreamInfo {
 /// High = format audio terbaik yang tersedia (~160 kbps Opus),
 /// Saver ~70 kbps, UltraSaver ~48 kbps. Inti memilih format ber-URL
 /// langsung terdekat di bawah/di sekitar target dari yang tersedia.
+/// Aac/AacSaver khusus AAC (audio/mp4) untuk pemutar yang tidak bisa
+/// Opus/WebM (mis. Safari iOS di WaveList Web): Aac = itag 140
+/// ~128 kbps (cadangan 139), AacSaver = itag 139 ~48 kbps
+/// (cadangan 140). Klien yang tidak memberi AAC sama sekali dilewati
+/// (pick_audio None -> klien berikut dicoba), tidak diam-diam
+/// diganti Opus yang justru tidak bisa diputar peminta.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AudioQuality {
     High,
     Saver,
     UltraSaver,
+    Aac,
+    AacSaver,
 }
 
 impl AudioQuality {
@@ -102,6 +110,8 @@ impl AudioQuality {
             AudioQuality::High => None,
             AudioQuality::Saver => Some(70_000),
             AudioQuality::UltraSaver => Some(48_000),
+            AudioQuality::Aac => Some(128_000),
+            AudioQuality::AacSaver => Some(48_000),
         }
     }
     fn cache_tag(self) -> &'static str {
@@ -109,6 +119,17 @@ impl AudioQuality {
             AudioQuality::High => "high",
             AudioQuality::Saver => "saver",
             AudioQuality::UltraSaver => "ultra",
+            AudioQuality::Aac => "aac",
+            AudioQuality::AacSaver => "aacsaver",
+        }
+    }
+    /// (itag utama, itag cadangan) untuk varian AAC; None untuk
+    /// kualitas bebas-codec.
+    fn aac_itags(self) -> Option<(i64, i64)> {
+        match self {
+            AudioQuality::Aac => Some((140, 139)),
+            AudioQuality::AacSaver => Some((139, 140)),
+            _ => None,
         }
     }
 }
@@ -826,12 +847,20 @@ fn plain_lines(text: &str) -> Vec<LyricLine> {
 pub(crate) fn normalize(s: &str) -> String {
     s.to_lowercase()
         .chars()
+        // Lipat diakritik Latin (termasuk bentuk terurai: tanda
+        // gabung bukan alfanumerik sehingga gugur di filter bawah).
         .map(|c| match c {
-            'à'|'á'|'â'|'ã'|'ä'|'å' => 'a', 'è'|'é'|'ê'|'ë' => 'e',
-            'ì'|'í'|'î'|'ï' => 'i', 'ò'|'ó'|'ô'|'õ'|'ö' => 'o',
-            'ù'|'ú'|'û'|'ü' => 'u', 'ý'|'ÿ' => 'y', 'ñ'|'ń' => 'n',
-            'ç'|'ć' => 'c', 'ś'|'ş' => 's', 'ź'|'ż' => 'z', 'ł' => 'l',
-            'ø' => 'o', 'æ' => 'a', 'ß' => 's', other => other,
+            'à'|'á'|'â'|'ã'|'ä'|'å'|'ā'|'ă'|'ą'|'ǎ'|'ȁ'|'ȃ'|'ạ'|'ả'|'ấ'|'ầ'|'ẩ'|'ẫ'|'ậ'|'ắ'|'ằ'|'ẳ'|'ẵ'|'ặ'|'æ' => 'a',
+            'è'|'é'|'ê'|'ë'|'ē'|'ĕ'|'ė'|'ę'|'ě'|'ȅ'|'ȇ'|'ẹ'|'ẻ'|'ẽ'|'ế'|'ề'|'ể'|'ễ'|'ệ' => 'e',
+            'ì'|'í'|'î'|'ï'|'ĩ'|'ī'|'ĭ'|'į'|'ı'|'ị'|'ỉ' => 'i',
+            'ò'|'ó'|'ô'|'õ'|'ö'|'ø'|'ō'|'ŏ'|'ő'|'ǒ'|'ȍ'|'ȏ'|'ọ'|'ỏ'|'ố'|'ồ'|'ổ'|'ỗ'|'ộ'|'ớ'|'ờ'|'ở'|'ỡ'|'ợ'|'œ' => 'o',
+            'ù'|'ú'|'û'|'ü'|'ũ'|'ū'|'ŭ'|'ů'|'ű'|'ų'|'ụ'|'ủ'|'ứ'|'ừ'|'ử'|'ữ'|'ự' => 'u',
+            'ý'|'ÿ'|'ỳ'|'ỵ'|'ỷ'|'ỹ' => 'y', 'ñ'|'ń'|'ņ'|'ň' => 'n',
+            'ç'|'ć'|'ĉ'|'ċ'|'č' => 'c', 'ś'|'ş'|'ŝ'|'š'|'ș'|'ß' => 's',
+            'ź'|'ż'|'ž' => 'z', 'ł'|'ĺ'|'ļ'|'ľ'|'ŀ' => 'l',
+            'ŕ'|'ŗ'|'ř' => 'r', 'ĝ'|'ğ'|'ġ'|'ģ' => 'g', 'ĥ'|'ħ' => 'h',
+            'ĵ' => 'j', 'ķ' => 'k', 'ţ'|'ť'|'ŧ'|'ț' => 't',
+            'ď'|'đ'|'ð' => 'd', 'ŵ' => 'w', 'ŷ' => 'y', other => other,
         })
         .collect::<String>()
         .chars()
@@ -1342,22 +1371,53 @@ fn pick_audio(resp: &Value, profile: &ClientProfile, quality: AudioQuality) -> O
         // Hanya URL langsung; format signatureCipher tidak disentuh.
         .filter(|f| f.get("url").and_then(|u| u.as_str()).is_some())
         .collect();
-    let chosen = match quality.target_bitrate() {
-        // Tinggi: perilaku lama, bitrate terbesar.
-        None => candidates.iter().max_by_key(|f| bitrate_of(f)).copied(),
-        Some(target) => {
-            // Format terdekat di sekitar target: yang terbesar tapi tidak
-            // melewati target +25% (mis. Saver 70k menerima itag 250 ~70k,
-            // menolak 140 ~128k). Bila semua di atas itu (klien hanya
-            // memberi format besar), ambil yang terkecil yang ada —
-            // tetap yang paling hemat dari pilihan yang tersedia.
-            let cap = target * 5 / 4;
-            candidates
-                .iter()
-                .filter(|f| bitrate_of(f) <= cap)
-                .max_by_key(|f| bitrate_of(f))
-                .or_else(|| candidates.iter().min_by_key(|f| bitrate_of(f)))
+    let chosen = if let Some((want_itag, fallback_itag)) = quality.aac_itags() {
+        // AAC saja (audio/mp4): itag target dulu, lalu cadangannya,
+        // lalu AAC lain terdekat ke target bitrate. Tanpa AAC sama
+        // sekali -> None, supaya resolve mencoba klien berikutnya
+        // (mis. IOS_PRODUCER yang memang hanya memberi AAC) alih-alih
+        // menyerahkan Opus ke pemutar yang tidak bisa memutarnya.
+        let aac: Vec<&Value> = candidates
+            .iter()
+            .copied()
+            .filter(|f| {
+                f.get("mimeType")
+                    .and_then(|m| m.as_str())
+                    .map(|m| m.starts_with("audio/mp4"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        let by_itag = |itag: i64| {
+            aac.iter()
                 .copied()
+                .find(|f| f.get("itag").and_then(|v| v.as_i64()) == Some(itag))
+        };
+        let target = quality.target_bitrate().unwrap_or(128_000);
+        by_itag(want_itag)
+            .or_else(|| by_itag(fallback_itag))
+            .or_else(|| {
+                aac.iter()
+                    .copied()
+                    .min_by_key(|f| (bitrate_of(f) - target).abs())
+            })
+    } else {
+        match quality.target_bitrate() {
+            // Tinggi: perilaku lama, bitrate terbesar.
+            None => candidates.iter().max_by_key(|f| bitrate_of(f)).copied(),
+            Some(target) => {
+                // Format terdekat di sekitar target: yang terbesar tapi tidak
+                // melewati target +25% (mis. Saver 70k menerima itag 250 ~70k,
+                // menolak 140 ~128k). Bila semua di atas itu (klien hanya
+                // memberi format besar), ambil yang terkecil yang ada —
+                // tetap yang paling hemat dari pilihan yang tersedia.
+                let cap = target * 5 / 4;
+                candidates
+                    .iter()
+                    .filter(|f| bitrate_of(f) <= cap)
+                    .max_by_key(|f| bitrate_of(f))
+                    .or_else(|| candidates.iter().min_by_key(|f| bitrate_of(f)))
+                    .copied()
+            }
         }
     };
     chosen.map(|f| StreamInfo {
@@ -2056,6 +2116,25 @@ pub fn lyrics(
     )
 }
 
+/// Seperti `lyrics`, tapi membuang negative-cache lagu ini dulu
+/// supaya sumber ditanya ulang (tombol "coba lagi" WaveList Web
+/// sesudah lirik pernah dinyatakan tidak tersedia). Sengaja BUKAN
+/// ekspor UniFFI: hanya dipakai helper web, binding Android/desktop
+/// tidak berubah. Blocking — thread IO.
+pub fn lyrics_fresh(
+    video_id: String,
+    title: String,
+    artist: String,
+    duration_seconds: u32,
+) -> CoreResult<Lyrics> {
+    let (video_id, title, artist) = (video_id.trim(), title.trim(), artist.trim());
+    let key = lyrics_cache_key(video_id, title, artist, duration_seconds);
+    if let Ok(mut cache) = lyrics_negative_cache().lock() {
+        cache.remove(&key);
+    }
+    lyrics_impl(video_id, title, artist, duration_seconds)
+}
+
 /// Resolve URL stream audio terbaik untuk videoId. Blocking — thread IO.
 /// Hasil di-cache di memori sampai mendekati expiry.
 #[uniffi::export]
@@ -2152,20 +2231,52 @@ pub fn resolve_stream_purpose(
     resolve_purpose_impl(video_id.trim(), &excluded, quality, purpose)
 }
 
-/// Kurasi kandidat radio/antrean: dedup videoId + judul
-/// ternormalisasi/artis, buang exclude/hidden (id + artis), filter
-/// durasi 60–600 dtk (0 = tidak diketahui, lolos), maks 2 lagu per
-/// artis per jendela 10 dan spacing artis sama >= 3 bila
-/// memungkinkan (dilonggarkan bertingkat supaya daftar tetap terisi).
+/// Kurasi kandidat radio/antrean: dedup videoId + versi lagu,
+/// tolak judul sama dengan [exclude_songs] (lagu pemicu/baru
+/// diputar/antrean saat ini) dan duplikat judul dalam satu batch
+/// (beda penyanyi tetap judul sama), buang exclude/hidden (id +
+/// artis), filter durasi 60–600 dtk (0 = tidak diketahui, lolos),
+/// maks 2 lagu per artis per jendela 10 dan spacing artis sama
+/// >= 3 bila memungkinkan. Bila kandidat judul-berbeda habis
+/// sampai hasil < 3 lagu, dilonggarkan bertahap (duplikat judul,
+/// lalu judul pemicu) supaya antrean tidak kosong; lagu sama
+/// persis tidak pernah masuk dua kali.
 #[uniffi::export]
 pub fn curate_songs(
     candidates: Vec<Song>,
     exclude_ids: Vec<String>,
+    exclude_songs: Vec<Song>,
     hidden_ids: Vec<String>,
     hidden_artists: Vec<String>,
     limit: u32,
 ) -> Vec<Song> {
-    algo::curate_songs_impl(candidates, &exclude_ids, &hidden_ids, &hidden_artists, limit)
+    algo::curate_songs_impl(
+        candidates,
+        &exclude_ids,
+        &exclude_songs,
+        &hidden_ids,
+        &hidden_artists,
+        limit,
+    )
+}
+
+/// Antrean konteks hasil pencarian sesudah lagu di
+/// [selected_index] dipilih: sisa antrean dibuang yang berkunci
+/// judul sama dengan lagu terpilih dan duplikat kunci judul
+/// sesamanya, urutan hasil cari lain dipertahankan. Hanya untuk
+/// konteks pencarian — playlist buatan pengguna tidak diubah.
+#[uniffi::export]
+pub fn search_queue_context(songs: Vec<Song>, selected_index: u32) -> Vec<Song> {
+    algo::search_queue_context_impl(songs, selected_index as usize)
+}
+
+/// Kunci judul ternormalisasi satu lagu (feat/official/cover/
+/// karaoke/live/remaster/kurung sampah dibuang, diakritik +
+/// kapital dilipat). Dipakai helper web supaya antrean pencarian
+/// web memakai normalisasi yang sama persis dengan core.
+#[uniffi::export]
+pub fn song_title_key(song: Song) -> String {
+    algo::title_key(&song)
 }
 
 /// Shuffle bag: permutasi semua lagu selain current_id,
@@ -2185,18 +2296,28 @@ pub fn mix_seed_weight(liked: bool, play_count: u32, age_days: f64) -> f64 {
 }
 
 /// Campur grup Mix Harian round-robin berbobot (weight menentukan
-/// urutan/prioritas grup): dedup, batas artis + spacing seperti
-/// curate_songs, hidden dibuang, lagu yesterday_ids dikecualikan
-/// kecuali hasil < limit/2 lalu boleh masuk belakangan.
+/// urutan/prioritas grup): dedup judul (judul sama dengan seed di
+/// [exclude_songs] dan duplikat judul dalam batch ditolak), batas
+/// artis + spacing seperti curate_songs, hidden dibuang, lagu
+/// yesterday_ids dikecualikan kecuali hasil < limit/2 lalu boleh
+/// masuk belakangan.
 #[uniffi::export]
 pub fn daily_mix_blend(
     groups: Vec<MixGroup>,
     yesterday_ids: Vec<String>,
+    exclude_songs: Vec<Song>,
     hidden_ids: Vec<String>,
     hidden_artists: Vec<String>,
     limit: u32,
 ) -> Vec<MixPick> {
-    algo::daily_mix_blend_impl(groups, &yesterday_ids, &hidden_ids, &hidden_artists, limit)
+    algo::daily_mix_blend_impl(
+        groups,
+        &yesterday_ids,
+        &exclude_songs,
+        &hidden_ids,
+        &hidden_artists,
+        limit,
+    )
 }
 
 /// Rencana chunk terjemahan: dedup baris unik, chunk <= 480 char
@@ -2442,6 +2563,53 @@ mod tests {
         ]}});
         let saver_big = pick_audio(&big_only, &VISIONOS, AudioQuality::Saver).unwrap();
         assert_eq!(saver_big.itag, 140);
+    }
+
+    #[test]
+    fn pick_audio_aac_modes() {
+        // Set format khas VISIONOS: Opus 249/250/251 + AAC 139/140.
+        let resp = json!({"streamingData": {"expiresInSeconds": "21540", "adaptiveFormats": [
+            {"itag": 249, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 49634, "url": "https://x/249"},
+            {"itag": 250, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 70057, "url": "https://x/250"},
+            {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48190, "url": "https://x/139"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 131099, "url": "https://x/140"}
+        ]}});
+        // Aac = 140 (~128k), AacSaver = 139 (~48k); Opus tidak pernah
+        // dipilih walau bitrate-nya lebih dekat/lebih besar.
+        let aac = pick_audio(&resp, &VISIONOS, AudioQuality::Aac).unwrap();
+        assert_eq!(aac.itag, 140);
+        assert!(aac.mime_type.starts_with("audio/mp4"));
+        let aac_saver = pick_audio(&resp, &VISIONOS, AudioQuality::AacSaver).unwrap();
+        assert_eq!(aac_saver.itag, 139);
+        assert_eq!(AudioQuality::Aac.cache_tag(), "aac");
+        assert_eq!(AudioQuality::AacSaver.cache_tag(), "aacsaver");
+        assert_eq!(AudioQuality::Aac.target_bitrate(), Some(128_000));
+        assert_eq!(AudioQuality::AacSaver.target_bitrate(), Some(48_000));
+
+        // Cadangan: hanya satu AAC tersedia -> varian lain memakainya.
+        let only_139 = json!({"streamingData": {"adaptiveFormats": [
+            {"itag": 251, "mimeType": "audio/webm", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 139, "mimeType": "audio/mp4", "bitrate": 48190, "url": "https://x/139"}
+        ]}});
+        assert_eq!(pick_audio(&only_139, &VISIONOS, AudioQuality::Aac).unwrap().itag, 139);
+        let only_140 = json!({"streamingData": {"adaptiveFormats": [
+            {"itag": 249, "mimeType": "audio/webm", "bitrate": 49634, "url": "https://x/249"},
+            {"itag": 140, "mimeType": "audio/mp4", "bitrate": 131099, "url": "https://x/140"}
+        ]}});
+        assert_eq!(pick_audio(&only_140, &VISIONOS, AudioQuality::AacSaver).unwrap().itag, 140);
+
+        // Tanpa AAC sama sekali (atau AAC-nya cuma signatureCipher):
+        // None, supaya klien berikut dicoba — bukan jatuh ke Opus.
+        let opus_only = json!({"streamingData": {"adaptiveFormats": [
+            {"itag": 249, "mimeType": "audio/webm", "bitrate": 49634, "url": "https://x/249"},
+            {"itag": 251, "mimeType": "audio/webm", "bitrate": 145630, "url": "https://x/251"},
+            {"itag": 140, "mimeType": "audio/mp4", "bitrate": 131099, "signatureCipher": "s=abc"}
+        ]}});
+        assert!(pick_audio(&opus_only, &VISIONOS, AudioQuality::Aac).is_none());
+        assert!(pick_audio(&opus_only, &VISIONOS, AudioQuality::AacSaver).is_none());
+        // Kualitas bebas-codec tidak ikut berubah.
+        assert_eq!(pick_audio(&opus_only, &VISIONOS, AudioQuality::High).unwrap().itag, 251);
     }
 
     #[test]

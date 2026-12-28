@@ -294,6 +294,7 @@ suspend fun generateDailyMix(
     var picks = CoreAlgo.blendMix(
         groups = groups(allowKnown = false),
         yesterdayIds = yesterdayIds,
+        excludeSongs = seeds.map { it.song },
         hiddenIds = hidden.songIds,
         hiddenArtists = hidden.artists,
         limit = MIX_MAX_SONGS,
@@ -305,6 +306,7 @@ suspend fun generateDailyMix(
         val wider = CoreAlgo.blendMix(
             groups = groups(allowKnown = true),
             yesterdayIds = yesterdayIds,
+            excludeSongs = seeds.map { it.song },
             hiddenIds = hidden.songIds,
             hiddenArtists = hidden.artists,
             limit = MIX_MAX_SONGS,

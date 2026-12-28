@@ -135,6 +135,7 @@ pub fn run() {
             commands::clear_all_data,
             commands::app_version,
             algo::curate_songs,
+            algo::search_queue_context,
             algo::shuffle_bag,
             algo::mix_seed_weight,
             algo::mix_seed_weights,

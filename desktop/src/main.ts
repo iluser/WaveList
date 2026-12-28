@@ -502,16 +502,20 @@ const api = {
   clearAllData: async (): Promise<StorageInfo> => normStorageInfo(await inv("clear_all_data")),
   // Algoritma inti bersama (core Rust, sama dengan Android).
   curateSongs: async (
-    candidates: Song[], excludeIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
-  ) => normSongs(await inv("curate_songs", { candidates, excludeIds, hiddenIds, hiddenArtists, limit })),
+    candidates: Song[], excludeIds: string[], excludeSongs: Song[],
+    hiddenIds: string[], hiddenArtists: string[], limit: number,
+  ) => normSongs(await inv("curate_songs", { candidates, excludeIds, excludeSongs, hiddenIds, hiddenArtists, limit })),
+  searchQueueContext: async (songs: Song[], selectedIndex: number) =>
+    normSongs(await inv("search_queue_context", { songs, selectedIndex })),
   shuffleBag: async (songs: Song[], currentId: string, seed: number) =>
     normSongs(await inv("shuffle_bag", { songs, currentId, seed })),
   mixSeedWeights: (items: { liked: boolean; playCount: number; daysSinceLastPlayed: number }[]) =>
     inv<number[]>("mix_seed_weights", { items }),
   dailyMixBlend: (
     groups: { songs: Song[]; reasonKey: string; reasonArtist: string; weight: number }[],
-    yesterdayIds: string[], hiddenIds: string[], hiddenArtists: string[], limit: number,
-  ) => inv<unknown>("daily_mix_blend", { groups, yesterdayIds, hiddenIds, hiddenArtists, limit }),
+    yesterdayIds: string[], excludeSongs: Song[],
+    hiddenIds: string[], hiddenArtists: string[], limit: number,
+  ) => inv<unknown>("daily_mix_blend", { groups, yesterdayIds, excludeSongs, hiddenIds, hiddenArtists, limit }),
   romanizeLines: (lines: string[]) => inv<string[]>("romanize_lines", { lines }),
   // Mini-player (0.5.0): jendela kedua selalu-di-atas dari backend.
   setMiniPlayer: (show: boolean) => inv<unknown>("set_mini_player", { show }),
@@ -1155,11 +1159,24 @@ function currentSong(): Song | null {
   return queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
 }
 
-function playContext(
+async function playContext(
   songs: Song[], startIndex: number, label: string, radio: boolean, labelIsKey = false,
-): void {
+  searchContext = false,
+): Promise<void> {
   if (songs.length === 0) return;
   finalizeSkip();
+  // Konteks pencarian saja: sisa antrean sesudah lagu terpilih
+  // dibersihkan core dari judul sama dengan terpilih + duplikat
+  // judul. Playlist buatan pengguna tidak diubah isinya. Gagal
+  // invoke (backend lama) = antrean hasil cari apa adanya.
+  if (searchContext) {
+    try {
+      songs = await api.searchQueueContext(
+        songs, Math.min(Math.max(startIndex, 0), songs.length - 1),
+      );
+    } catch { /* antrean apa adanya */ }
+    if (songs.length === 0) return;
+  }
   queue = [...songs];
   queueLabel = label;
   queueLabelIsKey = labelIsKey;
@@ -1412,13 +1429,18 @@ async function maybeRefillRadio(): Promise<void> {
       try {
         const related = await api.relatedSongs(seedId);
         const curated = await api.curateSongs(
-          related, [...known], state.hiddenSongs, state.hiddenArtists, 20,
+          related, [...known], [...queue],
+          state.hiddenSongs, state.hiddenArtists, 20,
         );
         const fresh = curated.filter((song) => !known.has(song.videoId));
         if (fresh.length > 0) {
           queue = [...queue, ...fresh];
-          added = fresh.length;
-          break;
+          for (const song of fresh) known.add(song.videoId);
+          added += fresh.length;
+          // Batch cukup: berhenti. Batch tipis (kandidat
+          // judul-berbeda habis): ambil kandidat seed berikutnya
+          // sekarang, jangan menunggu antrean kosong.
+          if (added >= 5) break;
         }
       } catch {
         // seed ini gagal; coba seed berikutnya
@@ -2410,8 +2432,10 @@ async function generateDailyMix(force: boolean): Promise<void> {
       ]),
     ];
     const blend = (gs: typeof groups) =>
-      api.dailyMixBlend(gs, yesterdayIds, state.hiddenSongs, state.hiddenArtists, MIX_MAX_SONGS)
-        .then(normMixPicks);
+      api.dailyMixBlend(
+        gs, yesterdayIds, seeds.map((seed) => seed.song),
+        state.hiddenSongs, state.hiddenArtists, MIX_MAX_SONGS,
+      ).then(normMixPicks);
     let entries = groups.length > 0 ? await blend(groups) : [];
     if (entries.length < MIX_MIN_SONGS) {
       const cold = await coldStartGroup();
@@ -4875,7 +4899,10 @@ async function handleAction(action: string, el: HTMLElement): Promise<void> {
       // Unduhan: tanpa ekor radio (niatnya offline). Lainnya: konteks + radio.
       // Nama playlist pengguna tidak diterjemahkan; label daftar
       // adalah kunci i18n.
-      playContext(list, i, label, listName !== "downloads", !playlist);
+      void playContext(
+        list, i, label, listName !== "downloads", !playlist,
+        listName === "search" || listName === "quick",
+      );
       break;
     }
     case "toggle-play":
@@ -5441,10 +5468,11 @@ async function ctxAction(action: string): Promise<void> {
         const playlist = fromPlaylist
           ? state.playlists.find((pl) => pl.id === openPlaylistId)
           : undefined;
-        playContext(
+        void playContext(
           lists[list], index,
           playlist ? playlistDisplayName(playlist) : (LIST_LABEL[list] ?? "Antrean"),
           list !== "downloads", !playlist,
+          list === "search" || list === "quick",
         );
       } else {
         playContext([song], 0, "Antrean", true, true);
