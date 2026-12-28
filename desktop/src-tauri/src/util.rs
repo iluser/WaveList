@@ -25,9 +25,10 @@ pub fn http() -> &'static reqwest::blocking::Client {
     })
 }
 
-/// Kualitas dari frontend: "high" | "saver" | "ultra" (juga menerima
-/// "ultraSaver"/"ultra_saver"/huruf besar). Tidak dikenal = High,
-/// bukan error — pemutaran tidak boleh gagal gara-gara label.
+/// Kualitas dari frontend: "high" | "saver" | "ultra" | "aac" |
+/// "aacsaver" (juga menerima "ultraSaver"/"aacSaver"/"aac_saver"/
+/// huruf besar). Tidak dikenal = High, bukan error — pemutaran
+/// tidak boleh gagal gara-gara label.
 pub fn parse_quality(s: &str) -> AudioQuality {
     match s
         .trim()
@@ -37,6 +38,8 @@ pub fn parse_quality(s: &str) -> AudioQuality {
     {
         "saver" => AudioQuality::Saver,
         "ultra" | "ultrasaver" => AudioQuality::UltraSaver,
+        "aac" => AudioQuality::Aac,
+        "aacsaver" => AudioQuality::AacSaver,
         _ => AudioQuality::High,
     }
 }
@@ -46,6 +49,8 @@ pub fn quality_tag(q: AudioQuality) -> &'static str {
         AudioQuality::High => "high",
         AudioQuality::Saver => "saver",
         AudioQuality::UltraSaver => "ultra",
+        AudioQuality::Aac => "aac",
+        AudioQuality::AacSaver => "aacsaver",
     }
 }
 
@@ -288,6 +293,11 @@ mod tests {
         assert_eq!(parse_quality("Saver"), AudioQuality::Saver);
         assert_eq!(parse_quality("ultra"), AudioQuality::UltraSaver);
         assert_eq!(parse_quality("ultraSaver"), AudioQuality::UltraSaver);
+        assert_eq!(parse_quality("aac"), AudioQuality::Aac);
+        assert_eq!(parse_quality("aacSaver"), AudioQuality::AacSaver);
+        assert_eq!(parse_quality("aac_saver"), AudioQuality::AacSaver);
+        assert_eq!(quality_tag(AudioQuality::Aac), "aac");
+        assert_eq!(quality_tag(AudioQuality::AacSaver), "aacsaver");
         assert_eq!(parse_quality("ngawur"), AudioQuality::High);
     }
 
